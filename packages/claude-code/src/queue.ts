@@ -152,9 +152,6 @@ function countLines(dir: string): number {
   return n;
 }
 
-/** How many turns wait in the queue. */
-export const queuedTurns = (home: string): number => countLines(queueDir(home));
-
 /** True when some queue file is waiting to be drained. */
 export function hasPendingQueue(home: string): boolean {
   return queueFiles(queueDir(home)).length > 0;
@@ -268,7 +265,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   let budget = DRAIN_MAX_PER_RUN;
   let consecutive = 0;
   let deadCount = 0;
-  let held: string | undefined;
+  let held = false;
   let lastError: string | undefined;
   const deadIds: string[] = [];
   try {
@@ -287,6 +284,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
       const lines = buf.subarray(0, end).toString('utf8').split('\n');
       lines.pop();
       const keep: string[] = [];
+      const last: string[] = [];
       const dead: string[] = [];
       for (const raw of lines) {
         if (raw.length === 0) continue;
@@ -320,12 +318,15 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
           consecutive = 0;
         } catch (e) {
           lastError = errorCode(e);
-          if ((e as { holdQueue?: unknown } | null)?.holdQueue === true) {
-            // The account cannot save right now (signed out, no plan, a limit, an outage): keep
-            // this line and the rest exactly as they are and try again on a later drain.
-            const kind = (e as { kind?: unknown }).kind;
-            held = typeof kind === 'string' ? `held:${kind}` : 'held';
-            keep.push(raw);
+          const { holdQueue, kind } = (e ?? {}) as { holdQueue?: unknown; kind?: unknown };
+          const timedOut = kind === 'timeout';
+          if (holdQueue === true && !(timedOut && processed > 0)) {
+            // Nothing can be saved right now (signed out, no plan, a limit, an outage): keep this
+            // line and the rest exactly as they are and try again on a later drain. A timeout can
+            // also be this one turn's fault. It goes behind the others, so that the next drain
+            // starts with another, and once a run has saved a turn, a timeout counts as a failure.
+            held = true;
+            (timedOut ? last : keep).push(raw);
             budget = 0;
             continue;
           }
@@ -359,7 +360,10 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
         }
         // Appends only ever grow the file; everything past `end` arrived during this run.
         const tail = current.subarray(Math.min(end, current.length));
-        const out = Buffer.concat([Buffer.from(keep.map((l) => `${l}\n`).join(''), 'utf8'), tail]);
+        const out = Buffer.concat([
+          Buffer.from([...keep, ...last].map((l) => `${l}\n`).join(''), 'utf8'),
+          tail,
+        ]);
         if (out.length === 0) unlinkQuietly(file);
         else writeFileAtomic(file, out, 0o600);
       });
@@ -385,7 +389,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   const remaining = countLines(dir);
   deps.log.write({
     ...logBase,
-    outcome: held ?? 'ok',
+    outcome: held ? 'held' : 'ok',
     counts: { processed, failed, remaining },
     timings: { totalMs: performance.now() - t0 },
     ...(lastError !== undefined && { error: lastError }),

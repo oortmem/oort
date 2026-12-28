@@ -57,9 +57,9 @@ export class DecideError extends Error {
   /** The Oort Pro relay's own message for a refusal (relay mode only); never a vendor body. */
   readonly relayMessage: string | undefined;
   /**
-   * True when no turn could be saved right now (a rejected key, no credit, an outage): the hook
-   * queue then keeps its turns as they are. False when this turn may be the cause, so a turn that
-   * always fails is counted and set aside, and cannot block the ones behind it.
+   * True when no turn could be saved right now (a rejected key, no credit, an outage, no answer in
+   * time): the hook queue then keeps its turns. False when this turn is likely the cause, so one
+   * that always fails is counted and set aside, and cannot block the ones behind it.
    */
   readonly holdQueue: boolean;
 

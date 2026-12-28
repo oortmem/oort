@@ -46,7 +46,6 @@ export {
   uninstallHooks,
   type HookEventStatus,
 } from './install.js';
-export { heldQueue, type HeldQueue } from './held.js';
 export {
   importTranscripts,
   type ImportOptions,

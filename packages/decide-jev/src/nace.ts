@@ -66,8 +66,11 @@ function refusal(status: number): Failure {
 
 const UNREADABLE: Failure = { kind: 'bad-response', status: 200, retry: false, hold: false };
 const UNREACHABLE: Failure = { kind: 'network', retry: true, hold: true };
-/** Never retried: the vendor puts a repeated call at the back of its queue. */
-const TIMED_OUT: Failure = { kind: 'timeout', retry: false, hold: false };
+/**
+ * Held, as 529 is: Nace.AI waits up to 90 s for its model before it answers 529 (its error
+ * reference), so a slow service shows here as a timeout.
+ */
+const TIMED_OUT: Failure = { kind: 'timeout', retry: false, hold: true };
 
 const errorFor = (f: Failure): DecideError =>
   new DecideError(f.kind, f.status, undefined, { ...f, vendor: DREX });

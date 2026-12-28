@@ -264,7 +264,7 @@ describe('drexDecider', () => {
       replies.push(silent(sent));
       const failed = failure(drex.gate(obs));
       await vi.runAllTimersAsync();
-      expect(await failed).toMatchObject({ kind: 'timeout', holdQueue: false });
+      expect(await failed).toMatchObject({ kind: 'timeout', holdQueue: true });
       expect(Date.now() - start).toBe(30_000);
       expect(sent).toHaveLength(1);
     });
