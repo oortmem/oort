@@ -72,6 +72,7 @@ export function pacer(perMinute: number): Pace {
 /**
  * Calls in flight under a pace: few enough that a retry waits at most 3 s for its turn. It waits
  * inside the client's `fetch`, where the client's own timeout (10 s for TypeSafe) already runs.
+ * Below 20 a minute one call is in flight, and a retry can wait as long as the gap between two.
  */
 export const callsAtOnce = (asked: number, perMinute: number | undefined): number =>
   perMinute === undefined ? asked : Math.min(asked, Math.max(1, Math.floor(perMinute / 20)));

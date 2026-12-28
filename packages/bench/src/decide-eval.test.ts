@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createMemoryStore,
@@ -181,8 +182,9 @@ async function storeAfter(
   fact: string,
   answers: readonly (readonly [Action, number])[],
 ): Promise<{ outcome: string; states: State[] }> {
-  const home = os.tmpdir();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-decisions-'));
   const config = resolveConfig(home, { OORT_HOME: home }, { projectConfig: false });
+  fs.rmSync(home, { recursive: true });
   const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
   const grant = localGrant({ ...scope, projectIds: [null] });
   const store = createMemoryStore({ d: config.activation.d });

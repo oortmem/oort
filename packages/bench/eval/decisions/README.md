@@ -31,8 +31,9 @@ model and the input tokens. Name the new package in the bench entry of `scripts/
 
 Use `--per-minute` for a vendor that limits calls. Calls then start at least that far apart, and so
 do the retries of a client that makes them through the same `fetch`, as the TypeSafe SDK does. A
-retry waits for its turn inside the client's own timeout, so at most one call per 20 a minute is in
-flight. A run of 466 calls at 120 a minute takes about 4 minutes.
+retry waits for its turn inside the client's own timeout, so `--concurrency` is lowered to one call
+per 20 a minute, which keeps that wait under 3 s. Below 20 a minute it can be longer, and below
+about 6 it can use up a 10 s timeout. A run of 466 calls at 120 a minute takes about 4 minutes.
 
 Run it on an idle machine to get latency. Wall times taken while the load average is above the
 number of cores are dropped, and the report says so.
