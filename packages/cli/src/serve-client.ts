@@ -304,7 +304,13 @@ export function clearSkip(home: string): void {
 }
 
 export type HookAttempt =
-  | { served: true; stdout: string; timings?: Record<string, number> }
+  | {
+      served: true;
+      stdout: string;
+      /** The handler failed there (the daemon logged why); `stdout` is then empty. */
+      failed?: true;
+      timings?: Record<string, number>;
+    }
   | {
       served: false;
       reason: CallFailure;
@@ -404,7 +410,12 @@ export async function hookViaDaemon(
       if (marker !== undefined) clearSkip(home); // expired or garbled: the daemon is fine again
       noteServed(home, now());
       const timings = timing === true ? validTimings(r.result['timings']) : undefined;
-      return { served: true, stdout, ...(timings !== undefined && { timings }) };
+      return {
+        served: true,
+        stdout,
+        ...(r.result['failed'] === true && { failed: true }),
+        ...(timings !== undefined && { timings }),
+      };
     }
     // An answer that is not exactly a hook result: as good as another protocol.
     writeSkip(home, now() + SKIP_AFTER_REFUSAL_MS, 'refused');

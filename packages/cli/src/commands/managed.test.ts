@@ -106,6 +106,24 @@ describe('the managed copy', () => {
     expect(r.io.stderr).toContain('the managed copy: oort update keeps it current');
   });
 
+  it('install.from-the-managed-copy-takes-over-hooks-that-run-another (CON-214)', async () => {
+    // What `oort update` advises when only the managed copy can open the store.
+    const h = harness({ trusted: true });
+    const m = npmPrefixCopy(path.join(h.home, 'cli'), VERSION);
+    const other = npmPrefixCopy(path.join(h.root, 'global'), '0.1.0');
+    fs.mkdirSync(path.dirname(settings(h)), { recursive: true });
+    installHooks(settings(h), other.main);
+    const r = await h.run(
+      ['install', 'claude-code'],
+      { env: { HOME: h.root, OORT_HOME: h.home, PATH: npmTrap(h.root).dir }, entry: m.bin },
+      undefined,
+      { binPath: m.main, updateDeps: fakeNpm().deps },
+    );
+    expect(r.code, r.io.stderr).toBe(0);
+    expect(fs.readFileSync(settings(h), 'utf8')).toContain(`${m.main} hook Stop`);
+    expect(fs.readFileSync(settings(h), 'utf8')).not.toContain(other.main);
+  });
+
   it('install.from-a-transient-copy-installs-the-managed-copy-first', async () => {
     const h = harness({ trusted: true });
     const npm = fakeNpm();

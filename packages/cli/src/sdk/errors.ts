@@ -302,6 +302,12 @@ export function toOortError(e: unknown): OortError {
       { fix: 'oort doctor', reason: 'migration-required' },
     );
   }
+  if (err.name === 'StoreNewerError') {
+    return new OortRefusedError(
+      'A newer Oort upgraded the store, and this version of oortmem cannot read it. The memories are safe; update oortmem to at least that version.',
+      { fix: 'oort update', reason: 'store-newer' },
+    );
+  }
   if ((err as { code?: unknown }).code === 'SQLITE_BUSY') {
     return new OortInternalError('The local store stayed locked by another process; try again.', {
       reason: 'store-busy',
