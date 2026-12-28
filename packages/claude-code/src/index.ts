@@ -42,6 +42,7 @@ export {
   HOOK_TIMEOUTS,
   hookStatus,
   installHooks,
+  isOortHook,
   uninstallHooks,
   type HookEventStatus,
 } from './install.js';

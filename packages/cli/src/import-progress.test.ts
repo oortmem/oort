@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { installHooks } from '@oortmem/claude-code';
 import { VERSION, type MemoryWriter } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
 import {
@@ -364,8 +365,7 @@ describe('oort import claude-code beside the hooks of an older Oort (CON-214)', 
   it('import.refuses-when-the-version-the-hooks-run-cannot-be-read', async () => {
     for (const settings of [
       stop('oort hook Stop'), // not on this PATH
-      stop('cd ~ && oort hook Stop'),
-      `${stop('cd ~ && oort hook Stop')} not JSON`,
+      `${stop('oort hook Stop')} not JSON`,
     ]) {
       const w = world();
       w.settings(settings);
@@ -376,6 +376,28 @@ describe('oort import claude-code beside the hooks of an older Oort (CON-214)', 
       expect(npm.io.stderr).toContain('oortmem/dist/main.js install claude-code` first');
       expect(await w.saved()).toBe(0);
     }
+  });
+
+  it('import.refuses-beside-a-hook-that-install-leaves-in-place', async () => {
+    const w = world();
+    const own = 'cd ~ && oort hook Stop';
+    w.settings(stop(own));
+    const here = checkout(w.h);
+    // `oort install` adds its own hook and keeps the one the person wrote: both would run.
+    const settings = path.join(w.h.root, '.claude', 'settings.json');
+    installHooks(settings, here.main);
+    expect(fs.readFileSync(settings, 'utf8')).toContain(own);
+    const r = await w.run(here);
+    expect([r.code, await w.saved()]).toEqual([2, 0]);
+    expect(r.io.stderr).toContain('version of Oort your Claude Code hooks run cannot be read');
+    expect(r.io.stderr).toContain(
+      'Take the Stop hook you added yourself out of ~/.claude/settings.json, run `node ',
+    );
+    // A permission that names the command is no hook.
+    w.settings(JSON.stringify({ permissions: { allow: [`Bash(${own})`] } }));
+    installHooks(settings, here.main);
+    const fixed = await w.run(here);
+    expect([fixed.code, await w.saved()], fixed.io.stderr).toEqual([0, 5]);
   });
 
   it('import.judges-the-plugin-by-the-oort-first-on-PATH', async () => {

@@ -56,6 +56,10 @@ function isOurs(h: unknown, cmd: string, event: InstalledEvent): boolean {
   );
 }
 
+/** Whether `installHooks` would replace this hook command; it leaves every other one in place. */
+export const isOortHook = (command: string, event: InstalledEvent): boolean =>
+  isOurs({ type: 'command', command }, 'oort', event);
+
 function desired(cmd: string, event: InstalledEvent): Handler {
   return { type: 'command', command: commandFor(cmd, event), timeout: HOOK_TIMEOUTS[event] };
 }

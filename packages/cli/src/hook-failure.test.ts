@@ -467,6 +467,20 @@ describe('saves that fail while prompts still work', () => {
       ],
       at,
     );
+    // Three real prompts say why in the same words.
+    const input = JSON.stringify({
+      session_id: 's-cloud',
+      cwd: s.cwd,
+      prompt: 'which port does the auth service use?',
+    });
+    const told: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      told.push((await oort(s, ['hook', 'UserPromptSubmit'], input)).stdout);
+    }
+    expect(told.slice(0, 2)).toEqual(['', '']);
+    expect(JSON.parse(told[2] || '{}')).toEqual({
+      systemMessage: `Oort memory has not been working: the last 3 prompts got no memories because this machine is not signed in to Oort Cloud. ${signIn}`,
+    });
     await oort(s, ['hook', 'drain']);
     const log = fs.readFileSync(path.join(s.oortHome, 'logs', 'hooks.log'), 'utf8');
     const { outcome, error } = log

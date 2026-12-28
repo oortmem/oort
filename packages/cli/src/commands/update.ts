@@ -1,7 +1,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { STOP_MAX_CATCH_UP, STOP_MAX_OBSERVATIONS, hookStatus } from '@oortmem/claude-code';
+import {
+  STOP_MAX_CATCH_UP,
+  STOP_MAX_OBSERVATIONS,
+  hookStatus,
+  isOortHook,
+} from '@oortmem/claude-code';
 import { VERSION, resolveHome } from '@oortmem/core';
 import { readCloudSettings } from '../cloud.js';
 import { missedTurns } from '../hook-notice.js';
@@ -884,14 +889,16 @@ function hooksFollow(
   if (running?.kind === 'managed' && running.prefix !== undefined) {
     return { command: `${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code` };
   }
-  const main = running === undefined ? 'oort' : `node ${at(running.realpath ?? running.path)}`;
-  if (running?.kind !== 'source') {
+  if (
+    running === undefined ||
+    (running.kind !== 'source' && version !== undefined && isNewerVersion(VERSION, version))
+  ) {
     // From npm, such as a pre-release: `--this-copy` is refused for a temporary copy.
-    if (version === undefined) return { command: `${main} install claude-code` };
-    if (isNewerVersion(VERSION, version)) return { command: `oort update --version ${VERSION}` };
+    return { command: `oort update --version ${VERSION}` };
   }
   // A build: `--version` finds nothing to do when it has the number of the hooks' release.
-  return { command: `${main} install claude-code --this-copy`, here: true };
+  const main = at(running.realpath ?? running.path);
+  return { command: `node ${main} install claude-code --this-copy`, here: true };
 }
 
 /** The same, told by a copy that can open it (`running`): the one that upgraded it, most often. */
@@ -913,23 +920,26 @@ const LAST_WITHOUT_GAPS = '0.11.0';
 export function olderStopHook(ctx: Ctx): string | undefined {
   const copies = discoverCopies(ctx, { ...defaultUpdateDeps(ctx), ...ctx.updateDeps });
   const running = copies.find((c) => c.roles.includes('running'));
+  const file = settingsFile(false, ctx);
   let settings = '';
   try {
-    settings = fs.readFileSync(settingsFile(false, ctx), 'utf8');
+    settings = fs.readFileSync(file, 'utf8');
   } catch {
     // No settings, so no hooks.
   }
-  const stops: { copy: Copy | undefined; plugin?: true }[] = [];
+  const commands = stopCommands(settings).filter((c) => /oort.* hook Stop\b/s.test(c));
+  // One the person wrote, such as a wrapper: `oort install` leaves it next to its own.
+  const added = commands.some((c) => c !== settings && !isOortHook(c, 'Stop'));
   const own = copies.find((c) => c.roles.includes('hooks'));
-  if (own === undefined) {
-    // Someone's own wrapper, a file that is not valid JSON, or an `oort` that is not on this PATH.
-    if (/oort(?:\\.|[^"\\])* hook Stop\b/.test(settings)) stops.push({ copy: undefined });
-  } else if (own.realpath !== undefined) stops.push({ copy: own });
-  // The plugin's hooks run the first `oort` on PATH.
-  if (/"oort@[^"]*"\s*:\s*true/.test(settings)) {
-    stops.push({ copy: copies.find((c) => c.firstOnPath === true), plugin: true });
-  }
-  const old = stops.find(
+  const old = [
+    ...(added || (own === undefined && commands.length > 0) ? [{ copy: undefined }] : []),
+    // A file that is gone runs no hook.
+    ...(own?.realpath !== undefined ? [{ copy: own }] : []),
+    // The plugin's hooks run the first `oort` on PATH.
+    ...(/"oort@[^"]*"\s*:\s*true/.test(settings)
+      ? [{ copy: copies.find((c) => c.firstOnPath === true), plugin: true }]
+      : []),
+  ].find(
     ({ copy }) =>
       copy === undefined ||
       (copy !== running &&
@@ -938,13 +948,33 @@ export function olderStopHook(ctx: Ctx): string | undefined {
   if (old === undefined) return undefined;
   const version = old.copy?.version;
   const userHome = ctx.io.env['HOME'] || os.homedir();
-  const command =
-    old.plugin === true ? 'oort update' : hooksFollow(running, version, userHome).command;
+  let { command } = hooksFollow(running, version, userHome);
+  if ('plugin' in old) command = 'oort update';
+  else if (version === undefined && running?.kind !== 'source') {
+    // Not `--this-copy`, which is refused for a temporary copy.
+    command = command.replace(/ --this-copy$/, '');
+  }
   const why =
     version === undefined
       ? `the version of Oort your Claude Code hooks run cannot be read. If it is ${LAST_WITHOUT_GAPS} or older`
       : `your Claude Code hooks run oort ${shown(version)}. With ${LAST_WITHOUT_GAPS} or older`;
-  return `Nothing was imported: ${why}, turns of a session that is open during an import can be lost. Run \`${command}\` first, then this import again.`;
+  const fix =
+    added && old.copy === undefined && !('plugin' in old)
+      ? `Take the Stop hook you added yourself out of ${shown(tilde(file, userHome))}, run \`${command}\``
+      : `Run \`${command}\` first`;
+  return `Nothing was imported: ${why}, turns of a session that is open during an import can be lost. ${fix}, then this import again.`;
+}
+
+/** The commands of the Stop hooks in a settings file; all of its text when it is not readable as one. */
+function stopCommands(settings: string): string[] {
+  try {
+    const { hooks } = JSON.parse(settings) as {
+      hooks?: { Stop?: { hooks?: { command?: unknown }[] }[] };
+    };
+    return (hooks?.Stop ?? []).flatMap((g) => (g.hooks ?? []).map((h) => String(h.command)));
+  } catch {
+    return [settings];
+  }
 }
 
 /** Turns the hooks could not save while memory was off, and how to save them. */
