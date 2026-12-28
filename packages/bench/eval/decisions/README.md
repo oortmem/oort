@@ -11,7 +11,8 @@ model may replace another.
 | `LABELS.md`  | The rule every label follows                                                         |
 | `results/`   | Saved answers of the models that were asked                                          |
 
-Results so far are in `../../baselines/2026-12-28-decisions-jev.md`.
+Results so far are in `../../baselines/2026-12-28-decisions-jev.md` and
+`../../baselines/2026-12-28-decisions-drex.md`.
 
 ## Run it
 
