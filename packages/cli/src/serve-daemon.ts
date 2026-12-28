@@ -652,6 +652,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         warm.touch(w);
         return {
           stdout: out.stdout,
+          ...(out.failed === true && { failed: true }),
           ...(p.timing === true && out.timings !== undefined && { timings: out.timings }),
         };
       }

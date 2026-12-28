@@ -11,6 +11,7 @@ import {
   type Scope,
 } from '@oortmem/core';
 import type { HookDeps } from './deps.js';
+import { errorCode } from './log.js';
 import { unlinkQuietly, withShortLock, writeFileAtomic } from './fsutil.js';
 
 /**
@@ -265,6 +266,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   let consecutive = 0;
   let deadCount = 0;
   let held = false;
+  let lastError: string | undefined;
   const deadIds: string[] = [];
   try {
     fs.writeSync(lock, `${process.pid}\n`);
@@ -314,6 +316,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
           processed++;
           consecutive = 0;
         } catch (e) {
+          lastError = errorCode(e);
           if ((e as { holdQueue?: unknown } | null)?.holdQueue === true) {
             // The account cannot save right now (signed out, no plan, a limit, an outage): keep
             // this line and the rest exactly as they are and try again on a later drain.
@@ -381,6 +384,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
     outcome: held ? 'held' : 'ok',
     counts: { processed, failed, remaining },
     timings: { totalMs: performance.now() - t0 },
+    ...(lastError !== undefined && { error: lastError }),
   });
   return { processed, failed, remaining };
 }

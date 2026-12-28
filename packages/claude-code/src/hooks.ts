@@ -17,7 +17,7 @@ import {
   type ScopeFilter,
 } from '@oortmem/core';
 import type { HookDeps } from './deps.js';
-import type { HookLogEntry } from './log.js';
+import { errorCode, type HookLogEntry } from './log.js';
 import { drainQueue, enqueueObservations, hasPendingQueue } from './queue.js';
 import { consolidateIfDue, isConsolidationDue, noteSaves } from './upkeep.js';
 import {
@@ -124,8 +124,9 @@ async function logged(
   const entry: Log = { ...base, project: null, outcome: 'error', counts: {}, timings: {} };
   try {
     return await body(entry);
-  } catch {
+  } catch (e) {
     entry.outcome = 'error';
+    entry.error = errorCode(e);
     return EMPTY;
   } finally {
     entry.timings['totalMs'] = performance.now() - t0;
@@ -171,7 +172,8 @@ export async function handleUserPromptSubmit(
       let r: RecallResult | typeof TIMEOUT | undefined;
       try {
         r = await withTimeout(remote, RECALL_TIMEOUT_MS);
-      } catch {
+      } catch (e) {
+        entry.error = errorCode(e);
         r = undefined;
       }
       entry.timings['recallMs'] = performance.now() - t;
@@ -345,7 +347,8 @@ export async function handleSessionStart(
         current = await deps.remote.sessionMemories(
           scope.projectId !== undefined ? { projectId: scope.projectId } : {},
         );
-      } catch {
+      } catch (e) {
+        entry.error = errorCode(e);
         entry.degraded = ['cloud-error'];
         entry.counts = { memories: 0, chars: 0 };
         entry.outcome = 'empty';
@@ -455,9 +458,17 @@ export async function runHook(
       timings: {},
     });
     return EMPTY;
-  } catch {
+  } catch (e) {
     try {
-      deps.log.write({ event, session, project: null, outcome: 'error', counts: {}, timings: {} });
+      deps.log.write({
+        event,
+        session,
+        project: null,
+        outcome: 'error',
+        counts: {},
+        timings: {},
+        error: errorCode(e),
+      });
     } catch {
       // Nothing left to do; the session must go on.
     }

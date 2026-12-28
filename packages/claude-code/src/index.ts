@@ -1,5 +1,11 @@
 export type { HookDeps, RemoteMemory } from './deps.js';
-export { createHookLogger, HOOK_LOG_MAX_BYTES, type HookLogEntry, type HookLogger } from './log.js';
+export {
+  createHookLogger,
+  errorCode,
+  HOOK_LOG_MAX_BYTES,
+  type HookLogEntry,
+  type HookLogger,
+} from './log.js';
 export {
   HARNESS_TAGS,
   OORT_MEMORY_TAG,

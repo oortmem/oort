@@ -10,7 +10,7 @@ import { execa } from 'execa';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { VERSION } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
-import { SCHEMA_VERSION, openSqliteStore } from '@oortmem/store-sqlite';
+import { SCHEMA_VERSION, WRITER_GUARD, openSqliteStore } from '@oortmem/store-sqlite';
 import { memory, npmTrap, tmpdir, writeTranscript } from '../test/helpers.js';
 
 /** The built bin; these tests run it as a real process, so build first. */
@@ -30,8 +30,8 @@ interface Sandbox {
   env: Record<string, string>;
 }
 
-/** A throwaway home whose store holds one memory. */
-async function sandbox(): Promise<Sandbox> {
+/** A throwaway home whose store holds one memory (pinned: SessionStart injects it). */
+async function sandbox(pinned = true): Promise<Sandbox> {
   const root = tmpdir('oort-hook-failure-');
   const home = path.join(root, 'home');
   const oortHome = path.join(home, '.oort');
@@ -44,7 +44,7 @@ async function sandbox(): Promise<Sandbox> {
     dimension: 512,
     log: () => {},
   });
-  await store.upsert(TG, memory({ pinned: true, embedding: new Int8Array(512).fill(3) }));
+  await store.upsert(TG, memory({ pinned, embedding: new Int8Array(512).fill(3) }));
   await store.close();
   return {
     home,
@@ -65,6 +65,14 @@ async function sandbox(): Promise<Sandbox> {
 function setSchema(s: Sandbox, version: number): void {
   const db = new Database(path.join(s.oortHome, 'oort.sqlite'));
   db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(version));
+  db.close();
+}
+
+/** The stored memory's row no longer parses: the store opens, and reading the memory throws. */
+function breakMemory(s: Sandbox, accessLog = '{ secret words'): void {
+  const db = new Database(path.join(s.oortHome, 'oort.sqlite'));
+  db.function(WRITER_GUARD, () => 1);
+  db.prepare('UPDATE memories SET access_log = ?').run(accessLog);
   db.close();
 }
 
@@ -123,10 +131,15 @@ describe('a store a newer Oort upgraded', () => {
       expect([event, r.exitCode, r.stdout, r.stderr]).toEqual([event, 0, '', '']);
     }
     const log = hookLog(s);
-    expect(log.map((l) => [l['event'], l['outcome']])).toEqual(
-      ['SessionStart', 'UserPromptSubmit', 'Stop', 'drain'].map((e) => [e, 'degraded:store-newer']),
-    );
-    for (const l of log) {
+    expect(log.map((l) => [l['event'], l['outcome']])).toEqual([
+      ['SessionStart', 'degraded:store-newer'],
+      ['notice', 'told:store-newer'],
+      ['UserPromptSubmit', 'degraded:store-newer'],
+      ['Stop', 'degraded:store-newer'],
+      ['drain', 'degraded:store-newer'],
+    ]);
+    for (const l of log.filter((l) => l['event'] !== 'notice')) {
+      expect(l['session']).toBe(l['event'] === 'drain' ? null : 's-1');
       expect(l['counts']).toMatchObject({
         storeSchema: SCHEMA_VERSION + 1,
         supportedSchema: SCHEMA_VERSION,
@@ -158,5 +171,55 @@ describe('a store a newer Oort upgraded', () => {
     // CI turns the release notice off; this line is not about a release, so it stays.
     const r = await hook(s, 'SessionStart', {}, { CI: '1' });
     expect(JSON.parse(r.stdout || '{}')).toEqual({ systemMessage: STORE_NEWER });
+  });
+});
+
+describe('any other failure', () => {
+  const text = (stdout: string): string =>
+    (JSON.parse(stdout || '{}') as { systemMessage?: string }).systemMessage ?? '';
+
+  it('hook-failure.a-store-that-will-not-open-names-its-code-and-oort-doctor', async () => {
+    const s = await sandbox();
+    fs.writeFileSync(
+      path.join(s.oortHome, 'oort.sqlite'),
+      'secret words, not a database'.repeat(99),
+    );
+    const r = await hook(s, 'SessionStart');
+    expect(JSON.parse(r.stdout || '{}')).toEqual({
+      systemMessage:
+        'Oort memory is not working in this session: its hook failed (SQLITE_NOTADB). To find out why, run: oort doctor',
+    });
+    expect((await hook(s, 'UserPromptSubmit')).stdout).toBe('');
+    expect(hookLog(s)[0]).toMatchObject({ outcome: 'cli-error', error: 'SQLITE_NOTADB' });
+  });
+
+  it('hook-failure.no-log-to-write-to-a-prompt-stays-quiet', async () => {
+    const s = await sandbox();
+    setSchema(s, SCHEMA_VERSION + 1);
+    // `logs` is a file: which session was told cannot be recorded, so no prompt repeats it.
+    fs.writeFileSync(path.join(s.oortHome, 'logs'), '');
+    expect((await hook(s, 'UserPromptSubmit')).stdout).toBe('');
+    expect(text((await hook(s, 'SessionStart')).stdout)).toBe(STORE_NEWER);
+  });
+
+  it('hook-failure.prompts-that-keep-failing-are-told-once-and-again-at-the-next-start', async () => {
+    const s = await sandbox(false);
+    breakMemory(s);
+    const told: string[] = [];
+    for (let i = 0; i < 5; i++) told.push(text((await hook(s, 'UserPromptSubmit')).stdout));
+    const repeated =
+      'Oort memory has not been working: the last 3 prompts got no memories (SyntaxError). To find out why, run: oort doctor';
+    expect(told).toEqual(['', '', repeated, '', '']);
+    // SessionStart itself works; the prompts before it did not.
+    const next = await hook(s, 'SessionStart', { session_id: 's-2' });
+    expect(text(next.stdout)).toBe(repeated);
+    // One prompt that works, and there is nothing to say.
+    breakMemory(s, JSON.stringify({ recent: [], count: 0 }));
+    expect((await hook(s, 'UserPromptSubmit')).stdout).not.toContain('systemMessage');
+    const after = await hook(s, 'SessionStart', { session_id: 's-3' });
+    expect(after.stdout).not.toContain('systemMessage');
+    // Never what the store or the prompt said.
+    const raw = fs.readFileSync(path.join(s.oortHome, 'logs', 'hooks.log'), 'utf8');
+    expect(raw).not.toMatch(/secret|auth service/);
   });
 });

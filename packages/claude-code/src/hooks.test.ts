@@ -33,7 +33,7 @@ import {
   handleUserPromptSubmit,
   runHook,
 } from './hooks.js';
-import { createHookLogger } from './log.js';
+import { createHookLogger, errorCode } from './log.js';
 import { TG } from '@oortmem/core/store-conformance';
 
 const PORT_MEMORY = makeMemory({
@@ -1210,5 +1210,22 @@ describe('hook log', () => {
     expect(line?.session).toBe('[invalid]');
     const raw = fs.readFileSync(path.join(t.home, 'logs', 'hooks.log'), 'utf8');
     expect(raw).not.toMatch(/auth service/);
+  });
+
+  it('log.an-error-is-its-code-or-class-never-its-message (CON-214)', () => {
+    const said = 'which port does the auth service use?';
+    const named = (name: string, more: object = {}): Error =>
+      Object.assign(new Error(said), { name }, more);
+    expect(errorCode(named('SqliteError', { code: 'SQLITE_CORRUPT_VTAB' }))).toBe(
+      'SQLITE_CORRUPT_VTAB',
+    );
+    expect(errorCode(named('OortCloudError', { code: 'x', kind: 'auth', status: 401 }))).toBe(
+      'OortCloudError:auth:401',
+    );
+    expect(errorCode(new TypeError(said))).toBe('TypeError');
+    // Text where a name or a code should be is left out.
+    expect(errorCode(named(said, { code: said, kind: said }))).toBe('unknown');
+    expect(errorCode(said)).toBe('unknown');
+    expect(errorCode(undefined)).toBe('unknown');
   });
 });
