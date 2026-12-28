@@ -296,8 +296,10 @@ describe('observe: the memories a replaced one leads to (CON-233)', () => {
     const long = await lookup([...versions(1_000), head]);
     expect(long.shown).toEqual([]);
     expect(long.read.length).toBeLessThanOrEqual(300);
-    // One recent version among the matches is enough, however old the rest are.
-    const recent = versions(1_000).map((m) => (m.id === 'v900' ? { ...m, embedding: near(1) } : m));
+    // One recent version is enough, though the oldest nine are nearer.
+    const recent = versions(1_000, 9).map((m) =>
+      m.id === 'v900' ? { ...m, embedding: near(50) } : m,
+    );
     expect((await lookup([...recent, head])).shown).toEqual(['head']);
   });
 });
