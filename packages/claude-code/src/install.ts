@@ -52,8 +52,9 @@ function isOurs(h: unknown, cmd: string, event: InstalledEvent): boolean {
     new RegExp(String.raw`^(?:\S*[\\/])?oort hook ${event}$`).test(c) ||
     // A package's bin, as `oort install` writes it: `<prefix>/oort(mem)/dist/main.js`, with `\` on
     // Windows. Also a repo checkout (`<repo>/packages/cli/dist/main.js`), with an optional `node `.
+    // `'\''` is `shellQuote`'s apostrophe.
     new RegExp(
-      String.raw`^(?:node )?(?:'[^']*${PACKAGE_BIN}'|[^'\s]*${PACKAGE_BIN}) hook ${event}$`,
+      String.raw`^(?:node )?(?:'(?:[^']|'\\'')*${PACKAGE_BIN}'|[^'\s]*${PACKAGE_BIN}) hook ${event}$`,
     ).test(c)
   );
 }
@@ -69,7 +70,9 @@ function desired(cmd: string, event: InstalledEvent): Handler {
 function parseSettings(text: string, file: string): Json {
   let parsed: unknown;
   try {
-    parsed = text.trim().length === 0 ? {} : JSON.parse(text);
+    // Claude Code reads past a byte order mark too.
+    const json = text.replace(/^\uFEFF/, '');
+    parsed = json.trim().length === 0 ? {} : JSON.parse(json);
   } catch (e) {
     throw new Error(`Claude Code settings ${file} is not valid JSON: ${(e as Error).message}`);
   }
