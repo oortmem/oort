@@ -8,8 +8,11 @@ import { parseDecisionRows, questionsHash } from './decide-rows.js';
 import { renderCompare, renderReport, type Side } from './decide-report.js';
 import {
   askRows,
+  callsAtOnce,
   finish,
+  instructionsHash,
   meteredFetch,
+  pacer,
   parseSaved,
   toSaved,
   type RowAnswer,
@@ -61,7 +64,9 @@ export async function decisionsMain(argv: string[]): Promise<number> {
     const [a, b] = files.map((f) => {
       const s = read(f);
       const label = `${s.header.decider} ${s.header.models.join(', ')} (${s.header.date})`;
-      return { label, lines: pairedLines(label, rows, s.answers), answers: s.answers };
+      const { instructions } = s.header;
+      const lines = pairedLines(label, rows, s.answers);
+      return { label, lines, answers: s.answers, instructions };
     }) as [Side, Side];
     print(renderCompare(a, b, compareRuns(a.lines, b.lines, { labels: [a.label, b.label] }), rows));
     return 0;
@@ -74,18 +79,23 @@ export async function decisionsMain(argv: string[]): Promise<number> {
     return n;
   };
   const runs = count(values.runs, 'runs');
-  const concurrency = count(values.concurrency, 'concurrency');
-  const perMinute = values['per-minute'];
-  const pace = perMinute === undefined ? {} : { perMinute: count(perMinute, 'per-minute') };
+  const limit = values['per-minute'];
+  const perMinute = limit === undefined ? undefined : count(limit, 'per-minute');
+  const pace = perMinute === undefined ? {} : { pace: pacer(perMinute) };
+  const concurrency = callsAtOnce(count(values.concurrency, 'concurrency'), perMinute);
   const decider = deciderNamed(values.decider);
   const model = values.model ?? decider.defaultModel;
+  const instructions = await instructionsHash(
+    (offline) => decider.open({ apiKey: 'offline', model, fetch: offline }),
+    rows,
+  );
   const controller = await decider.open({
     apiKey: await keyFor(decider),
     model,
     fetch: meteredFetch(),
   });
   // One unscored call first: it opens the connection, and what would void the run stops here.
-  const first = await askRows(controller, rows.slice(0, 1), { run: 0, concurrency: 1 });
+  const first = await askRows(controller, rows.slice(0, 1), { run: 0, concurrency: 1, ...pace });
   const refused = first.answers[0]?.error;
   if (refused !== undefined) throw new Error(`the first call failed (${refused})`);
   if (first.info.models.length === 0) throw new Error('the first answer does not name its model');
@@ -110,7 +120,9 @@ export async function decisionsMain(argv: string[]): Promise<number> {
       node: process.version,
       date: new Date().toISOString().slice(0, 10),
       concurrency,
+      ...(perMinute !== undefined && { perMinute }),
       questions: questionsHash(rows),
+      instructions,
       runs: infos,
     },
     answers,

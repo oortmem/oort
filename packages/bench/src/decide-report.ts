@@ -1,11 +1,13 @@
-import type { Comparison } from './compare.js';
+import { signTest, type Comparison } from './compare.js';
 import { ACTIONS, type DecisionRow } from './decide-rows.js';
 import type { RowAnswer, Saved } from './decide-run.js';
 import {
   applied,
   calibrationPoints,
+  CHECKS,
   confusion,
   detectable,
+  MARGINS,
   mean,
   pairedInterval,
   pairedLines,
@@ -22,11 +24,14 @@ export interface Side {
   label: string;
   lines: ReturnType<typeof pairedLines>;
   answers: RowAnswer[];
+  /** `instructionsHash` of the client that asked. */
+  instructions: string;
 }
 
 const LABEL: Record<string, string> = {
-  wrongRewrite: 'reconcile: true memory rewritten or ended',
   wrongEnd: 'reconcile: true memory ended',
+  lostMemory: 'reconcile: true memory lost',
+  wrongRewrite: 'reconcile: true memory rewritten or ended',
   missedRewrite: 'reconcile: outdated memory kept',
   lostFact: 'reconcile: new fact dropped as a repeat',
   outcome: 'reconcile: right outcome',
@@ -38,21 +43,11 @@ const LABEL: Record<string, string> = {
   novel: 'novel: right',
 };
 
-/**
- * When B may replace A (`eval/decisions/README.md`): with 95% confidence (one-sided), B is worse by
- * less than this share of rows on each.
- */
-export const MARGINS = {
-  wrongEnd: 0.03,
-  wrongRewrite: 0.03,
-  missedRewrite: 0.1,
-  wrongStore: 0.1,
-} as const;
-
 const Z95 = 1.959964;
 const Z95_ONE_SIDED = 1.644854;
 
 const pct = (x: number): string => (Number.isNaN(x) ? '-' : `${(x * 100).toFixed(1)}%`);
+const signP = (p: number): string => (p < 0.001 ? '<0.001' : p.toFixed(3));
 const points = (x: number): string => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}`;
 const table = (head: string[], rows: string[][]): string =>
   [head, head.map(() => '---'), ...rows].map((r) => `| ${r.join(' | ')} |`).join('\n');
@@ -61,26 +56,31 @@ const binRows = (bins: Bin[]): string[][] =>
   bins.map((b) => [`${b.from} to ${b.to}`, String(b.n), pct(b.said), pct(b.right)]);
 
 /** What a row's answer comes to: the applied action and memory, or store and skip. */
-const verdictOf = (a: RowAnswer): string => {
+const verdictOf = (a: RowAnswer, r: DecisionRow): string => {
   if (a.error !== undefined) return 'failed';
-  if (a.answers === undefined) return (a.store as number) >= 0.5 ? 'store' : 'skip';
-  const d = applied(a.answers);
-  return d.memory === -1 ? 'ADD' : `${d.action} on memory ${d.memory + 1}`;
+  if (a.answers === undefined || r.kind === 'gate')
+    return (a.store as number) >= 0.5 ? 'store' : 'skip';
+  const d = applied(a.answers, r.fact);
+  if (d.memory === -1) return 'ADD';
+  const ends = d.action === 'REFINE' && d.effect === 'end' ? ', which ends it' : '';
+  return `${d.action} on memory ${d.memory + 1}${ends}`;
 };
 
+const answersTo = (answers: readonly RowAnswer[], r: DecisionRow): string[] =>
+  answers.filter((a) => a.id === r.id).map((a) => verdictOf(a, r));
+
 /** What most runs came to on a row; the earliest of them on a tie. */
-export function usualOutcome(answers: readonly RowAnswer[], id: string): string {
-  const seen = answers.filter((a) => a.id === id).map(verdictOf);
+export function usualOutcome(answers: readonly RowAnswer[], r: DecisionRow): string {
+  const seen = answersTo(answers, r);
   const times = (v: string): number => seen.filter((x) => x === v).length;
   return seen.reduce((best, v) => (times(v) > times(best) ? v : best));
 }
 
 /** Rows whose outcome was not the same in every run. */
-export function unstableRows(answers: readonly RowAnswer[]): string[] {
-  const seen = new Map<string, Set<string>>();
-  for (const a of answers) seen.set(a.id, (seen.get(a.id) ?? new Set()).add(verdictOf(a)));
-  return [...seen].filter(([, v]) => v.size > 1).map(([id]) => id);
-}
+export const unstableRows = (
+  answers: readonly RowAnswer[],
+  rows: readonly DecisionRow[],
+): string[] => rows.filter((r) => new Set(answersTo(answers, r)).size > 1).map((r) => r.id);
 
 export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
   const { header: h, answers } = s;
@@ -107,7 +107,14 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
       const xs = at.flatMap((l) => l.metrics[m] ?? []);
       return xs.length === 0 ? '-' : `${+xs.reduce((a, b) => a + b, 0).toFixed(1)} of ${xs.length}`;
     };
-    return [g, cell('wrongRewrite'), cell('wrongEnd'), cell('missedRewrite'), cell('outcome')];
+    return [
+      g,
+      cell('wrongEnd'),
+      cell('lostMemory'),
+      cell('wrongRewrite'),
+      cell('missedRewrite'),
+      cell('outcome'),
+    ];
   });
   const c = confusion(rows, answers);
   const cal = calibrationPoints(rows, answers);
@@ -126,14 +133,14 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
         : ['-', '-', '-']),
     ];
   });
-  const unstable = unstableRows(answers);
+  const unstable = unstableRows(answers, rows);
   const total = scored.reduce((sum, x) => sum + (x.metrics['inputTokens'] ?? 0), 0);
   const nSafe = lines.filter((l) => typeof l.metrics['wrongRewrite'] === 'number').length;
   const d = detectable(nSafe);
   return [
     `${h.decider}: asked for ${h.requested}, answered by ${h.models.join(', ')}, ${h.date}`,
-    `${h.client.adapter}, ${h.client.sdk} (${h.client.settings}), Node ${h.node}, ${h.concurrency} calls at a time`,
-    `${h.runs.length} run${h.runs.length === 1 ? '' : 's'} of ${rows.length} rows, ${answers.filter((a) => a.error !== undefined).length} failed calls`,
+    `${h.client.adapter}, ${h.client.sdk} (${h.client.settings}), Node ${h.node}, ${h.concurrency} calls at a time${h.perMinute === undefined ? '' : `, at most ${h.perMinute} a minute`}`,
+    `${h.runs.length} run${h.runs.length === 1 ? '' : 's'} of ${rows.length} rows, ${answers.filter((a) => a.error !== undefined).length} failed calls (scored as wrong answers)`,
     '',
     table(['Metric', 'Rows', 'Rate', 'Across runs', '95% interval'], metricRows),
     '',
@@ -141,7 +148,10 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
     `On the ${nSafe} rows that can lose a true memory, a paired comparison needs ${d.rows} rows all one way to fall below p = 0.05: ` +
       `a gap of ${pct(d.gap)}. It finds a true gap of ${pct(d.gapAt80)} 4 times in 5.`,
     '',
-    table(['Group', 'Rewritten or ended', 'Ended', 'Outdated kept', 'Right outcome'], groupRows),
+    table(
+      ['Group', 'Ended', 'Lost', 'Rewritten or ended', 'Outdated kept', 'Right outcome'],
+      groupRows,
+    ),
     '',
     'Label (down) against answer, per memory, all runs. NOOP and ADD do the same thing to the store.',
     '',
@@ -206,7 +216,11 @@ export function renderCompare(
   c: Comparison,
   rows: readonly DecisionRow[],
 ): string {
-  const checks = (Object.keys(MARGINS) as (keyof typeof MARGINS)[]).map((m) => {
+  const failures = (x: Side): number => x.answers.filter((y) => y.error !== undefined).length;
+  // Scored as wrong answers, they would lower the bar B has to clear.
+  if (failures(a) > 0)
+    throw new Error(`${a.label}: ${failures(a)} failed call(s) in the baseline; run it again`);
+  const checks = CHECKS.map((m) => {
     const s = splitOn(m, a.lines, b.lines);
     const [least, bound] = pairedInterval(s, Z95_ONE_SIDED);
     const verdict = bound < MARGINS[m] ? 'pass' : least > 0 ? 'fail: B is worse' : 'not shown';
@@ -217,7 +231,7 @@ export function renderCompare(
   const lineB = new Map(b.lines.map((l) => [l.id, l]));
   const flips = a.lines.flatMap((l) => {
     const y = lineB.get(l.id);
-    const moved = (['wrongEnd', 'wrongRewrite', 'missedRewrite'] as const).filter((m) => {
+    const moved = CHECKS.filter((m) => {
       const [p, q] = [l.metrics[m], y?.metrics[m]];
       return typeof p === 'number' && typeof q === 'number' && p >= 0.5 !== q >= 0.5;
     });
@@ -228,15 +242,19 @@ export function renderCompare(
         l.id,
         l.group,
         moved.join(', '),
-        usualOutcome(a.answers, l.id),
-        usualOutcome(b.answers, l.id),
-        row.kind === 'gate' ? '' : row.fact,
+        usualOutcome(a.answers, row),
+        usualOutcome(b.answers, row),
+        row.kind === 'gate' ? row.user : row.fact,
       ],
     ];
   });
   return [
     `A: ${a.label}`,
     `B: ${b.label}`,
+    `Failed calls, each scored as a wrong answer: A 0, B ${failures(b)}.`,
+    a.instructions === b.instructions
+      ? `Both were asked with the same instructions (${a.instructions}).`
+      : `They were asked with DIFFERENT instructions (A ${a.instructions}, B ${b.instructions}): the result is about each model with its wording, not about the models alone.`,
     '',
     ok
       ? 'B may replace A by the rule in eval/decisions/README.md.'
@@ -256,6 +274,7 @@ export function renderCompare(
         '95% bound',
         'Margin',
         'Result',
+        'Sign p',
       ],
       checks.map(({ m, s, bound, verdict }) => [
         LABEL[m] as string,
@@ -268,10 +287,11 @@ export function renderCompare(
         points(bound),
         points(MARGINS[m]),
         verdict,
+        signP(signTest([...Array(s.onlyA).fill(-1), ...Array(s.onlyB).fill(1)]).p),
       ]),
     ),
     '',
-    'Every metric, paired per row (95% bootstrap interval; exact sign test over the rows that moved):',
+    'Every metric, each row averaged over its runs (95% bootstrap interval; exact sign test over the rows whose average moved at all):',
     '',
     table(
       ['Metric', 'Rows', 'A', 'B', 'B - A', '95% interval', 'Up / down', 'Sign p'],
@@ -285,12 +305,12 @@ export function renderCompare(
           r.diff.mean.toFixed(3),
           `${r.diff.lo.toFixed(3)} to ${r.diff.hi.toFixed(3)}`,
           `${r.sign.up} / ${r.sign.down}`,
-          r.sign.p < 0.001 ? '<0.001' : r.sign.p.toFixed(3),
+          signP(r.sign.p),
         ]),
     ),
     '',
-    `Reconcile rows that moved (${flips.length}), with the outcome most runs came to:`,
+    `Rows that moved on a check (${flips.length}), with the outcome most runs came to:`,
     '',
-    table(['Row', 'Group', 'Metric', 'A', 'B', 'Fact'], flips),
+    table(['Row', 'Group', 'Check', 'A', 'B', 'Fact or question'], flips),
   ].join('\n');
 }

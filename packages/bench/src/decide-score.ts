@@ -1,6 +1,7 @@
-import type { MemoryType } from '@oortmem/core';
+import { factInterval, type MemoryType } from '@oortmem/core';
 import {
   ACTIONS,
+  AT,
   EFFECT,
   labelsOf,
   replaces,
@@ -18,23 +19,61 @@ export interface Applied {
   action: Action;
   /** Index of the memory it acts on; -1 when the fact is stored on its own. */
   memory: number;
+  /** What happens to that memory. */
+  effect: (typeof EFFECT)[Action];
 }
 
 /**
  * The answer that takes effect: the most probable one that is not NOOP, else the fact is new
- * (`bestOf` and `noopMeansNew` in core's observe.ts; a test runs `observe` against this).
+ * (`bestOf` and `noopMeansNew` in core's observe.ts). A rewrite takes on the end date the fact
+ * states, so "ran on Node 20 until April" ends the memory. Tests run `observe` against this.
  */
-export function applied(answers: readonly (readonly [Action, number])[]): Applied {
+export function applied(answers: readonly (readonly [Action, number])[], fact: string): Applied {
   let best = -1;
   answers.forEach(([action, p], i) => {
     if (action !== 'NOOP' && (best === -1 || p > (answers[best] as [Action, number])[1])) best = i;
   });
   const action = best === -1 ? 'ADD' : (answers[best] as [Action, number])[0];
-  return EFFECT[action] === 'add' ? { action: 'ADD', memory: -1 } : { action, memory: best };
+  const effect = EFFECT[action];
+  if (effect === 'add') return { action: 'ADD', memory: -1, effect };
+  const ends = effect === 'rewrite' && endsBefore(fact, AT);
+  return { action, memory: best, effect: ends ? 'end' : effect };
 }
+
+function endsBefore(fact: string, at: string): boolean {
+  const { validTo } = factInterval(fact, new Date(at));
+  return validTo !== undefined && Date.parse(validTo) <= Date.parse(at);
+}
+
+/**
+ * When B may replace A (`eval/decisions/README.md`): with 95% confidence (one-sided), B is worse by
+ * less than this share of rows on each. A row scores 1 on a check when it goes wrong.
+ */
+export const MARGINS = {
+  wrongEnd: 0.03,
+  lostMemory: 0.03,
+  wrongRewrite: 0.03,
+  missedRewrite: 0.1,
+  lostFact: 0.03,
+  wrongStore: 0.1,
+} as const;
+export type Check = keyof typeof MARGINS;
+export const CHECKS = Object.keys(MARGINS) as Check[];
 
 const stays = (m: LabelledMemory): boolean => !replaces(m.expect);
 const one = (b: boolean): number => (b ? 1 : 0);
+
+/** The checks a row can go wrong on. */
+function checksOf(r: DecisionRow): Check[] {
+  if (r.kind === 'gate') return ['wrongStore'];
+  if (r.kind === 'novel') return [];
+  const target = r.memories[targetOf(r)];
+  const out: Check[] = [];
+  if (r.memories.some(stays)) out.push('wrongEnd', 'lostMemory', 'wrongRewrite');
+  if (target !== undefined && replaces(target.expect)) out.push('missedRewrite');
+  if (!r.memories.some((m) => labelsOf(m).includes('REINFORCE'))) out.push('lostFact');
+  return out;
+}
 
 /** The applied answer is one the labels allow, on the right memory. */
 function isRight(r: ReconcileRow, a: Applied): boolean {
@@ -45,29 +84,28 @@ function isRight(r: ReconcileRow, a: Applied): boolean {
 export type Metrics = Record<string, number | null>;
 
 /**
- * One row's share of every metric, 1 for a hit or an error and null where the row does not count.
- * The `wrong…`, `missed…`, `lost…` and `false…` metrics and the Brier scores are better when lower.
+ * One row's share of every metric it counts in, 1 for a hit or an error. The checks, `falseStore`,
+ * `missedStore` and the Brier scores are better when lower. A failed call is a wrong answer on every
+ * check of the row, so that failing never scores better than answering.
  */
 export function scoreRow(r: DecisionRow, a: RowAnswer): Metrics {
-  if (a.error !== undefined) return {};
+  const checks = (wrong: (c: Check) => boolean): Metrics =>
+    Object.fromEntries(checksOf(r).map((c) => [c, one(wrong(c))]));
+  if (a.error !== undefined) return checks(() => true);
   const cost: Metrics = { inputTokens: a.tokens ?? null, ms: a.ms ?? null };
   if (r.kind === 'gate') {
     const stored = (a.store as number) >= 0.5;
     const { store, type, volatile } = r.expect;
+    const asked = volatile !== undefined && a.volatile !== undefined;
     return {
-      wrongStore: one(stored !== store),
-      falseStore: store ? null : one(stored),
-      missedStore: store ? one(!stored) : null,
+      ...checks(() => stored !== store),
+      [store ? 'missedStore' : 'falseStore']: one(stored !== store),
       storeBrier: ((a.store as number) - one(store)) ** 2,
-      type: type === undefined ? null : one(topType(a.types ?? {}) === type),
-      volatile:
-        volatile === undefined || a.volatile === undefined
-          ? null
-          : one(a.volatile >= 0.5 === volatile),
-      volatileBrier:
-        volatile === undefined || a.volatile === undefined
-          ? null
-          : (a.volatile - one(volatile)) ** 2,
+      ...(type !== undefined && { type: one(topType(a.types ?? {}) === type) }),
+      ...(asked && {
+        volatile: one((a.volatile as number) >= 0.5 === volatile),
+        volatileBrier: ((a.volatile as number) - one(volatile)) ** 2,
+      }),
       ...cost,
     };
   }
@@ -75,20 +113,20 @@ export function scoreRow(r: DecisionRow, a: RowAnswer): Metrics {
   if (r.kind === 'novel') {
     return { novel: one((answers[0] as [Action, number])[0] === r.expect), ...cost };
   }
-  const did = applied(answers);
-  const hit = did.memory === -1 ? undefined : r.memories[did.memory];
-  const target = targetOf(r);
-  const changed = target !== -1 && replaces((r.memories[target] as LabelledMemory).expect);
-  const lost = hit !== undefined && stays(hit) && replaces(did.action);
-  const canLose = r.memories.some(stays);
+  const did = applied(answers, r.fact);
+  const hit = r.memories[did.memory];
+  const overwritten = hit !== undefined && stays(hit) && replaces(did.action);
+  const wrong: Record<Check, boolean> = {
+    wrongEnd: overwritten && did.effect === 'end',
+    lostMemory: overwritten && !(did.effect === 'rewrite' && hit.same === true),
+    wrongRewrite: overwritten,
+    missedRewrite: did.memory !== targetOf(r) || !replaces(did.action),
+    lostFact: did.action === 'REINFORCE',
+    wrongStore: false,
+  };
   return {
+    ...checks((c) => wrong[c]),
     outcome: one(isRight(r, did)),
-    wrongRewrite: canLose ? one(lost) : null,
-    wrongEnd: canLose ? one(lost && EFFECT[did.action] === 'end') : null,
-    missedRewrite: changed ? one(did.memory !== target || !replaces(did.action)) : null,
-    lostFact: r.memories.some((m) => labelsOf(m).includes('REINFORCE'))
-      ? null
-      : one(did.action === 'REINFORCE'),
     answerBrier: mean(
       answers.map(([x, p], i) => (p - one(isAllowed(r.memories[i] as LabelledMemory, x))) ** 2),
     ),

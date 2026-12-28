@@ -1,6 +1,5 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
-import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createMemoryStore,
@@ -34,8 +33,11 @@ import {
 } from './decide-rows.js';
 import {
   askRows,
+  callsAtOnce,
   finish,
+  instructionsHash,
   meteredFetch,
+  pacer,
   parseSaved,
   toSaved,
   type RowAnswer,
@@ -44,6 +46,7 @@ import {
 } from './decide-run.js';
 import {
   applied,
+  CHECKS,
   detectable,
   pairedInterval,
   pairedLines,
@@ -104,7 +107,7 @@ const answersOf = async (c: DecisionController, run = 1): Promise<RowAnswer[]> =
   (await askRows(c, rows, { run, concurrency: 8, load: () => 0 })).answers;
 const sideOf = async (name: string, c: DecisionController): Promise<Side> => {
   const answers = await answersOf(c);
-  return { label: name, answers, lines: pairedLines(name, rows, answers) };
+  return { label: name, answers, lines: pairedLines(name, rows, answers), instructions: 'w' };
 };
 const compare = (a: Side, b: Side): string =>
   renderCompare(a, b, compareRuns(a.lines, b.lines, { resamples: 200 }), rows);
@@ -123,6 +126,7 @@ const header = (over: Partial<SavedHeader> = {}): SavedHeader => ({
   date: '2026-12-28',
   concurrency: 1,
   questions: questionsHash(rows),
+  instructions: '0123456789abcdef',
   runs: [
     {
       run: 1,
@@ -169,110 +173,110 @@ describe('decision rows', () => {
   });
 });
 
-const OUTCOME: Record<Action, string> = {
-  NOOP: 'added',
-  ADD: 'added',
-  REINFORCE: 'reinforced',
-  REFINE: 'updated',
-  SUPERSEDE: 'superseded',
-  CORRECT: 'corrected',
-};
+type State = 'kept' | 'confirmed' | 'rewritten' | 'ended';
+
+/** What the real `observe` leaves of `memories` when `fact` gets these answers. */
+async function storeAfter(
+  memories: { text: string; validFrom: string }[],
+  fact: string,
+  answers: readonly (readonly [Action, number])[],
+): Promise<{ outcome: string; states: State[] }> {
+  const home = os.tmpdir();
+  const config = resolveConfig(home, { OORT_HOME: home }, { projectConfig: false });
+  const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
+  const grant = localGrant({ ...scope, projectIds: [null] });
+  const store = createMemoryStore({ d: config.activation.d });
+  const now = new Date('2026-11-05T10:00:00Z');
+  const say = (userText: string, answer: (id: string | null) => readonly [Action, number]) => {
+    const written = { text: userText, stub: userText, entities: [], type: 'semantic' as const };
+    return observe(
+      { userText, assistantText: '', toolSummaries: [], at: now.toISOString() },
+      scope,
+      {
+        store,
+        embed: fakeEmbedder(),
+        config,
+        now,
+        write: { write: async () => written, writeMany: async () => [written] },
+        decide: {
+          gate: async () => ({ shouldStore: 1, salience: 0.5, types: {}, decisions: [] }),
+          reconcile: async (_o, cs) =>
+            (cs.length === 0 ? [null] : cs.map((c) => c.id)).map((candidateId) => {
+              const [action, probability] = answer(candidateId);
+              return { candidateId, action, probability, decisions: [] };
+            }),
+        },
+      },
+    );
+  };
+  const ids: string[] = [];
+  for (const m of memories) {
+    const id = (await say(m.text, () => ['NOOP', 1])).memoryId as string;
+    // As stored back then: a date in the text must not end it before the fact arrives.
+    const stored = (await store.get(grant, id)) as Memory;
+    await store.upsert(grant, { ...stored, validFrom: m.validFrom, validTo: null });
+    ids.push(id);
+  }
+  const { outcome } = await say(fact, (id) => answers[ids.indexOf(id as string)]!);
+  const states = await Promise.all(
+    ids.map(async (id, i): Promise<State> => {
+      const m = (await store.get(grant, id)) as Memory;
+      if (m.supersededBy != null || (m.validTo !== null && Date.parse(m.validTo) <= now.getTime()))
+        return 'ended';
+      if (m.text !== memories[i]!.text) return 'rewritten';
+      return m.lastConfirmedAt == null ? 'kept' : 'confirmed';
+    }),
+  );
+  return { outcome, states };
+}
 
 describe('applied', () => {
   it('decisions.applied-is-what-observe-does', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-decisions-'));
-    const config = resolveConfig(dir, { OORT_HOME: dir }, { projectConfig: false });
-    const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
-    const grant = localGrant({ ...scope, projectIds: [null] });
-    const embed = fakeEmbedder();
-    const seen = new Set<string>();
-    // Each case: the scripted answer per memory, by its text.
-    const cases: [Action, number][][] = [
-      [
-        ['NOOP', 0.99],
-        ['NOOP', 0.99],
-      ],
-      [
-        ['ADD', 0.6],
-        ['SUPERSEDE', 0.7],
-      ],
-      [
-        ['ADD', 0.8],
-        ['SUPERSEDE', 0.7],
-      ],
-      [
-        ['REFINE', 0.5],
-        ['NOOP', 0.99],
-      ],
-      [
-        ['REINFORCE', 0.9],
-        ['CORRECT', 0.4],
-      ],
-      [
-        ['REINFORCE', 0.4],
-        ['CORRECT', 0.5],
-      ],
+    const memories = ['The auth service port is 8443', 'The auth service port is 9443'].map(
+      (text) => ({ text, validFrom: '2026-03-01T10:00:00Z' }),
+    );
+    const cases: [[Action, number], [Action, number], outcome: string, State, State][] = [
+      [['NOOP', 0.99], ['NOOP', 0.99], 'added', 'kept', 'kept'],
+      [['ADD', 0.6], ['SUPERSEDE', 0.7], 'superseded', 'kept', 'ended'],
+      [['ADD', 0.8], ['SUPERSEDE', 0.7], 'added', 'kept', 'kept'],
+      [['REFINE', 0.5], ['NOOP', 0.99], 'updated', 'rewritten', 'kept'],
+      [['REINFORCE', 0.9], ['CORRECT', 0.4], 'reinforced', 'confirmed', 'kept'],
+      [['REINFORCE', 0.4], ['CORRECT', 0.5], 'corrected', 'kept', 'ended'],
     ];
-    for (const answers of cases) {
-      const store = createMemoryStore({ d: config.activation.d });
-      const texts = ['The auth service port is 8443', 'The auth service port is 9443'];
+    const STATE = { add: 'kept', confirm: 'confirmed', rewrite: 'rewritten', end: 'ended' };
+    for (const [a, b, outcome, ...states] of cases) {
       const fact = 'The auth service port is 7443';
-      const answer: DecisionController = {
-        gate: async () => ({ shouldStore: 1, salience: 0.5, types: {}, decisions: [] }),
-        reconcile: async (_o, cs) =>
-          cs.map((c) => {
-            const [action, probability] = answers[texts.indexOf(c.text)]!;
-            return { candidateId: c.id, action, probability, decisions: [] };
-          }),
-      };
-      const write = {
-        write: async () => ({ text: fact, stub: fact, entities: [], type: 'semantic' as const }),
-        writeMany: async (o: Observation) => [
-          { text: o.userText, stub: o.userText, entities: [], type: 'semantic' as const },
-        ],
-      };
-      const deps = { store, embed, write, config, now: new Date('2026-11-05T10:00:00Z') };
-      const turn = (userText: string) => ({
-        userText,
-        assistantText: '',
-        toolSummaries: [],
-        at: '2026-11-01T10:00:00Z',
-      });
-      const alone: DecisionController = {
-        ...answer,
-        reconcile: async (_o, cs) =>
-          (cs.length === 0 ? [null] : cs.map((c) => c.id)).map((candidateId) => ({
-            candidateId,
-            action: 'NOOP',
-            probability: 1,
-            decisions: [],
-          })),
-      };
-      const ids: string[] = [];
-      for (const t of texts)
-        ids.push((await observe(turn(t), scope, { ...deps, decide: alone })).memoryId as string);
-
-      const did = await observe(turn(fact), scope, { ...deps, decide: answer });
-      const expected = applied(answers);
-      expect(did.outcome).toBe(OUTCOME[expected.action]);
-      // The memory it acted on is the one that is ended, rewritten or confirmed in the store.
-      const after = await Promise.all(ids.map((id) => store.get(grant, id)));
-      const touched = after.flatMap((m, i) =>
-        m?.supersededBy != null || m?.text !== texts[i] || m?.lastConfirmedAt != null ? [i] : [],
-      );
-      expect(touched).toEqual(expected.memory === -1 ? [] : [expected.memory]);
-      seen.add(expected.action);
+      expect(await storeAfter(memories, fact, [a, b])).toEqual({ outcome, states });
+      const did = applied([a, b], fact);
+      expect(states.map((_, i) => (i === did.memory ? STATE[did.effect] : 'kept'))).toEqual(states);
     }
-    expect([...seen].sort()).toEqual(['ADD', 'CORRECT', 'REFINE', 'REINFORCE', 'SUPERSEDE']);
-    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('decisions.a-rewrite-with-an-end-in-the-past-ends-the-memory', async () => {
+    // Every row, with its first memory that must stay overwritten: what is left in the store is
+    // what the row is scored on. "CI ran on Node 20 until April 2026" ends the memory.
+    const ended: string[] = [];
+    for (const r of rows) {
+      if (r.kind !== 'reconcile') continue;
+      const stay = r.memories.findIndex((m) => !replaces(m.expect));
+      if (stay === -1) continue;
+      const answers = r.memories.map((_, i): [Action, number] =>
+        i === stay ? ['REFINE', 0.9] : ['NOOP', 0.9],
+      );
+      const { states } = await storeAfter(r.memories, r.fact, answers);
+      const scored = scoreRow(r, { run: 1, id: r.id, answers });
+      expect([r.id, scored['wrongEnd']]).toEqual([r.id, states[stay] === 'ended' ? 1 : 0]);
+      expect([r.id, scored['wrongRewrite']]).toEqual([r.id, 1]);
+      if (states[stay] === 'ended') ended.push(r.id);
+    }
+    expect(ended).toContain('r121');
   });
 });
 
 describe('scoring', () => {
   it('decisions.the-labels-score-perfectly', async () => {
     const s = scoreRuns(rows, await answersOf(oracle));
-    for (const m of ['wrongRewrite', 'wrongEnd', 'missedRewrite', 'lostFact', 'wrongStore'])
-      expect([m, total(s, m)[0]]).toEqual([m, 0]);
+    for (const m of CHECKS) expect([m, total(s, m)[0]]).toEqual([m, 0]);
     for (const m of ['outcome', 'type', 'volatile', 'novel'])
       expect([m, total(s, m)[0]]).toEqual([m, total(s, m)[1]]);
   });
@@ -423,7 +427,7 @@ describe('asking', () => {
     for (const r of some) expect(sent.join()).not.toContain(r.id);
   });
 
-  it('decisions.a-failed-call-counts-in-no-metric-and-a-refused-key-stops', async () => {
+  it('decisions.a-failed-call-is-a-wrong-answer-and-a-refused-key-stops', async () => {
     const failing = (kind: string): DecisionController => ({
       ...oracle,
       gate: async () => {
@@ -433,7 +437,16 @@ describe('asking', () => {
     const answers = await answersOf(failing('timeout'));
     const gate = scoreRuns(rows, answers).filter((s) => s.row.kind === 'gate');
     expect(gate.every((s) => s.answer.error === 'timeout')).toBe(true);
-    expect(total(gate, 'wrongStore')).toEqual([0, 0]);
+    expect(total(gate, 'wrongStore')).toEqual([gate.length, gate.length]);
+    // Every check the row belongs to, and no other metric.
+    const row = rows.find((r) => r.id === 'r389')!;
+    expect(scoreRow(row, { run: 1, id: 'r389', error: 'timeout' })).toEqual({
+      wrongEnd: 1,
+      lostMemory: 1,
+      wrongRewrite: 1,
+      missedRewrite: 1,
+      lostFact: 1,
+    });
     expect(() => finish(header(), answers)).toThrow(/calls failed \(timeout\)/);
     await expect(answersOf(failing('auth'))).rejects.toMatchObject({ kind: 'auth' });
     // With no answer at all, the reason is still the failure, not the missing model name.
@@ -442,15 +455,52 @@ describe('asking', () => {
     expect(() => finish(none, all)).toThrow(/calls failed \(network\)/);
   });
 
-  it('decisions.calls-are-paced', async () => {
-    const { info } = await askRows(oracle, rows.slice(0, 4), {
-      run: 1,
-      concurrency: 4,
-      perMinute: 3000,
-      load: () => 0,
-    });
-    // The fourth call starts 3 gaps of 20 ms after the first; a timer may fire a hair early.
-    expect(info.wallMs).toBeGreaterThanOrEqual(55);
+  // Turns 100 ms apart. A client sends some milliseconds after its turn, more on a busy machine.
+  const apart = 100;
+  const closest = (at: number[]): number => Math.min(...at.slice(1).map((t, i) => t - at[i]!));
+
+  it('decisions.calls-stay-spaced-after-a-stall', async () => {
+    const starts: number[] = [];
+    const stalls: DecisionController = {
+      ...oracle,
+      gate: async (obs) => {
+        starts.push(performance.now());
+        if (starts.length <= 2) await new Promise((done) => setTimeout(done, 350));
+        return oracle.gate(obs);
+      },
+    };
+    const some = rows.filter((r) => r.kind === 'gate').slice(0, 8);
+    const pace = pacer(60_000 / apart);
+    await askRows(stalls, some.slice(0, 6), { run: 1, concurrency: 2, pace, load: () => 0 });
+    // The next run goes on from the last start of this one.
+    await askRows(stalls, some.slice(6), { run: 2, concurrency: 2, pace, load: () => 0 });
+    expect(starts).toHaveLength(8);
+    expect(closest(starts)).toBeGreaterThanOrEqual(apart / 2);
+  });
+
+  it('decisions.retries-are-paced-too', async () => {
+    const starts: number[] = [];
+    const vendor: typeof fetch = async () => {
+      starts.push(performance.now());
+      return starts.length % 2 === 1
+        ? new Response('{}', { status: 429, headers: { 'retry-after-ms': '1' } })
+        : ok({ f0_c0: { type: 'choice' } });
+    };
+    const c = jevDecider({ apiKey: 'test-key-value', fetch: meteredFetch(vendor) });
+    const some = rows.filter((r) => r.kind === 'reconcile').slice(0, 3);
+    await askRows(c, some, { run: 1, concurrency: 3, pace: pacer(60_000 / apart), load: () => 0 });
+    expect(starts.length).toBeGreaterThanOrEqual(4);
+    expect(closest(starts)).toBeGreaterThanOrEqual(apart / 2);
+  });
+
+  it('decisions.a-paced-retry-does-not-use-up-the-clients-timeout', () => {
+    expect(callsAtOnce(6, undefined)).toBe(6);
+    for (const perMinute of [20, 30, 60, 120, 600]) {
+      const wait = (callsAtOnce(6, perMinute) * 60_000) / perMinute;
+      expect(wait).toBeLessThanOrEqual(3000);
+    }
+    expect(callsAtOnce(6, 5)).toBe(1);
+    expect(callsAtOnce(2, 600)).toBe(2);
   });
 
   it('decisions.no-wall-times-from-a-busy-machine', async () => {
@@ -496,36 +546,123 @@ describe('saved answers', () => {
     expect(() => parseSaved(file, 'f', reworded)).toThrow(/other questions/);
   });
 
+  it('decisions.a-saved-file-holds-every-row-once-per-run', async () => {
+    const one = await answersOf(oracle);
+    const two = one.map((a) => ({ ...a, run: 2 }));
+    const runs = [1, 2].map((run) => ({ ...header().runs[0]!, run }));
+    const parse = (answers: RowAnswer[]) =>
+      parseSaved(toSaved({ header: header({ runs }), answers }), 'f', rows);
+    expect(parse([...one, ...two]).answers).toHaveLength(2 * rows.length);
+    expect(() => parse([...one, ...two.slice(1)])).toThrow(/f: 0 answers for g001 in run 2/);
+    expect(() => parse([...one, ...two, one[5]!])).toThrow(/f: 2 answers for g006 in run 1/);
+    expect(() => parse([...one, ...two, { ...one[0]!, id: 'zz' }])).toThrow(/f: .*zz.*run 1/);
+    expect(() => parse([...one, ...two, { ...one[0]!, run: 3 }])).toThrow(/f: .*g001.*run 3/);
+  });
+
+  it('decisions.other-instructions-are-said-not-refused', async () => {
+    const jev = (model: string) => (offline: typeof fetch) =>
+      Promise.resolve(jevDecider({ apiKey: 'offline', model, fetch: offline }));
+    const some = [rows[0]!, ...rows.filter((r) => r.kind === 'reconcile').slice(0, 2)];
+    const hash = await instructionsHash(jev('jev-1.14.0'), some);
+    // The model and what is asked about are not instructions.
+    expect(await instructionsHash(jev('jev-1.16.0'), some)).toBe(hash);
+    expect(await instructionsHash(jev('jev-1.14.0'), some.slice(0, 2))).toBe(hash);
+    const worded = (instructions: string) => async (offline: typeof fetch) => {
+      const send = async (state: unknown): Promise<never> => {
+        await offline('http://x', { body: JSON.stringify({ state, questions: { instructions } }) });
+        throw new Error('refused');
+      };
+      return { gate: send, reconcile: send };
+    };
+    const [one, two] = [
+      await instructionsHash(worded('a'), some),
+      await instructionsHash(worded('b'), some),
+    ];
+    expect(one).not.toBe(two);
+    await expect(instructionsHash(async () => oracle, some)).rejects.toThrow(/does not send/);
+
+    const a = await sideOf('a', oracle);
+    const same = compare({ ...a, instructions: one }, { ...a, instructions: one });
+    expect(same).toContain(`Both were asked with the same instructions (${one})`);
+    const other = compare({ ...a, instructions: one }, { ...a, instructions: two });
+    expect(other).toContain('DIFFERENT instructions');
+    expect(other).toContain('B may replace A by the rule');
+  });
+
   it('decisions.unstable-rows', () => {
+    const r = rows.find((x) => x.id === 'r121')!;
     const a = (run: number, action: Action, p: number): RowAnswer => ({
       run,
-      id: 'x',
+      id: r.id,
       answers: [[action, p]],
     });
     // NOOP and ADD come to the same thing, and so does the same action at another probability.
-    expect(unstableRows([a(1, 'NOOP', 0.9), a(2, 'ADD', 0.6)])).toEqual([]);
-    expect(unstableRows([a(1, 'ADD', 0.9), a(2, 'SUPERSEDE', 0.6)])).toEqual(['x']);
+    expect(unstableRows([a(1, 'NOOP', 0.9), a(2, 'ADD', 0.6)], rows)).toEqual([]);
+    expect(unstableRows([a(1, 'ADD', 0.9), a(2, 'SUPERSEDE', 0.6)], rows)).toEqual([r.id]);
     const runs = [a(1, 'REFINE', 0.5), a(2, 'SUPERSEDE', 0.5), a(3, 'SUPERSEDE', 0.6)];
-    expect(usualOutcome(runs, 'x')).toBe('SUPERSEDE on memory 1');
+    expect(usualOutcome(runs, r)).toBe('SUPERSEDE on memory 1');
+    expect(usualOutcome(runs.slice(0, 1), r)).toBe('REFINE on memory 1, which ends it');
   });
 });
 
 describe('may B replace A', () => {
+  const keepRows = rows.flatMap((r) =>
+    r.kind === 'reconcile' && r.memories.length === 1 && r.memories[0]!.expect === 'ADD' ? [r] : [],
+  );
+
   it('decisions.the-same-answers-pass', async () => {
     const a = await sideOf('a', oracle);
     expect(compare(a, a)).toContain('B may replace A by the rule');
   });
 
-  it('decisions.a-failed-row-is-left-out-of-the-comparison', async () => {
+  /** The oracle's answers, changed on `n` rows whose one memory must stay as it is. */
+  const spoiled = async (n: number, how: (a: RowAnswer) => RowAnswer): Promise<Side> => {
+    const ids = new Set(keepRows.slice(0, n).map((r) => r.id));
+    const answers = (await answersOf(oracle)).map((x) => (ids.has(x.id) ? how(x) : x));
+    return { label: 'b', answers, lines: pairedLines('b', rows, answers), instructions: 'w' };
+  };
+  const failed = (a: RowAnswer): RowAnswer => ({ run: a.run, id: a.id, error: 'timeout' });
+
+  it('decisions.a-failed-row-is-wrong-for-the-candidate', async () => {
     const a = await sideOf('a', oracle);
-    const lost = rows.find((r) => r.kind === 'reconcile')!.id;
-    const answers = a.answers.map((x) =>
-      x.id === lost ? { run: 1, id: lost, error: 'timeout' } : x,
+    const one = compare(a, await spoiled(1, failed));
+    expect(one).toMatch(/true memory ended \| 277 \| 0 \| 1 \|/);
+    expect(one).toContain('Failed calls, each scored as a wrong answer: A 0, B 1.');
+    // As many failures as wrong answers would be: failing is no way out.
+    expect(compare(a, await spoiled(8, failed))).toContain('B may not replace A');
+  });
+
+  it('decisions.a-baseline-with-a-failed-row-is-refused', async () => {
+    const b = await sideOf('b', oracle);
+    const a = await spoiled(1, failed);
+    expect(() => compare(a, b)).toThrow(/1 failed call.*run it again/);
+  });
+
+  it('decisions.dropping-new-facts-does-not-pass', async () => {
+    const drops = (n: number) => spoiled(n, (x) => ({ ...x, answers: [['REINFORCE', 0.99]] }));
+    const a = await sideOf('a', oracle);
+    expect(compare(a, await drops(1))).toContain('B may replace A by the rule');
+    const out = compare(a, await drops(12));
+    expect(out).toContain('B may not replace A');
+    expect(out).toMatch(/new fact dropped as a repeat \|.*\| fail: B is worse \|/);
+  });
+
+  it('decisions.harmless-overwrites-do-not-pay-for-lost-memories', async () => {
+    const overwrites = (ids: string[]) =>
+      sideOf(
+        'x',
+        controller((r, i) => (ids.includes(r.id) ? 'REFINE' : label(r, i))),
+      );
+    const alone = rows.flatMap((r) =>
+      r.kind === 'reconcile' && r.memories.length === 1 ? [r] : [],
     );
-    const b = { label: 'b', answers, lines: pairedLines('b', rows, answers) };
+    const said = alone.filter((r) => r.memories[0]!.same === true).slice(0, 8);
+    const a = await overwrites(said.map((r) => r.id));
+    const b = await overwrites(keepRows.slice(0, 8).map((r) => r.id));
     const out = compare(a, b);
-    expect(out).toContain('B may replace A by the rule');
-    expect(out).toMatch(/true memory ended \| 276 \|/);
+    expect(out).toMatch(/true memory rewritten or ended \| 277 \| 8 \| 8 \|.*\| pass \|/);
+    expect(out).toMatch(/true memory lost \| 277 \| 0 \| 8 \|.*\| fail: B is worse \|/);
+    expect(out).toContain('B may not replace A');
   });
 
   it('decisions.a-model-that-never-rewrites-does-not-pass', async () => {

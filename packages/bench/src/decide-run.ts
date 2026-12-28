@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
+import { zstdDecompressSync } from 'node:zlib';
 import type { DecisionController, MemoryType } from '@oortmem/core';
 import {
   actionOf,
@@ -26,7 +28,7 @@ export interface RowAnswer {
   attempts?: number;
   /** Wall time of the controller call; absent when the machine was too busy to time it. */
   ms?: number;
-  /** The kind of a failed call. The row then counts in no metric. */
+  /** The kind of a failed call, which is scored as a wrong answer. */
   error?: string;
 }
 
@@ -47,7 +49,38 @@ export interface RunInfo {
   models: string[];
 }
 
+/** Waits for a turn to start a call. */
+export type Pace = () => Promise<void>;
+
+/**
+ * Turns at least a minute / `perMinute` apart, each counted from when the last one was given, not
+ * from a schedule: a slow stretch is not made up for with a burst.
+ */
+export function pacer(perMinute: number): Pace {
+  const gap = 60_000 / perMinute;
+  let last = Promise.resolve(-Infinity);
+  return async () => {
+    last = last.then(async (started) => {
+      const wait = started + gap - performance.now();
+      if (wait > 0) await new Promise((done) => setTimeout(done, Math.ceil(wait)));
+      return performance.now();
+    });
+    await last;
+  };
+}
+
+/**
+ * Calls in flight under a pace: few enough that a retry waits at most 3 s for its turn. It waits
+ * inside the client's `fetch`, where the client's own timeout (10 s for TypeSafe) already runs.
+ */
+export const callsAtOnce = (asked: number, perMinute: number | undefined): number =>
+  perMinute === undefined ? asked : Math.min(asked, Math.max(1, Math.floor(perMinute / 20)));
+
 interface Meter {
+  /** The first attempt has had its turn when the row starts; a client's retries take theirs here. */
+  pace: Pace | undefined;
+  /** Time retries spent waiting for a turn, which is not the vendor's. */
+  waited: number;
   attempts: number;
   failed: string[];
   wireBytes: number;
@@ -67,6 +100,11 @@ export function meteredFetch(base: typeof fetch = fetch): typeof fetch {
     const m = meter.getStore();
     if (m === undefined) return base(input, init);
     m.attempts++;
+    if (m.attempts > 1 && m.pace !== undefined) {
+      const from = performance.now();
+      await m.pace();
+      m.waited += performance.now() - from;
+    }
     const body = init?.body;
     if (typeof body === 'string') m.wireBytes += Buffer.byteLength(body);
     else if (body instanceof Uint8Array) m.wireBytes += body.byteLength;
@@ -130,8 +168,8 @@ export const tooBusyToTime = (
 export interface RunOptions {
   run: number;
   concurrency: number;
-  /** Calls started per minute at most, for a vendor that limits them. */
-  perMinute?: number;
+  /** Shared by the runs of a file, for a vendor that limits calls. */
+  pace?: Pace;
   /** The 1-minute load average; injected by tests. */
   load?: () => number;
 }
@@ -148,14 +186,14 @@ export async function askRows(
   const t0 = performance.now();
   const answers: RowAnswer[] = Array(rows.length);
   const meters: Meter[] = [];
-  const gap = opts.perMinute === undefined ? 0 : 60_000 / opts.perMinute;
   let next = 0;
   const worker = async (): Promise<void> => {
     for (let i = next++; i < rows.length; i = next++) {
       const r = rows[i] as DecisionRow;
-      const wait = t0 + i * gap - performance.now();
-      if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+      await opts.pace?.();
       const m: Meter = {
+        pace: opts.pace,
+        waited: 0,
         attempts: 0,
         failed: [],
         wireBytes: 0,
@@ -172,7 +210,7 @@ export async function askRows(
           ...a,
           ...(m.tokens !== undefined && { tokens: m.tokens }),
           ...(m.attempts > 1 && { attempts: m.attempts }),
-          ms: Math.round(performance.now() - start),
+          ms: Math.round(performance.now() - start - m.waited),
         };
       } catch (e) {
         const kind = (e as { kind?: unknown }).kind;
@@ -209,8 +247,12 @@ export interface SavedHeader {
   node: string;
   date: string;
   concurrency: number;
+  /** Calls started per minute at most; absent when they were not paced. */
+  perMinute?: number;
   /** `questionsHash` of the rows asked. */
   questions: string;
+  /** `instructionsHash` of the client that asked them. */
+  instructions: string;
   runs: RunInfo[];
   /** Why the answers carry no wall times; absent when they do. */
   latencyNotMeasured?: string;
@@ -224,14 +266,58 @@ export interface Saved {
 export const toSaved = (s: Saved): string =>
   [s.header, ...s.answers].map((x) => `${JSON.stringify(x)}\n`).join('');
 
-/** Reads saved answers, and refuses them when the rows have changed since. */
+/** A request body as JSON text; the TypeSafe SDK compresses the longer ones. */
+function bodyText(body: unknown): string {
+  if (typeof body === 'string') return body;
+  if (!(body instanceof Uint8Array)) throw new Error('the client sent a body the eval cannot read');
+  const zstd = Buffer.from(body.subarray(0, 4)).equals(Buffer.from([0x28, 0xb5, 0x2f, 0xfd]));
+  return Buffer.from(zstd ? zstdDecompressSync(body) : body).toString('utf8');
+}
+
+/**
+ * A hash of how a client words its questions: every request without the state and the model. No
+ * request leaves: `open` gets a fetch that keeps the body and refuses.
+ */
+export async function instructionsHash(
+  open: (offline: typeof fetch) => Promise<DecisionController>,
+  rows: readonly DecisionRow[],
+): Promise<string> {
+  const wordings = new Set<string>();
+  const c = await open(async (_url, init) => {
+    const { state: _state, model: _model, ...wording } = JSON.parse(bodyText(init?.body));
+    wordings.add(JSON.stringify(wording));
+    return new Response('{}', { status: 400 });
+  });
+  for (const r of rows) await ask(c, r).catch(() => {});
+  if (wordings.size === 0)
+    throw new Error('the client does not send through the fetch it is given');
+  return createHash('sha256')
+    .update([...wordings].sort().join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/**
+ * Reads saved answers. Refuses them when the rows have changed since, and when a row is missing,
+ * repeated or unknown in any run: a gap would count for the model that left it.
+ */
 export function parseSaved(text: string, where: string, rows: readonly DecisionRow[]): Saved {
   const [first, ...rest] = text.split('\n').filter((l) => l.trim() !== '');
   const header = JSON.parse(first ?? 'null') as SavedHeader | null;
-  if (header?.format !== 1) throw new Error(`${where}: not a saved decisions run`);
+  if (header?.format !== 1 || !header.instructions)
+    throw new Error(`${where}: not a saved decisions run`);
   if (header.questions !== questionsHash(rows))
     throw new Error(`${where}: asked other questions than the rows here (${header.questions})`);
-  return { header, answers: rest.map((l) => JSON.parse(l) as RowAnswer) };
+  const answers = rest.map((l) => JSON.parse(l) as RowAnswer);
+  const key = (run: number, id: string): string => `${id} in run ${run}`;
+  const times = new Map(header.runs.flatMap((r) => rows.map((row) => [key(r.run, row.id), 0])));
+  for (const a of answers) {
+    const n = times.get(key(a.run, a.id));
+    if (n === undefined) throw new Error(`${where}: does not expect ${key(a.run, a.id)}`);
+    times.set(key(a.run, a.id), n + 1);
+  }
+  for (const [k, n] of times) if (n !== 1) throw new Error(`${where}: ${n} answers for ${k}`);
+  return { header, answers };
 }
 
 /** More failed calls than this and a run says nothing about the model. */
