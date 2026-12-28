@@ -163,6 +163,7 @@ export interface WireWarning {
     | 'serve-ignored'
     | 'judge-ignored'
     | 'store-ignored'
+    | 'decide-ignored'
     | 'recall-stop-ignored'
     | 'hooks-older';
   /** One line for stderr; holds config values only. */
@@ -520,6 +521,14 @@ function prepare(opts: EngineOptions, env: Env): Prepared {
     warnings.push({
       code: 'store-ignored',
       message: 'project config store ignored; the store reads the home config only.',
+    });
+  }
+  // Which company receives your text is your call, not a repository's (CON-216).
+  if (config.ignoredProjectKeys?.includes('decide') === true) {
+    warnings.push({
+      code: 'decide-ignored',
+      message:
+        'project config decide ignored; who answers the save decisions is read from the home config only.',
     });
   }
   // A model call on recalled text, and hiding cold matches, are the person's call (CON-17).

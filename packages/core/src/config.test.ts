@@ -243,6 +243,41 @@ describe('config', () => {
     expect(plain.ignoredProjectKeys).toBeUndefined();
   });
 
+  it('config.a-repository-cannot-choose-the-decision-vendor (CON-216)', () => {
+    const home = tmp();
+    const repo = tmp();
+    const project = (body: unknown) =>
+      fs.writeFileSync(path.join(repo, 'oort.config.json'), JSON.stringify(body));
+    const resolve = () => resolveConfig(repo, { OORT_HOME: home });
+
+    // Nothing in the home config: the repository's choice is reported and the default stands.
+    const byDefault = resolve().decide;
+    project({ decide: { provider: 'drex' } });
+    expect(resolve().decide).toEqual(byDefault);
+    expect(resolve().sources['decide']).toBe('default');
+    expect(resolve().ignoredProjectKeys).toEqual(['decide']);
+
+    // The home config decides, whatever the repository says.
+    fs.writeFileSync(
+      path.join(home, 'config.json'),
+      JSON.stringify({ decide: { provider: 'drex' } }),
+    );
+    for (const theirs of ['jev', 'auto', 'someone-else']) {
+      project({ decide: { provider: theirs } });
+      expect(resolve().decide, theirs).toEqual({ provider: 'drex' });
+      expect(resolve().sources['decide'], theirs).toBe('home');
+    }
+  });
+
+  it('config.an-old-project-file-that-names-jev-gives-no-report (CON-216)', () => {
+    const home = tmp();
+    const repo = tmp();
+    for (const decide of [{ provider: 'jev' }, {}]) {
+      fs.writeFileSync(path.join(repo, 'oort.config.json'), JSON.stringify({ decide }));
+      expect(resolveConfig(repo, { OORT_HOME: home }).ignoredProjectKeys).toBeUndefined();
+    }
+  });
+
   it('config.recall-links-are-read-from-the-home-config-only (CON-149)', () => {
     const home = tmp();
     const cwd = tmp();

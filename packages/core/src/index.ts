@@ -5,6 +5,7 @@ export * from './address.js';
 export * from './export-format.js';
 export * from './scope.js';
 export * from './config.js';
+export * from './decide-vendors.js';
 export * from './activation.js';
 export * from './adapters.js';
 export * from './embed-cache.js';
