@@ -178,4 +178,56 @@ describe('observe with a grant (CON-108: end users get their Planet only)', () =
     expect(await d.store.get(own, other.memoryId!)).toEqual(before);
     expect((await d.store.get(own, head.memoryId!))?.text).toBe('auth on port 3000 over TLS');
   });
+
+  it('refuses to change a memory of another agent however often its fact changed (CON-233)', async () => {
+    const d = deps([]);
+    const principal = { orgId: 'acme', customerId: 'u1', agentId: 'bot' };
+    const node = planetNode(principal);
+    // It reads every memory on the Planet and changes its own.
+    const own = nodeGrant({
+      principal,
+      read: [{ node, projectIds: [null] }],
+      write: [{ node, projectIds: [null], authorAgentId: 'bot' }],
+    });
+    const day = 86_400_000;
+    const say = (n: number, agentId: string, grant?: typeof own) =>
+      observe(
+        {
+          ...turn(`auth on port ${3000 + n}`),
+          at: new Date(NOW.getTime() + n * day).toISOString(),
+        },
+        { ...u1, agentId },
+        {
+          ...d,
+          // Older versions are nearer to the turn than the current one, which shares no word with it.
+          embed: { dimension: 4, embed: async () => [Int8Array.from([100, 100 - n, 0, 0])] },
+          write: {
+            write: async (o) => ({
+              text: n === 12 ? 'sign-in moved' : o.userText,
+              stub: '',
+              entities: [],
+              type: 'semantic',
+            }),
+          },
+          decide: {
+            ...d.decide,
+            reconcile: async (_o, [c]) => [
+              {
+                candidateId: c?.id ?? null,
+                action: c === undefined ? 'ADD' : 'SUPERSEDE',
+                probability: 0.9,
+                decisions: [],
+              },
+            ],
+          },
+          ...(grant !== undefined && { grant }),
+          now: new Date(NOW.getTime() + 20 * day),
+        },
+      );
+    for (let n = 0; n <= 12; n++) await say(n, 'other');
+    const all = async () => (await d.store.list(own, { validOnly: false })).map((m) => m.id).sort();
+    const before = await all();
+    await expect(say(0, 'bot', own)).rejects.toThrow(GrantError);
+    expect(await all()).toEqual(before);
+  });
 });
