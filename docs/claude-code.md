@@ -12,7 +12,7 @@ is set and non-empty; otherwise Oort reads the macOS Keychain.
 | ----------- | -------------------- | ------------------ | --------------------- |
 | `voyage`    | `VOYAGE_API_KEY`     | `oort.voyage`      | embed and rerank      |
 | `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide, with Jev      |
-| `nace`      | `NACE_API_KEY`       | `oort.nace`        | decide, with Drex     |
+| `nace`      | `NACE_API_KEY`       | `oort.nace`        | decide, if you [chose Drex](cli.md#who-decides-jev-or-drex) |
 | `anthropic` | `ANTHROPIC_API_KEY`  | `oort.anthropic`   | write                 |
 
 The Keychain is the recommended place (macOS only for now; Linux and Windows

@@ -13,9 +13,10 @@ ECS, GKE, EKS, a VM: embed the SDK in local mode with the store on a block volum
 - **Never put the store on a network filesystem** (EFS, NFS, GCS FUSE).
 - Pass everything explicitly: `mode: 'local'`, `home`, `org`, `project` (or `null`),
   `projectConfig: false` and `keySources: ['env']`, with the model keys (`VOYAGE_API_KEY`,
-  `TYPESAFE_API_KEY` or `NACE_API_KEY` (newer than 0.11.0), and `ANTHROPIC_API_KEY`; or
-  `OORT_API_KEY` for the Oort Pro relay) injected from your secret manager. The multi-user example
-  in [multi-user.md](multi-user.md) is this shape.
+  `TYPESAFE_API_KEY` and `ANTHROPIC_API_KEY`; or `OORT_API_KEY` for the Oort Pro relay) injected
+  from your secret manager. To decide with Drex (newer than 0.11.0), add `NACE_API_KEY` in place of
+  the TypeSafe key and pass `config: { decide: { provider: 'drex' } }`. The multi-user example in
+  [multi-user.md](multi-user.md) is this shape.
 - Create the root handle once at start-up, derive `scoped()` handles per request, `close()` on
   shutdown.
 - Call `consolidate({ budgetMs: 200 })` per user at the end of a session or from a scheduled job:

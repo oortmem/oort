@@ -55,13 +55,24 @@ Every option object is checked strictly: an unknown key, or an option the mode d
 **Keys.** Each model role (embed, rerank, decide, write) uses the first key found: `keys.<vendor>`,
 then `VOYAGE_API_KEY`, `TYPESAFE_API_KEY` or `ANTHROPIC_API_KEY`, then the Keychain (or
 `credentials.json` where there is no Keychain), then the Oort key through the Oort Pro relay
-(metered). After those, a Nace.AI key (`keys.nace`, `NACE_API_KEY` or the Keychain; newer than
-0.11.0) decides with Drex instead of TypeSafe's Jev; `config: { decide: { provider: 'drex' } }` uses
-it first and alone. Drex sends the text it decides on to Nace.AI in the United States. With none,
-recall degrades to keyword search (warning `lexical-only`) and a write throws `OortNeedsKeyError`. A local model (`oort models pull`, or
-`config: { embed: { provider: 'local' } }`) is a config choice, never a fallback. Cloud mode
+(metered). With none, recall degrades to keyword search (warning `lexical-only`) and a write throws
+`OortNeedsKeyError`. A local model (`oort models pull`, or `config: { embed: { provider: 'local' } }`)
+is a config choice, never a fallback. Cloud mode
 needs only the Oort key. Passing `keys` with a `keySources` that leaves out `'explicit'` is a
 usage error.
+
+**Jev or Drex** (newer than 0.11.0). TypeSafe's Jev decides what is saved unless you choose Nace.AI's
+Drex: pass `keys.nace` without `keys.typesafe`, or set `decide.provider: 'drex'` in `config` or in
+the home config. A provider named in `config` outranks `keys.nace`, which outranks the home config. A
+Nace.AI key in the environment or the Keychain is used once Drex is chosen, and never chooses it.
+
+The choice is also which company receives the text. Nace.AI says, in its
+[privacy policy](https://www.nace.ai/policies/privacy-policy) and
+[data processing addendum](https://www.nace.ai/policies/data-processing-addendum) (dated November 6,
+2026, read on December 28, 2026), that it processes data in the United States and other countries
+where its service providers operate, that in Standard mode it keeps the text of decision requests for
+30 days, only to screen for misuse, and that Zero Retention is available. Read those pages before you
+tell your users where their text goes.
 
 ## Methods
 

@@ -389,11 +389,11 @@ exits 0. `oort hook` always exits 0.
 **Missing keys.** Every missing-key message gives the same three ways, in this
 order: `oort models pull` (free local embed and rerank models, no keys),
 `oort keys set <provider>` (your own key), or `oort login` (Oort Pro). When Drex
-decides, a message about the decision key leaves out `oort login`, because Oort Pro
-does not serve Drex. Local models do not decide or write, so saving new memories
-(`observe`, `remember`, `import`, the MCP `remember` tool) also needs a TypeSafe or
-Nace.AI key and an Anthropic key, or Oort Pro, even with local models. Recall works
-without any of them, lexical-only. No message suggests `export KEY=...`, which would leave the key in your shell
+decides, a message about the decision key does not offer `oort login`, because Oort
+Pro does not serve Drex. Local models do not decide or write, so saving new memories
+(`observe`, `remember`, `import`, the MCP `remember` tool) also needs a TypeSafe key
+(or, with Drex, a Nace.AI key) and an Anthropic key, or Oort Pro, even with local
+models. Recall works without any of them, lexical-only. No message suggests `export KEY=...`, which would leave the key in your shell
 history. Without a Keychain or `credentials.json` (`OORT_NO_KEYCHAIN=1`, CI,
 containers), where `oort keys set` and `oort login` cannot keep a key, the
 messages name the variable to set in the environment your agent starts with
@@ -628,14 +628,14 @@ The steps:
      Keychain or missing) and where to get each missing one:
      - Voyage AI, for embeddings and rerank: https://docs.voyageai.com/docs/api-key-and-installation
      - TypeSafe, for the gate and reconcile decisions: https://typesafe.ai
-     - or Nace.AI, for the same decisions: https://console.nace.ai
+     - or, when you choose Drex, Nace.AI for the same decisions: https://console.nace.ai
      - Anthropic, for the memory writer: https://platform.claude.com/settings/keys
 
      On a macOS terminal it then offers to run `oort keys set <provider>` for
      each missing key. With `--yes` it only prints the commands. When no key
      can decide yet, it first asks which model should: Jev (by TypeSafe) or
-     Drex (by Nace.AI). Choosing Drex sets `decide.provider` in
-     `~/.oort/config.json` (see [who decides](#who-decides-jev-or-drex)).
+     Drex (by Nace.AI). The answer sets `decide.provider` in the home config
+     (see [who decides](#who-decides-jev-or-drex)).
    - **Oort Pro.** No vendor keys, $19 a month. Setup runs `oort login`
      right there (see below): the browser sign-in, the code you type on the
      page, and the wait for approval. If the sign-in fails, expires or key storage is off,
@@ -2517,7 +2517,8 @@ The providers are `voyage` (`VOYAGE_API_KEY`), `typesafe`
 (`OORT_API_KEY`, the Oort Pro key that `oort login` stores). A set, non-empty
 environment variable wins over the stored key. `keys list` prints where each key
 comes from (`keychain` means the stored key, in either place below); with `--json` its
-`data` is `{ "keys": [{ "provider", "envVar", "source" }] }`. It never prints a value. A missing
+`data` is `{ "keys": [{ "provider", "envVar", "source" }] }`. It never prints a value. When a Nace.AI
+key is set and not used, it says so (a `nace-key-unused` warning with `--json`). A missing
 `oort` row points at `oort login`. `oort keys set oort` also works, for a key
 you created on the account page.
 
@@ -2549,45 +2550,66 @@ asks both the same questions:
 | Jev | TypeSafe | `oort keys set typesafe`, or Oort Pro |
 | Drex (newer than 0.11.0) | Nace.AI | `oort keys set nace`; Oort Pro does not serve it |
 
-With no setting, Oort uses the first of these it finds: your TypeSafe key, your Oort Pro key, your
-Nace.AI key. So a Nace.AI key alone is enough to save with Drex, and adding one to a setup that
-already works changes nothing. To choose yourself, set it in `~/.oort/config.json`:
+Jev decides unless you choose Drex. A Nace.AI key by itself chooses nothing, because the choice is
+also which company receives your text. Any one of these chooses Drex:
 
-```json
-{ "decide": { "provider": "drex" } }
-```
+- **`oort keys set nace`**, when no TypeSafe key and no Oort key is found. It sets `decide.provider`
+  to `drex` and says so (`decideProvider` with `--json`). When you have another key, or when the
+  Keychain or `credentials.json` cannot be read, it changes nothing and says how to switch.
+- **`oort setup`**, when no key can decide yet: bring your own keys, then choose Drex.
+- **The setting**, in the home config (`~/.oort/config.json`, or the one in `$OORT_HOME`):
 
-`drex` uses the Nace.AI key and nothing else, `jev` uses the TypeSafe key or Oort Pro, and `auto`
-(the default) is the order above. Only the home config is read for this: a repository's
-`oort.config.json` cannot choose which company receives your text (a `decide` section there is
-ignored, with a warning unless it says `jev`).
+  ```json
+  { "decide": { "provider": "drex" } }
+  ```
 
-- **An older config may say `jev`.** `oort init` used to write it for everyone. `oort keys set nace`
-  changes it to `drex`, and says so (`decideProvider` with `--json`), when no TypeSafe or Oort key is
-  set. With `NACE_API_KEY` only in the environment nothing is changed for you: the error names the
-  setting, and `oort setup` asks.
-- **If you have both keys,** store them with `oort keys set`, or set `decide.provider`. A key in a
-  shell variable is seen only by programs started from that shell, so a terminal and the Claude Code
-  hooks could otherwise use different companies. `oort doctor` names the one in use where you run it.
-- **When Drex cannot answer:** a turn waits in the queue while the account is out of credit, the key
-  is refused, or Nace.AI is busy or unreachable, and the next Claude Code turn tries again.
-  `oort doctor` shows how many turns wait and why. A turn whose own request fails three times
-  (a timeout, an internal error, or a request Nace.AI rejects) is moved to
-  `~/.oort/queue/dead/`, so that it does not hold up the rest.
+- **The SDK's `keys.nace`**, given without `keys.typesafe` ([SDK](sdk.md)).
+
+`drex` uses the Nace.AI key and nothing else. `jev`, the default, uses the TypeSafe key, or Oort Pro
+without one. Only the home config is read for this: a repository's `oort.config.json` cannot choose
+which company receives your text (a `decide` section there is ignored, with a warning unless it says
+`jev`).
+
+- **With `NACE_API_KEY` only in the environment,** nothing new is saved. The error, `oort keys list`
+  and `oort doctor` name the setting that turns Drex on.
+- **With Drex chosen, `oort login` does not move decisions.** Oort Pro then serves embedding and
+  writing. `oort keys rm nace` leaves the setting as it is, and says that nothing new is saved
+  without the key.
+- **A running `oort mcp` keeps the company it started with.** After a change, restart the program
+  that started it (Claude Desktop, Codex, and so on). Claude Code's hooks read the setting each time.
+- **When Drex cannot answer,** a turn waits in the queue: the account is out of credit, the key is
+  refused, or Nace.AI is busy, unreachable or does not answer within 30 seconds. The next Claude Code
+  turn tries again. A turn that fails three times by itself (an internal error, a request Nace.AI
+  rejects, or no answer in time while other turns get one) is moved to `~/.oort/queue/dead/`, so that
+  it does not hold up the rest.
 
 **What Nace.AI receives.** The text being decided on: the turn, after Oort has
 [removed secrets](#conventions) from it, the new facts, and the stored facts they are compared with.
 With `oort judge apply`, the item and the precedents' reasons. With `recall.adaptiveStop` set to
-`decide` (off by default), the query and the memories it found. Nace.AI's privacy policy and data
-processing agreement say that it processes this text in the United States, keeps it for 30 days in
-its Standard mode to screen for misuse, and does not train on it. Zero Retention turns that archive
-off. Embeddings and the writer are not affected by this choice.
+`decide` (off by default), the query and the memories it found. Embeddings and the writer are not
+affected by this choice.
+
+**What Nace.AI says it does with it,** in its
+[privacy policy](https://www.nace.ai/policies/privacy-policy) (sections 5 and 6) and its
+[data processing addendum](https://www.nace.ai/policies/data-processing-addendum) (sections 4 to 6),
+both dated November 6, 2026 and read on December 28, 2026:
+
+- It processes data in the United States and other countries where its service providers operate.
+- In Standard mode it keeps the text of decision requests for 30 days in a separate archive, used
+  only to screen for misuse.
+- It keeps usage metadata, with your user and API-key identifiers, for up to 13 months.
+- Zero Retention is available. Requests from accounts that have it are not archived or screened.
+- It does not train general-purpose or shared models on your content unless you authorize that in
+  writing.
+
+These are Nace.AI's statements, not Oort's, and they can change: read the pages before you rely on
+them.
 
 ## No API keys: local models
 
 Embeddings and reranking can run on this machine's CPU instead of through Voyage: no API keys, no
 account, and no network after a one-time download. Saving new memories still needs the decision
-and writer models (a TypeSafe or Nace.AI key and an Anthropic key, or Oort Pro); a local decision model is CON-16.
+and writer models (a TypeSafe key, or a Nace.AI key with Drex, and an Anthropic key, or Oort Pro); a local decision model is CON-16.
 
 ```sh
 npm i -g @oortmem/local-models   # the runtime: ONNX Runtime, about 115 MB
@@ -2787,8 +2809,8 @@ Every adapter role picks its key on its own:
 
 - **A vendor key always wins**, per role. With only `VOYAGE_API_KEY` set and
   an Oort key, embed and rerank call Voyage directly and decide and write go
-  through the relay. A Nace.AI key is the exception: beside an Oort key, decisions still go through
-  the relay to Jev until you choose Drex ([who decides](#who-decides-jev-or-drex)).
+  through the relay. A Nace.AI key is the exception: it is used only when you choose Drex
+  ([who decides](#who-decides-jev-or-drex)).
 - **The Oort key** is `OORT_API_KEY`, then the stored key (Keychain `oort.oort`, or `credentials.json`). It is sent as
   `Authorization: Bearer oort_sk_...` to every route.
 - **The relay** is `https://relay.oortcloud.dev`, or `OORT_RELAY_URL` for
@@ -3254,7 +3276,7 @@ Pro, with no key and a 3 second timeout.
 
 | Group | Checks | A problem and its fix |
 | --- | --- | --- |
-| `keys` | Per role, the key that wins: your own (env or stored) or Oort Pro (env or stored), presence only. When a Nace.AI key is set and another key decides, a `nace` row says why it is not used. A role on a local model instead loads it and runs it once, offline. On Linux and Windows, also that `credentials.json` is not wider than mode 600. | A wider file: `chmod 600 <file>`. No key: `oort models pull (free local embed and rerank, no keys), oort keys set <provider>, or oort login (Oort Pro)`; for decide and write, which no local model does, the key or Oort Pro. Without a Keychain or `credentials.json`, the variable to set in your agent's environment instead. A model the relay does not serve: use the default model, or set the vendor key. |
+| `keys` | Per role, the key that wins: your own (env or stored) or Oort Pro (env or stored), presence only. When a Nace.AI key is set and Drex is not chosen, a `nace` row says so and names the setting. A role on a local model instead loads it and runs it once, offline. On Linux and Windows, also that `credentials.json` is not wider than mode 600. | A wider file: `chmod 600 <file>`. No key: `oort models pull (free local embed and rerank, no keys), oort keys set <provider>, or oort login (Oort Pro)`; for decide and write, which no local model does, the key or Oort Pro. Without a Keychain or `credentials.json`, the variable to set in your agent's environment instead. A model the relay does not serve: use the default model, or set the vendor key. |
 | `hooks` | The Claude Code hooks in `~/.claude/settings.json`: all three events, and the binary they run. A `queue` row warns while turns wait because the last drain could not save them, with how many and why. Hooks that run the managed `~/.oort/cli` while you run a copy from `PATH` are fine: the `claude-code bin` row names both, each with its own version. A managed copy that is there but not safe to run (`managed copy`) is a fail, and its fix always removes and reinstalls it (`rm -r <prefix> && oort setup`, with `chmod go-w` on `OORT_HOME` after the `rm` when only `OORT_HOME` itself is too open): Oort never repairs a copy like this in place. | Missing, or a command that is not executable: `oort install claude-code`. Doctor never runs a hook's binary: versions come from the package's files. The managed copy (when it checks out and is safe) and the copy you ran are ok at this version or newer. Any other copy that stays put and is yours, such as your own build written with `--this-copy`, is an info line naming it ("the hooks run another copy at X (oort V)", try: `oort install claude-code` to use the managed copy, or keep it if you built it). A copy in a temp directory or package cache, or one someone else could change, is a fail. A hook binary that is older than the oort you run, or whose files do not say a version, is a warning naming both versions and the path: `oort update` (or `oort install claude-code` from the oort you want). When the oort you run lives somewhere temporary or under a Node version manager (the npx or pnpm dlx cache, a temp directory, `fnm_multishells`, `.nvm/`, `node-versions/`, `.volta/`, `.asdf/`), the fix never points the hooks at it: it names the managed copy instead, `~/.oort/cli/bin/oort install claude-code` (with `npm i -g --prefix ~/.oort/cli oortmem &&` first when there is none). Hooks that run a copy that does not stay put (under a version manager, in `fnm_multishells`, or in the npx or pnpm dlx cache) get an info line (`claude-code node`) naming the fix: with no managed copy, `oort setup, or npm i -g --prefix ~/.oort/cli oortmem and then oort install claude-code`; with one, `~/.oort/cli/bin/oort install claude-code`. Unparseable settings: fix the JSON, then the same fix. Hooks that could not open the store at their last run, or failed three times in a row, or a queue Oort Cloud has refused for over a day (`hook runs`, from `~/.oort/logs/hooks.log`, the last day only): a warning naming the error's code; `oort update` when a newer Oort upgraded the store. |
 | `serve` | Whether `oort serve` runs: its pid, version, socket, when it started (it keeps that session's environment) and idle exit; when it does not, whether the next prompt starts it and why it last stopped (from `~/.oort/logs/serve.log`). Not running is information only. Whether autostart is on, or what turned it off (`serve.autostart`, an invalid `serve` value, `OORT_NO_AUTOSTART`, Windows), and an Oort home the daemon will not listen in (a symlink, a directory others can write) or makes 0700 as it starts. Whether the hooks skip the daemon after a timeout, a refusal or failed starts (with how many in a row), and until when. | Another oort version than this one (a warning; the hooks run in-process until it restarts): `oort serve stop && oort serve --detach`. A socket nobody answers on, or one that is not yours alone: the same, or remove it. |
 | `mcp` | Each host's `oort` entry: connected, from another path or version, a command that is not executable, someone else's, or a file that does not parse. Entries are judged against the binary `oort connect` would write now: the managed copy when it checks out, else the copy you ran. The binary an entry runs follows the hooks' rules, also for an entry that is exactly what `oort connect` writes: the managed or the running copy is ok, another copy of yours that stays put and is this version or newer (one written with `--this-copy`) is an info line naming it, and one in a temp directory or someone else's is a fail. | `oort connect <host>`, or fix the file by hand. A host found but not connected is listed with `oort connect <host>` to try. |

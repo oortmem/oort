@@ -88,12 +88,17 @@ ignored.
 **Keys.** Each model role (embed, rerank, decide, write) uses the first key found: `keys.<vendor>`,
 then `VOYAGE_API_KEY`, `TYPESAFE_API_KEY` or `ANTHROPIC_API_KEY`, then the Keychain (or
 `credentials.json` where there is no Keychain), then the Oort key through the Oort Pro relay
-(metered). After those, a Nace.AI key (`keys.nace`, `NACE_API_KEY` or the Keychain) decides with
-Drex instead of Jev; `config: { decide: { provider: 'drex' } }` uses it first and alone
-(newer than 0.11.0; see [who decides](cli.md#who-decides-jev-or-drex)). With none, recall degrades
+(metered). With none, recall degrades
 to keyword search (warning `lexical-only`) and a write throws `OortNeedsKeyError`. A local model (`oort models pull`, or `config: { embed: { provider:
 'local' } }`) is a config choice, never a fallback. Cloud mode needs only the Oort key; without
 one it throws `OortNeedsLoginError`.
+
+**Jev or Drex** (newer than 0.11.0). TypeSafe's Jev decides what is saved unless you choose
+Nace.AI's Drex, which receives that text instead ([who decides](cli.md#who-decides-jev-or-drex)).
+`keys.nace` without `keys.typesafe` chooses it, and so does `decide.provider: 'drex'` in `config` or
+in the home config. A provider named in `config` outranks `keys.nace`, which outranks the home
+config. Drex uses only the Nace.AI key: `keys.nace`, then `NACE_API_KEY`, then the Keychain. In those
+last two places the key is used once Drex is chosen, and never chooses it.
 
 Passing `keys` with a `keySources` that leaves out `'explicit'` is a usage error, never a silent
 fallback to another source. The Keychain items (`oort.voyage`, `oort.oort`, …) belong to the macOS user, not to an Oort

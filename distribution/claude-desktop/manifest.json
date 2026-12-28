@@ -88,14 +88,14 @@
     "typesafe_api_key": {
       "type": "string",
       "title": "TypeSafe key (optional)",
-      "description": "For deciding what to keep when saving. Leave empty to use Oort Pro or a Nace.AI key.",
+      "description": "For deciding what to keep when saving. Leave empty to use Oort Pro, or when Nace.AI's Drex decides.",
       "sensitive": true,
       "required": false
     },
     "nace_api_key": {
       "type": "string",
       "title": "Nace.AI key (optional)",
-      "description": "For deciding what to keep with Drex instead of TypeSafe. Used when no TypeSafe or Oort Pro key is set.",
+      "description": "For deciding what to keep with Drex instead of TypeSafe. Used only when the Oort home config (~/.oort/config.json) says \"decide\": { \"provider\": \"drex\" }.",
       "sensitive": true,
       "required": false
     },
