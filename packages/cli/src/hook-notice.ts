@@ -181,8 +181,8 @@ const SAVES = ['Stop', 'drain'];
 const isFailedStart = (l: LogLine): boolean => l.outcome === 'cli-error' && l.error !== undefined;
 
 /**
- * The hook event whose newest runs all failed within the last day, if any, or a queue Oort Cloud
- * has refused for longer. A run that could not open memory ends the count, since that is told on
+ * The hook event whose newest runs all failed within the last day, if any, or a queue that has
+ * waited for longer (`heldQueue`). A run that could not open memory ends the count, since that is told on
  * its own (`WireFailure`, `saveFailure`), except a save that could not start.
  */
 function repeatedFailure(home: string, all: LogLine[], now: number): RepeatedFailure | undefined {
