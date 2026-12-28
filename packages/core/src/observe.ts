@@ -160,14 +160,24 @@ async function confirm(
 const DAY_MS = 86_400_000;
 const GATE_THRESHOLD = 0.5;
 const HOT_SALIENCE = 0.8;
+/** How many live matches a turn is compared with. */
 const CANDIDATES = 5;
+/** The same with the memories that ended matches lead to: what one reconcile request can hold. */
+const CANDIDATES_MAX = 7;
+/** How many memories one lookup reads at most to follow replaced ones to their current memory. */
+const CHAIN_READS = 256;
 
 function filterFor(scope: Scope): ScopeFilter {
   const projectIds = [...new Set<string | null>([scope.projectId ?? null, null])];
   return { orgId: scope.orgId, customerId: scope.customerId, agentId: scope.agentId, projectIds };
 }
 
-/** Live candidates for `text`: dense and lexical neighbours, over-fetched past superseded rows. */
+/**
+ * Live candidates for `text`: the nearest live matches, dense then lexical, and after them the
+ * current memories that nearer ended matches were replaced by (CON-233). Stores ignore temporal
+ * validity, and the versions of a fact that changed often say almost the same: they can take every
+ * place in both searches, and the fact's current memory is then found only through them.
+ */
 async function candidatesFor(
   store: MemoryStore,
   text: string,
@@ -175,21 +185,73 @@ async function candidatesFor(
   grant: Grant,
   now: Date,
 ): Promise<Memory[]> {
-  // Stores ignore temporal validity, so over-fetch to keep superseded rows from crowding out the head.
   const [dense, lexical] = await Promise.all([
     store.dense(grant, v, CANDIDATES * 2),
     store.lexical(grant, text, CANDIDATES * 2),
   ]);
   const ids = [...new Set([...dense, ...lexical].map((h) => h.id))];
-  const out: Memory[] = [];
+  const live: Memory[] = [];
+  const ended: Memory[] = [];
   for (const id of ids) {
     const m = await store.get(grant, id);
     // A judgment (CON-71) is the expert's own words: the write path never refines, supersedes or
     // corrects one. Only the judgment commands change it.
-    if (m !== null && isLive(m, now) && !isJudgment(m)) out.push(m);
-    if (out.length === CANDIDATES) break;
+    if (m === null || isJudgment(m)) continue;
+    (isLive(m, now) ? live : ended).push(m);
+    if (live.length === CANDIDATES) break;
   }
-  return out;
+  const current = await currentOf(store, grant, ended, live, now);
+  return [...live, ...current].slice(0, CANDIDATES_MAX);
+}
+
+/**
+ * The live memories, other than those in `live`, that the `ended` ones lead to through
+ * `supersededBy`, in the order of `ended`. A chain leads nowhere when it ends with nothing live, at
+ * a judgment, at a memory the grant does not read, or in a loop.
+ *
+ * The newest is followed first: it is the nearest to its current memory, and an older version of
+ * the same fact then stops where that walk began. So `CHAIN_READS` is enough for a chain far longer
+ * than itself, unless every match is among its oldest versions.
+ */
+async function currentOf(
+  store: MemoryStore,
+  grant: Grant,
+  ended: Memory[],
+  live: Memory[],
+  now: Date,
+): Promise<Memory[]> {
+  const known = new Map([...live, ...ended].map((m) => [m.id, m]));
+  let reads = 0;
+  const replacing = async (m: Memory): Promise<Memory | null> => {
+    if (m.supersededBy === null) return null;
+    const seen = known.get(m.supersededBy);
+    if (seen !== undefined) return seen;
+    if (reads === CHAIN_READS) return null;
+    reads++;
+    const next = await store.get(grant, m.supersededBy);
+    if (next === null || isJudgment(next)) return null;
+    known.set(next.id, next);
+    return next;
+  };
+  /** What each memory passed so far leads to; null while its own walk is under way. */
+  const leadsTo = new Map<string, Memory | null>();
+  for (const from of ended.toSorted((x, y) => Date.parse(y.validFrom) - Date.parse(x.validFrom))) {
+    const passed: string[] = [];
+    let m: Memory | null = from;
+    while (m !== null && !isLive(m, now) && !leadsTo.has(m.id)) {
+      leadsTo.set(m.id, null);
+      passed.push(m.id);
+      m = await replacing(m);
+    }
+    const end = m === null || isLive(m, now) ? m : (leadsTo.get(m.id) ?? null);
+    for (const id of passed) leadsTo.set(id, end);
+  }
+  const found = new Set<Memory>();
+  for (const { id } of ended) {
+    const current = leadsTo.get(id) ?? null;
+    if (current !== null && !live.includes(current)) found.add(current);
+  }
+  return [...found];
 }
 
 /** The highest-probability decision that is not NOOP, or undefined. */
