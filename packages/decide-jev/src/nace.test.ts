@@ -214,10 +214,30 @@ describe('drexDecider', () => {
     },
   );
 
-  it('drex.says-how-to-fix-a-rejected-key-and-an-empty-account', async () => {
-    const refuse = (status: number) => fakeNace(() => json({}, status)).drex.gate(obs);
-    expect((await failure(refuse(401))).message).toContain('`oort keys set nace`');
-    expect((await failure(refuse(402))).message).toContain('https://console.nace.ai');
+  it.each([
+    [401, /Nace\.AI did not accept the key\. Store a valid one with `oort keys set nace`/],
+    [402, /The Nace\.AI account has no credit .*https:\/\/console\.nace\.ai/],
+    [429, /Nace\.AI is limiting your requests\. .*try again/],
+    [500, /Nace\.AI is busy or has a problem\. Try again later/],
+    [503, /Nace\.AI is busy or has a problem\. Try again later/],
+    ['network', /Nace\.AI could not be reached\. .*try again/],
+    ['timeout', /Nace\.AI gave no answer in time\. Try again later/],
+  ] as const)('drex.names-the-company-and-what-to-do: %s', async (what, said) => {
+    vi.useFakeTimers();
+    const reply = (): Response | Promise<Response> => {
+      if (typeof what === 'number') return json({}, what);
+      if (what === 'network') return Promise.reject(new TypeError('fetch failed'));
+      return new Promise((_, reject) => {
+        const { signal } = nace.sent.at(-1)!.init;
+        signal!.addEventListener('abort', () => reject(signal!.reason as Error));
+      });
+    };
+    const nace = fakeNace(reply, reply);
+    const failed = failure(nace.drex.gate(obs));
+    await vi.runAllTimersAsync();
+    const e = await failed;
+    expect(e.message).toMatch(said);
+    expect(e.message).toMatch(/^Drex decision call failed/);
   });
 
   it('drex.a-retry-that-works-is-the-answer', async () => {
@@ -244,7 +264,6 @@ describe('drexDecider', () => {
     await vi.runAllTimersAsync();
     const e = await failed;
     expect(e).toMatchObject({ kind: 'network', status: undefined, holdQueue: true });
-    expect(e.message).toBe('Drex decision call failed (network)');
     expect(sent).toHaveLength(2);
   });
 

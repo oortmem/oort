@@ -42,6 +42,10 @@ interface Failure {
 
 const REJECTED_KEY = `${DREX.company} did not accept the key. Store a valid one with \`oort keys set ${DREX.key}\`, or correct ${DREX.envVar} where it is set.`;
 const NO_CREDIT = `The ${DREX.company} account has no credit or an unpaid invoice. Add credit or pay it at ${DREX.keyUrl}.`;
+const LIMITED = `${DREX.company} is limiting your requests. Wait a little, then try again.`;
+const BUSY = `${DREX.company} is busy or has a problem. Try again later.`;
+const NOT_REACHED = `${DREX.company} could not be reached. Check your internet connection, then try again.`;
+const TOO_SLOW = `${DREX.company} gave no answer in time. Try again later.`;
 
 function refusal(status: number): Failure {
   switch (status) {
@@ -51,26 +55,26 @@ function refusal(status: number): Failure {
     case 402:
       return { kind: 'no-credit', status, retry: false, hold: true, fix: NO_CREDIT };
     case 429:
-      return { kind: 'rate-limit', status, retry: true, hold: true };
+      return { kind: 'rate-limit', status, retry: true, hold: true, fix: LIMITED };
     case 502:
     case 503:
     case 504:
     case 529:
-      return { kind: 'server', status, retry: true, hold: true };
+      return { kind: 'server', status, retry: true, hold: true, fix: BUSY };
     default:
       return status >= 500
-        ? { kind: 'server', status, retry: true, hold: false }
+        ? { kind: 'server', status, retry: true, hold: false, fix: BUSY }
         : { kind: 'bad-response', status, retry: false, hold: false };
   }
 }
 
 const UNREADABLE: Failure = { kind: 'bad-response', status: 200, retry: false, hold: false };
-const UNREACHABLE: Failure = { kind: 'network', retry: true, hold: true };
+const UNREACHABLE: Failure = { kind: 'network', retry: true, hold: true, fix: NOT_REACHED };
 /**
  * Held, as 529 is: Nace.AI waits up to 90 s for its model before it answers 529 (its error
  * reference), so a slow service shows here as a timeout.
  */
-const TIMED_OUT: Failure = { kind: 'timeout', retry: false, hold: true };
+const TIMED_OUT: Failure = { kind: 'timeout', retry: false, hold: true, fix: TOO_SLOW };
 
 const errorFor = (f: Failure): DecideError =>
   new DecideError(f.kind, f.status, undefined, { ...f, vendor: DREX });
