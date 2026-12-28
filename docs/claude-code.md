@@ -348,8 +348,25 @@ fact was never right) and add. The call count does not change: one reconcile cal
 | supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |
 | correct | Retracted: `expiredAt` (now) and `endReason: corrected`. The correction takes its valid interval. | `corrected` |
 
-A turn can still arrive late (an import, a queued drain): an older fact closes itself in front of
-the newer one instead of ending it.
+A turn can still arrive late (an import, a save tried again, a queued drain). A memory keeps the
+text of the newest turn, by when each turn was said:
+
+- An older turn that changed the fact is kept as history, in front of the newer one. It is written
+  without the newer one. When older turns are saved in the order they were said, as an import does,
+  each version ends where the next one starts.
+- An older turn that refines or corrects the memory leaves it as it is. What the turn said goes in
+  the memory's decisions (`late-text`, under `refine` or `correct`): the last 8, with
+  `late-dropped` counting the rest. The outcome is `skipped`, with the reason `late`. If other
+  writes keep changing the memory meanwhile, the save fails: the hooks' queue tries the turn up to three times, and
+  an import tries it again each time you run it.
+
+When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
+already says it. It is never later than the save, so a clock that runs ahead does not hold back the
+turns after it. Turns said at the same time apply in the order they are saved, and a turn with no
+usable time counts as said when it is saved. A memory from an earlier version of Oort has no such
+decision. If it was refined or corrected, its text stated its dates, a forget rewrote it, or it was
+imported without its decisions, its last change stands in. A turn said before that change is then
+kept in the decisions and not applied.
 
 Dates are resolved in code, never by the writer model. "Until Friday", "starting next week" and
 "since last Monday" in a written fact set its `validFrom` and `validTo`, read against the turn's

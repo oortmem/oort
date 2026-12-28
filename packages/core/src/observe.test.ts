@@ -1069,7 +1069,9 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
       // The gate's decision is not copied again on each refine; each refine adds its own.
       expect(count('store?')).toBe(1);
       expect(count('previous-text')).toBe(2);
-      expect(m?.source.decisions).toHaveLength(3 + 2 * 3);
+      // And one for when the current text was said, which each refine replaces (CON-229).
+      expect(count('said-at')).toBe(1);
+      expect(m?.source.decisions).toHaveLength(3 + 2 * 3 + 1);
     });
 
     it('observe.relative-dates-use-the-turn-offset', async () => {
