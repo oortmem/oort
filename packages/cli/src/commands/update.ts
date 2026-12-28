@@ -874,12 +874,19 @@ const storeNewerText = (version: string): string =>
 /** The same, told by a copy that can open it (`running`): the one that upgraded it, most often. */
 function hooksBehindText(b: HooksBehind, running: Copy | undefined, userHome: string): string {
   const at = (p: string): string => sh(shown(tilde(p, userHome)));
-  const way =
-    running?.kind === 'source'
-      ? `\`node ${at(running.realpath ?? running.path)} install claude-code --this-copy\`, or \`oort update\` once a release can open it`
-      : running?.kind === 'managed' && running.prefix !== undefined
-        ? `\`${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code\``
-        : `\`oort update --version ${VERSION}\``;
+  let way: string;
+  if (running?.kind === 'managed' && running.prefix !== undefined) {
+    way = `\`${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code\``;
+  } else if (
+    running === undefined ||
+    (running.kind !== 'source' && b.version !== undefined && isNewerVersion(VERSION, b.version))
+  ) {
+    // From npm, such as a pre-release: `--this-copy` is refused for a temporary copy.
+    way = `\`oort update --version ${VERSION}\``;
+  } else {
+    // A build: `--version` finds nothing to do when it has the number of the hooks' release.
+    way = `\`node ${at(running.realpath ?? running.path)} install claude-code --this-copy\`, or \`oort update\` once a release can open it`;
+  }
   return `store: this Oort (${VERSION}) can open it, but oort ${shown(b.version ?? '?')}, which your Claude Code hooks run, ${b.certain ? 'cannot' : 'may not be able to'} open your memory store, and no newer release is out. Your memories are safe. To turn memory back on in Claude Code, run ${way}`;
 }
 

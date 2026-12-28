@@ -1102,6 +1102,22 @@ describe('oort update: after installing', () => {
     expect(r.io.stdout).toContain(`oort update --version ${VERSION}`);
     expect(r.io.stdout).not.toContain('--this-copy');
 
+    // An npm copy with the hooks' own version number, such as a packed build: `--version` would
+    // find nothing to do, so the command points the hooks at this copy.
+    const same = machine();
+    reads(withManagedHooks(same).main, SCHEMA_VERSION - 1);
+    storeAt(same, SCHEMA_VERSION);
+    const packed = npmPrefix(path.join(same.h.root, 'global'), VERSION);
+    const p = await update(same, [], fakes({ latest: async () => VERSION }), {
+      script: packed.main,
+      entry: packed.bin,
+    });
+    expect(p.io.stdout).toContain(BEHIND);
+    expect(p.io.stdout).toContain(
+      'node ~/global/lib/node_modules/oortmem/dist/main.js install claude-code --this-copy',
+    );
+    expect(p.io.stdout).not.toContain('update --version');
+
     // The managed copy is the newer one, and the hooks run another.
     const n = machine();
     const managed = npmPrefix(path.join(n.h.home, 'cli'), VERSION);

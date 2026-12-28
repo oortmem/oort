@@ -247,6 +247,25 @@ describe('importTranscripts', () => {
     expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
   });
 
+  it('import.takes-every-gap-of-a-session-once (CON-214)', async () => {
+    const { t, dir, pairs, transcript, stop } = growing(30);
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    await handleStop(stop, deps); // leaves a0..a9
+    fs.appendFileSync(transcript, pairs(30, 350));
+    for (let i = 0; i < 4; i++) await handleStop(stop, deps); // leaves a30..a79
+    const queued = queuedRefs(t.home);
+    expect(queued).toHaveLength(320);
+
+    const opts = { projectsDir: dir, estimateOnly: false };
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 60 });
+    const saved = calls.written.map((o) => o.turnRef!);
+    expect(saved).toEqual([...range(0, 10), ...range(30, 50)]);
+    expect([...queued, ...saved].sort(byTurn)).toEqual(range(0, 380));
+    expect(await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`)).toBe('[]');
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+  });
+
   it('import.takes-a-session-with-a-gap-and-no-cursor-once (CON-214)', async () => {
     const t = tempHome();
     const calls = newCalls();
