@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { harness, data } from '../../test/helpers.js';
+import { data, failed, harness } from '../../test/helpers.js';
 import { createKeychain, type Keychain } from '../keychain.js';
 
 const planted = (): string => ['sk', 'test', String(Date.now())].join('-');
@@ -150,6 +150,44 @@ describe('oort keys', () => {
       expect(json.io.stdout).toContain('nace-key-unused');
     });
   });
+
+  it.each([
+    ['an unknown setting', { colour: 'blue' }, 'unknown setting "colour"'],
+    ['an unknown nested one', { decide: { provder: 'drex' } }, 'unknown setting "decide.provder"'],
+    [
+      'a wrong value',
+      { recall: { budgetChars: 'fake-value' } },
+      'invalid value for "recall.budgetChars"',
+    ],
+  ])(
+    'keys.set-nace-refuses-a-config-with-%s-and-stores-nothing (CON-216)',
+    async (_, config, said) => {
+      const h = harness();
+      const file = path.join(h.home, 'config.json');
+      fs.mkdirSync(h.home, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file, JSON.stringify(config));
+      const stored: string[] = [];
+      const kc: Keychain = {
+        ...fakeKeychain({}).kc,
+        set: async (p) => {
+          stored.push(p);
+          return 0;
+        },
+      };
+      const line = `${file} is not a valid Oort config: ${said}. Fix it, then run this again.`;
+      const r = await h.run(['keys', 'set', 'nace'], {}, kc);
+      expect(r.code).toBe(2);
+      expect(r.io.stderr).toBe(`oort: ${line}\n`);
+      expect(r.io.stdout).toBe('');
+      const json = await h.run(['keys', 'set', 'nace', '--json'], {}, kc);
+      expect(failed(json, 'usage').message).toBe(line);
+      expect(stored).toEqual([]);
+      expect(fs.readFileSync(file, 'utf8')).toBe(JSON.stringify(config));
+      // Another company's key has nothing to do with the config.
+      expect((await h.run(['keys', 'set', 'voyage'], {}, kc)).code).toBe(0);
+      expect(stored).toEqual(['voyage']);
+    },
+  );
 
   it('keys.rm-nace-says-what-becomes-of-a-drex-setting (CON-216)', async () => {
     const h = harness();

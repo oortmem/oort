@@ -7,7 +7,7 @@ import {
   unusedNaceKey,
   type StoredKeyLookup,
 } from '../credentials.js';
-import { editHomeSection } from '../home-config.js';
+import { assertHomeConfig, editHomeSection } from '../home-config.js';
 import { PROVIDERS, PROVIDER_ENV, isProvider, type Provider } from '../keychain.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
@@ -36,6 +36,7 @@ function providerArg(arg: string, ctx: Ctx): Provider {
  */
 export async function keysSetCommand(arg: string, ctx: Ctx): Promise<number> {
   const provider = providerArg(arg, ctx);
+  if (provider === 'nace') assertHomeConfig(resolveHome(ctx.io.env)); // `chooseDrex` may edit it.
   const code = await ctx.keychain.set(provider);
   if (code !== 0) {
     if (jsonMode(ctx)) throw new Refusal(`${provider} was not stored.`, { code: 'internal' });

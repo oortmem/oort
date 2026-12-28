@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { OortConfig, writePrivateFile } from '@oortmem/core';
-import { Refusal } from './util.js';
+import { Refusal, scrubArg, shown } from './util.js';
 
 export function readHomeConfig(home: string): Record<string, unknown> {
   const file = path.join(home, 'config.json');
@@ -16,6 +16,25 @@ export function readHomeConfig(home: string): Record<string, unknown> {
   }
   throw new Refusal(`${file} is not a JSON object; fix it, then run this again.`);
 }
+
+/** Refuses a config Oort would not accept, in one line that names its settings, never their values. */
+function assertValid(home: string, config: Record<string, unknown>): void {
+  const checked = OortConfig.safeParse(config);
+  if (checked.success) return;
+  const quoted = (at: readonly PropertyKey[]): string =>
+    `"${shown(scrubArg(at.map(String).join('.')))}"`;
+  const problems = checked.error.issues.flatMap((i) =>
+    i.code === 'unrecognized_keys'
+      ? i.keys.map((k) => `unknown setting ${quoted([...i.path, k])}`)
+      : [`invalid value for ${quoted(i.path)}`],
+  );
+  throw new Refusal(
+    `${path.join(home, 'config.json')} is not a valid Oort config: ${[...new Set(problems)].join(', ')}. Fix it, then run this again.`,
+  );
+}
+
+/** Refuses a home config that could not be edited, before anything else is changed. */
+export const assertHomeConfig = (home: string): void => assertValid(home, readHomeConfig(home));
 
 /**
  * Sets keys of one section of the home config; `undefined` removes a key, and an emptied section
@@ -36,6 +55,6 @@ export function editHomeSection(
   }
   if (Object.keys(section).length === 0) delete config[name];
   else config[name] = section;
-  OortConfig.parse(config);
+  assertValid(home, config);
   writePrivateFile(path.join(home, 'config.json'), `${JSON.stringify(config, null, 2)}\n`);
 }
