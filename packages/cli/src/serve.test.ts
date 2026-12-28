@@ -331,6 +331,38 @@ describe('oort serve', () => {
     expect(r.stdout).toContain('To turn memory back on, run: oort update');
   });
 
+  it('serve.a-stop-that-fails-beside-a-warm-daemon-is-told-at-the-next-start (CON-214)', async () => {
+    const s = sandbox();
+    await seed(s, [memory({ embedding: new Int8Array(512).fill(3) })]);
+    await startServe(s);
+    const schema = (version: number): void => {
+      const db = new Database(path.join(s.oortHome, 'oort.sqlite'));
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(version));
+      db.close();
+    };
+    const start = (session: string) =>
+      oort(s, ['hook', 'SessionStart'], {
+        input: JSON.stringify({ session_id: session, cwd: s.cwd, source: 'startup' }),
+      });
+    schema(SCHEMA_VERSION + 1);
+    // The daemon has the store open and answers; Stop opens it itself, and cannot.
+    const stop = await oort(s, ['hook', 'Stop'], {
+      input: JSON.stringify({ session_id: 's-1', cwd: s.cwd, transcript_path: '/none' }),
+    });
+    expect([stop.exitCode, stop.stdout]).toEqual([0, '']);
+    const told = await start('s-2');
+    const served = fs
+      .readFileSync(path.join(s.oortHome, 'logs', 'hooks.log'), 'utf8')
+      .split('\n')
+      .find((l) => l.includes('"event":"SessionStart"'));
+    expect(served).toContain('"daemon":1');
+    expect(told.stdout).toContain('Oort is not saving new turns: a newer Oort upgraded');
+    expect(told.stdout).toContain('run: oort update');
+    // The store is readable again: the old failure is not repeated.
+    schema(SCHEMA_VERSION);
+    expect((await start('s-3')).stdout).not.toContain('not saving');
+  });
+
   it('serve.socket-is-0600-in-a-private-directory-and-never-tcp', async () => {
     const s = sandbox();
     const serve = await startServe(s);
