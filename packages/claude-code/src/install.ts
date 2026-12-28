@@ -36,6 +36,8 @@ export function shellQuote(cmd: string): string {
 const commandFor = (cmd: string, event: InstalledEvent): string =>
   `${shellQuote(cmd)} hook ${event}`;
 
+const PACKAGE_BIN = String.raw`[\\/](?:oort(?:mem)?|packages[\\/]cli)[\\/]dist[\\/]main\.js`;
+
 /**
  * Ours, under `event`: exactly `<cmd> hook <event>`, or exactly `oort hook
  * <event>` from any install path (a stale entry from a moved binary). Anything
@@ -47,11 +49,11 @@ function isOurs(h: unknown, cmd: string, event: InstalledEvent): boolean {
   const c = h['command'];
   return (
     c === commandFor(cmd, event) ||
-    new RegExp(`^(?:\\S*/)?oort hook ${event}$`).test(c) ||
-    // A package's bin, as `oort install` writes it: `<prefix>/oort(mem)/dist/main.js`.
-    // Also a repo checkout (`<repo>/packages/cli/dist/main.js`), with an optional `node `.
+    new RegExp(String.raw`^(?:\S*[\\/])?oort hook ${event}$`).test(c) ||
+    // A package's bin, as `oort install` writes it: `<prefix>/oort(mem)/dist/main.js`, with `\` on
+    // Windows. Also a repo checkout (`<repo>/packages/cli/dist/main.js`), with an optional `node `.
     new RegExp(
-      `^(?:node )?(?:'[^']*/(?:oort(?:mem)?|packages/cli)/dist/main\\.js'|[^'\\s]*/(?:oort(?:mem)?|packages/cli)/dist/main\\.js) hook ${event}$`,
+      String.raw`^(?:node )?(?:'[^']*${PACKAGE_BIN}'|[^'\s]*${PACKAGE_BIN}) hook ${event}$`,
     ).test(c)
   );
 }

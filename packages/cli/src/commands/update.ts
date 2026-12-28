@@ -921,24 +921,17 @@ export function olderStopHook(ctx: Ctx): string | undefined {
   const copies = discoverCopies(ctx, { ...defaultUpdateDeps(ctx), ...ctx.updateDeps });
   const running = copies.find((c) => c.roles.includes('running'));
   const file = settingsFile(false, ctx);
-  let settings = '';
-  try {
-    settings = fs.readFileSync(file, 'utf8');
-  } catch {
-    // No settings, so no hooks.
-  }
-  const commands = stopCommands(settings).filter((c) => /oort.* hook Stop\b/s.test(c));
+  const { commands, plugin } = oortStopHooks(file);
   // One the person wrote, such as a wrapper: `oort install` leaves it next to its own.
-  const added = commands.some((c) => c !== settings && !isOortHook(c, 'Stop'));
+  const added = commands.some((c) => !isOortHook(c, 'Stop'));
   const own = copies.find((c) => c.roles.includes('hooks'));
+  // The plugin's hooks run the first `oort` on PATH, and cannot start without one.
+  const onPath = plugin ? copies.find((c) => c.firstOnPath === true) : undefined;
   const old = [
     ...(added || (own === undefined && commands.length > 0) ? [{ copy: undefined }] : []),
     // A file that is gone runs no hook.
     ...(own?.realpath !== undefined ? [{ copy: own }] : []),
-    // The plugin's hooks run the first `oort` on PATH.
-    ...(/"oort@[^"]*"\s*:\s*true/.test(settings)
-      ? [{ copy: copies.find((c) => c.firstOnPath === true), plugin: true }]
-      : []),
+    ...(onPath !== undefined ? [{ copy: onPath, plugin }] : []),
   ].find(
     ({ copy }) =>
       copy === undefined ||
@@ -965,16 +958,37 @@ export function olderStopHook(ctx: Ctx): string | undefined {
   return `Nothing was imported: ${why}, turns of a session that is open during an import can be lost. ${fix}, then this import again.`;
 }
 
-/** The commands of the Stop hooks in a settings file; all of its text when it is not readable as one. */
-function stopCommands(settings: string): string[] {
+/**
+ * A command that runs Oort's Stop hook, whatever comes before it: `hook Stop` after a program named
+ * `oort` or `oortmem` (`oortmem@1.2.3` for npx) or an oortmem `dist/main.js`, and its options.
+ */
+const RUNS_OORT_STOP =
+  /(?:^|[\s'"`;&|(\\/])(?:oort(?:mem)?(?:\.cmd|\.exe|@[^\s'"]+)?|(?:oort(?:mem)?|packages[\\/]cli)[\\/]dist[\\/]main\.js)[\\'"]*(?:[ \t]+-[^\s;&|]+(?:[ \t]+[^\s;&|-][^\s;&|]*)?)*[ \t]+hook[ \t]+Stop\b/;
+
+/**
+ * The Stop hook commands in a settings file that run Oort, and whether its plugin is on. Claude Code
+ * takes nothing from a file that is not JSON, but reads past a byte order mark.
+ */
+function oortStopHooks(file: string): { commands: string[]; plugin: boolean } {
+  let settings: {
+    hooks?: { Stop?: ({ hooks?: ({ command?: unknown } | null)[] } | null)[] };
+    enabledPlugins?: Record<string, unknown>;
+  } | null;
   try {
-    const { hooks } = JSON.parse(settings) as {
-      hooks?: { Stop?: { hooks?: { command?: unknown }[] }[] };
-    };
-    return (hooks?.Stop ?? []).flatMap((g) => (g.hooks ?? []).map((h) => String(h.command)));
+    settings = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as typeof settings;
   } catch {
-    return [settings];
+    return { commands: [], plugin: false };
   }
+  const list = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
+  return {
+    commands: list(settings?.hooks?.Stop)
+      .flatMap((g) => list(g?.hooks))
+      .map((h) => String(h?.command))
+      .filter((c) => RUNS_OORT_STOP.test(c)),
+    plugin: Object.entries(settings?.enabledPlugins ?? {}).some(
+      ([name, on]) => name.startsWith('oort@') && on === true,
+    ),
+  };
 }
 
 /** Turns the hooks could not save while memory was off, and how to save them. */

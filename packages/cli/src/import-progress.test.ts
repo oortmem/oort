@@ -353,6 +353,23 @@ describe('oort import claude-code beside the hooks of an older Oort (CON-214)', 
       // The file is gone, so no hook runs.
       (w: World) => stop(`${path.join(w.h.root, 'gone', 'oort')} hook Stop`),
       () => stop('some-other-tool hook Stop', { enabledPlugins: { 'oort@oortmem': false } }),
+      // Oort's own hook as it is written on Windows, not one the person added.
+      () =>
+        stop(
+          `'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\oortmem\\dist\\main.js' hook Stop`,
+        ),
+      // Other tools' hooks, with "oort" somewhere in the command.
+      () => stop('/Users/dev/voort/bin/notify hook Stop'),
+      () => stop('/opt/oort-tools/bin/logger hook Stop'),
+      () => stop('/Users/vanoort/bin/othertool hook Stop'),
+      () => stop('othertool --config ~/.oort/x.json hook Stop'),
+      () => stop('voort hook Stop'),
+      () => stop('node /srv/voort/dist/main.js hook Stop'),
+      () => stop('oort --version; othertool hook Stop'),
+      // The plugin's hooks cannot start without an `oort` on PATH.
+      () => JSON.stringify({ enabledPlugins: { 'oort@oortmem': true } }),
+      // Claude Code takes nothing from a file that is not JSON: no hook and no plugin.
+      () => `${stop('oort hook Stop', { enabledPlugins: { 'oort@oortmem': true } })} not JSON`,
     ]) {
       const w = world();
       w.settings(hooks(w));
@@ -365,7 +382,7 @@ describe('oort import claude-code beside the hooks of an older Oort (CON-214)', 
   it('import.refuses-when-the-version-the-hooks-run-cannot-be-read', async () => {
     for (const settings of [
       stop('oort hook Stop'), // not on this PATH
-      `${stop('oort hook Stop')} not JSON`,
+      `\uFEFF${stop('oort hook Stop')}`, // Claude Code reads past a byte order mark
     ]) {
       const w = world();
       w.settings(settings);
@@ -398,6 +415,29 @@ describe('oort import claude-code beside the hooks of an older Oort (CON-214)', 
     installHooks(settings, here.main);
     const fixed = await w.run(here);
     expect([fixed.code, await w.saved()], fixed.io.stderr).toEqual([0, 5]);
+  });
+
+  it('import.refuses-beside-any-hook-that-runs-oort-another-way', async () => {
+    for (const command of [
+      'OORT_HOME=~/x oort hook Stop',
+      '/opt/bin/oort --debug --agent claude-code hook Stop',
+      'oort hook Stop --flag',
+      'npx -y oortmem@0.11.0 hook Stop',
+      'cd ~ && npx oortmem hook Stop',
+      'cd ~ && node ~/lib/node_modules/oortmem/dist/main.js hook Stop',
+      "cd ~ && '/my apps/oort' hook Stop",
+      'bash -c "oort hook Stop"',
+      'bash -c "\\"$HOME/bin/oort\\" hook Stop"',
+      `cd /d C:\\work && 'C:\\npm\\node_modules\\oortmem\\dist\\main.js' hook Stop`,
+      '"C:\\npm\\oort.cmd" hook Stop',
+      'C:\\npm\\oortmem.exe hook Stop',
+    ]) {
+      const w = world();
+      w.settings(stop(command));
+      const r = await w.run(checkout(w.h));
+      expect([r.code, await w.saved()], command).toEqual([2, 0]);
+      expect(r.io.stderr, command).toContain('Take the Stop hook you added yourself out of');
+    }
   });
 
   it('import.judges-the-plugin-by-the-oort-first-on-PATH', async () => {
