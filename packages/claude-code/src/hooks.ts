@@ -20,15 +20,8 @@ import type { HookDeps } from './deps.js';
 import { errorCode, type HookLogEntry } from './log.js';
 import { drainQueue, enqueueObservations, hasPendingQueue } from './queue.js';
 import { consolidateIfDue, isConsolidationDue, noteSaves } from './upkeep.js';
-import {
-  parseGaps,
-  parseTranscriptDetailed,
-  readTranscriptFrom,
-  resumeOffset,
-  selectAfterCursor,
-  type DetailedTurn,
-  type TranscriptRead,
-} from './transcript.js';
+import { parseGaps, resumeOffset, selectAfterCursor } from './transcript.js';
+import { readNewest, type NewestTurns } from './transcript-file.js';
 
 /**
  * Claude Code hook handlers (https://code.claude.com/docs/en/hooks). Every
@@ -269,40 +262,62 @@ export async function handleStop(
       deps.store.getCursor(grant, offsetKey(input.session_id)),
     ]);
     // Read from the saved offset when it was saved for this very cursor (CON-51); anything else
-    // (no offset yet, a cursor moved by import) reads the whole transcript, as before.
+    // (no offset yet, a cursor moved by import) looks in the whole transcript, from its end back.
     const saved = parseSavedOffset(savedRaw);
     const from = saved !== undefined && saved.cursor === readAt ? saved.offset : 0;
     const t = performance.now();
-    let read: TranscriptRead;
-    let detailed: DetailedTurn[];
-    let sel: ReturnType<typeof selectAfterCursor>;
-    try {
-      read = readTranscriptFrom(input.transcript_path, from);
-      let bytesRead = read.bytes;
-      detailed = parseTranscriptDetailed(read.text, read.base);
-      sel = selectAfterCursor(detailed, readAt);
-      if (read.base > 0 && !sel.cursorFound) {
-        // The file changed under the offset (rewritten or rotated): read it all.
-        read = readTranscriptFrom(input.transcript_path, 0);
-        bytesRead += read.bytes;
-        detailed = parseTranscriptDetailed(read.text, read.base);
-        sel = selectAfterCursor(detailed, readAt);
-      }
-      entry.counts = { bytesRead };
-    } catch {
-      entry.outcome = 'no-transcript';
+    const read = (cursor: string | null, offset: number): NewestTurns =>
+      readNewest(
+        input.transcript_path,
+        {
+          cursor,
+          offset,
+          most: (found) => (cursor !== null && found ? STOP_MAX_CATCH_UP : STOP_MAX_OBSERVATIONS),
+          startedAt: t,
+        },
+        deps.readLimits,
+      );
+    const failed = (e: unknown): HookOutput => {
+      const code = errorCode(e);
+      // A session that keeps no transcript names a file that is not there: nothing went wrong.
+      const absent = code === 'ENOENT' || code === 'ENOTDIR';
+      entry.outcome = absent ? 'no-transcript' : 'transcript-unreadable';
+      if (!absent) entry.error = code;
       return EMPTY;
+    };
+    let sel: NewestTurns;
+    try {
+      sel = read(readAt, from);
+    } catch (e) {
+      return failed(e);
     }
-    entry.timings['parseMs'] = performance.now() - t;
-    if (read.base > 0) entry.counts['incremental'] = 1;
-    else if (from > 0) entry.counts['offsetStale'] = 1;
-
     // Reading a long transcript takes a while: an import may have moved the cursor on meanwhile.
-    const [cursor, savedGaps] = await Promise.all([
-      deps.store.getCursor(grant, key),
-      deps.store.getCursor(grant, gapKey(input.session_id)),
-    ]);
-    if (cursor !== readAt) sel = selectAfterCursor(detailed, cursor);
+    let cursor = readAt;
+    let savedGaps: string | null;
+    for (;;) {
+      const [latest, gaps] = await Promise.all([
+        deps.store.getCursor(grant, key),
+        deps.store.getCursor(grant, gapKey(input.session_id)),
+      ]);
+      savedGaps = gaps;
+      if (latest === cursor) break;
+      cursor = latest;
+      const { detailed, base, bytes } = sel;
+      const moved = selectAfterCursor(detailed, cursor);
+      try {
+        sel =
+          cursor !== null && moved.cursorFound
+            ? { detailed, base, bytes, complete: true, ...moved }
+            : read(cursor, 0);
+      } catch (e) {
+        return failed(e);
+      }
+    }
+    entry.counts = { bytesRead: sel.bytes };
+    entry.timings['parseMs'] = performance.now() - t;
+    if (sel.base > 0) entry.counts['incremental'] = 1;
+    else if (from > 0) entry.counts['offsetStale'] = 1;
+    const { detailed, unread } = sel;
 
     entry.counts['turns'] = detailed.length;
     entry.counts['observations'] = sel.fresh.length;
@@ -314,14 +329,24 @@ export async function handleStop(
     if (!sel.cursorFound) entry.counts['cursorMissing'] = 1;
     const continued = cursor !== null && sel.cursorFound;
     const max = continued ? STOP_MAX_CATCH_UP : STOP_MAX_OBSERVATIONS;
+    // How many are left is known only when all of them were read.
+    if (!sel.complete) entry.counts['partial'] = 1;
     if (fresh.length > max) {
       const [first, last] = [fresh[0], fresh.at(-max - 1)];
-      entry.counts[continued ? 'left' : 'capped'] = fresh.length - max;
+      if (sel.complete) entry.counts[continued ? 'left' : 'capped'] = fresh.length - max;
       fresh = fresh.slice(-max);
       // Never saved, so an import may still take them (those after a lost cursor may be saved).
       if (sel.cursorFound && first !== undefined && last?.turnRef !== undefined) {
-        gaps.push({ after: cursor, last: last.turnRef, from: first.at, to: last.at });
+        const since = unread === undefined ? first.at : unread.from;
+        gaps.push({
+          after: cursor,
+          last: last.turnRef,
+          ...(since !== undefined && { from: since }),
+          to: last.at,
+        });
       }
+    } else if (unread !== undefined) {
+      gaps.push({ after: cursor, ...unread });
     }
     if (fresh.length > STOP_MAX_BACKLOG) {
       entry.counts['backlog'] = fresh.length - STOP_MAX_BACKLOG;

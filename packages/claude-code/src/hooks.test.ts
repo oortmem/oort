@@ -26,6 +26,7 @@ import {
   writeTranscript,
   type TempHome,
 } from '../test/helpers.js';
+import { random } from '../test/random-transcript.js';
 import {
   RECALL_TIMEOUT_MS,
   STOP_MAX_BACKLOG,
@@ -34,7 +35,9 @@ import {
   handleUserPromptSubmit,
   runHook,
 } from './hooks.js';
+import { importTranscripts } from './import.js';
 import { createHookLogger, errorCode } from './log.js';
+import { READ_LIMITS } from './transcript-file.js';
 import { TG } from '@oortmem/core/store-conformance';
 
 const PORT_MEMORY = makeMemory({
@@ -1035,6 +1038,109 @@ describe('Stop', () => {
     const out = await handleStop(stopInput(t, path.join(t.root, 'nope.jsonl')), makeDeps(t));
     expect(out).toEqual({ stdout: '', exitCode: 0 });
     expect(readLog(t.home)[0]?.outcome).toBe('no-transcript');
+  });
+
+  it('hook.stop-a-transcript-that-is-there-but-cannot-be-read-is-a-failed-save (CON-230)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 3);
+    await handleStop(stopInput(t, transcript), deps);
+    fs.rmSync(transcript);
+    fs.mkdirSync(transcript);
+    const out = await handleStop(stopInput(t, transcript), deps);
+    expect(out).toEqual({ stdout: '', exitCode: 0 });
+    // Too long to read even its last turn in time.
+    fs.rmdirSync(transcript);
+    manyPairs(t, 9);
+    const readLimits = { ...READ_LIMITS, window: 1, ms: -1 };
+    await handleStop(stopInput(t, transcript), { ...deps, readLimits });
+    expect(
+      readLog(t.home)
+        .slice(1)
+        .map((l) => [l.outcome, l.error]),
+    ).toEqual([
+      ['transcript-unreadable', 'EISDIR'],
+      ['transcript-unreadable', 'TRANSCRIPT_TOO_SLOW'],
+    ]);
+    // Nothing moved: a later Stop takes the turns.
+    await handleStop(stopInput(t, transcript), deps);
+    expect(refs(t)).toEqual(Array.from({ length: 9 }, (_, i) => `a${i}`));
+  });
+
+  it('hook.stop-reads-again-when-an-import-moved-the-cursor-before-what-it-read (CON-230)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 60);
+    let reads = 0;
+    const store: typeof deps.store = {
+      ...deps.store,
+      getCursor: async (g, key) => {
+        const v = await deps.store.getCursor(g, key);
+        if (key === `claude-code:${SESSION}` && ++reads === 1)
+          await deps.store.setCursor(g, key, 'a9');
+        return v;
+      },
+    };
+    // Without a cursor the newest 20 are enough; from a9 on there are 50.
+    const readLimits = { ...READ_LIMITS, window: 1000, ms: 1e9 };
+    await handleStop(stopInput(t, transcript), { ...deps, store, readLimits });
+    expect(refs(t)).toEqual(Array.from({ length: 50 }, (_, i) => `a${10 + i}`));
+    expect(await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`)).toBeNull();
+  });
+
+  it('hook.stop-and-import-lose-no-turn-and-save-none-twice-however-little-is-read (CON-230)', async () => {
+    let partial = 0;
+    for (let seed = 0; seed < 8; seed++) {
+      const rnd = random(seed);
+      const upTo = (n: number): number => 1 + Math.floor(rnd() * n);
+      const t = tempHome();
+      const deps = makeDeps(t);
+      const transcript = manyPairs(t, 1);
+      let n = 1;
+      for (let round = 0; round < 6; round++) {
+        const more = rnd() < 0.2 ? 280 + upTo(80) : upTo(40);
+        fs.appendFileSync(transcript, pairRows(t, n, more));
+        n += more;
+        const ms = rnd() < 0.5 ? -1 : 1e9;
+        const window = ms < 0 ? 2000 + upTo(60_000) : upTo(60_000);
+        await handleStop(stopInput(t, transcript), {
+          ...deps,
+          readLimits: { ...READ_LIMITS, window, ms },
+        });
+        const run = readLog(t.home).at(-1);
+        expect(run?.outcome).toBe('queued');
+        partial += run?.counts['partial'] ?? 0;
+        if (rnd() < 0.2 || round === 5) {
+          await importTranscripts(
+            { projectsDir: t.root, estimateOnly: false, includeUnresolved: true },
+            deps,
+          );
+        }
+      }
+      const saved = [...refs(t), ...deps.calls.written.map((o) => String(o.turnRef))];
+      expect(saved.length, `seed ${seed}`).toBe(n);
+      expect(new Set(saved), `seed ${seed}`).toEqual(
+        new Set(Array.from({ length: n }, (_, i) => `a${i}`)),
+      );
+    }
+    expect(partial).toBeGreaterThan(4);
+  });
+
+  it('hook.stop-a-long-transcript-costs-its-end-only-and-the-next-stop-what-is-new (CON-230)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 3000);
+    const size = fs.statSync(transcript).size;
+    const readLimits = { ...READ_LIMITS, chunk: 1000, window: 5000 };
+    await handleStop(stopInput(t, transcript), { ...deps, readLimits });
+    fs.appendFileSync(transcript, pairRows(t, 3000, 1));
+    await handleStop(stopInput(t, transcript), { ...deps, readLimits });
+    const [first, second] = readLog(t.home).map((l) => l.counts);
+    expect(first).toMatchObject({ queued: 20, partial: 1 });
+    expect(first?.['bytesRead']).toBeLessThan(size / 20);
+    expect(second).toMatchObject({ queued: 1, incremental: 1 });
+    expect(second?.['bytesRead']).toBeLessThan(2000);
+    expect(refs(t)).toEqual(Array.from({ length: 21 }, (_, i) => `a${2980 + i}`));
   });
 });
 

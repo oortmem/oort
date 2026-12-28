@@ -12,6 +12,7 @@ import type {
   Scope,
 } from '@oortmem/core';
 import type { HookLogger } from './log.js';
+import type { ReadLimits } from './transcript-file.js';
 
 /**
  * Memory that lives somewhere else (Oort Cloud). When set, the hooks recall and save through it
@@ -49,4 +50,6 @@ export interface HookDeps {
   spawnDrain?: () => void;
   /** Oort Cloud mode: recall and save remotely (see `RemoteMemory`). */
   remote?: RemoteMemory;
+  /** How transcripts are read (default `READ_LIMITS`); tests lower it. */
+  readLimits?: ReadLimits;
 }
