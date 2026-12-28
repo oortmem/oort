@@ -62,12 +62,17 @@ it out of the model's context). SessionStart shows it, or the next prompt when i
 session. A session's prompts show it at most once. A session you resume says again that memory is
 off, but not that hooks keep failing.
 
+`oort serve` can go on answering prompts from the store it has open while saving fails. The line
+then says that Oort is not saving new turns, at the next session start after one such Stop, once the
+store itself confirms the cause.
+
 | What happened | The line says to run |
 | --- | --- |
 | A newer Oort upgraded your memory store, and the Oort your hooks run cannot read it | `oort update` |
 | The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
 | The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
 | The last three prompts, session starts or saves all failed, within a day | `oort doctor` |
+| Oort Cloud has not taken new turns for over a day (you are signed out, your plan or its limit, or no answer) | `oort doctor` |
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
 `outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code
@@ -75,15 +80,18 @@ or class name. It never holds an error's message.
 
 **Turns from while memory was off.** They are still in Claude Code's own transcripts:
 
-- A session you continue catches up by itself. Its next Stop queues every turn since the last one it
-  saved, oldest first, up to 100 per Stop; the Stops after it queue the rest.
+- A session you continue catches up by itself, with at most its newest 300 missed turns: saving
+  costs model calls. Its Stops queue them oldest first, up to 100 per Stop.
 - A session Oort has never saved from (one that began while memory was off) queues only its newest
   20 turns at its first Stop.
-- `oort import claude-code --since <age>` saves the rest, including what such a first Stop left. It
-  skips turns that are saved or queued already. A Stop run by Oort 0.11.0 or older kept no record of
-  what it left, and it also left the older turns of a session you continued, so the import skips
-  those. `oort update` counts the missed turns and prints this command with the right age. The
-  import does not work in Oort Cloud mode.
+- `oort import claude-code --since <age>` saves the older turns both leave, after an estimate and a
+  question. It skips turns that are saved or queued already. `oort update` counts the missed turns
+  and prints this command with the right age. The import does not work in Oort Cloud mode, so there
+  the older turns stay in the transcripts.
+- Oort 0.11.0 and older kept no record of the turns a Stop left, so the import skips those.
+
+You can go on working while an import runs. When a session's Stop hook runs meanwhile, the import
+leaves that session's other turns to the hook, says how many, and nothing is saved twice.
 
 Claude Code deletes transcripts after 30 days unless you change its `cleanupPeriodDays`, so import
 soon after a long outage.
