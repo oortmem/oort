@@ -712,19 +712,28 @@ describe('importTranscripts', () => {
     expect(new Set(calls.written.map((o) => `${o.sessionId}:${o.turnRef}`)).size).toBe(10);
   });
 
-  it('import.counts-unreadable-transcripts', async () => {
+  it('import.names-each-transcript-it-could-not-read-and-why (CON-230)', async () => {
     if (process.platform === 'win32' || process.getuid?.() === 0) return;
     const t = tempHome();
     const dir = projects(t);
     const locked = path.join(dir, '-synthetic-project-b', `${OTHER}.jsonl`);
+    const folder = path.join(dir, '-synthetic-project-c');
+    writeTranscript(folder, t.cwd, 'in-a-locked-folder');
     fs.chmodSync(locked, 0o000);
+    fs.chmodSync(folder, 0o000);
     try {
       const est = await importTranscripts(
         { projectsDir: dir, estimateOnly: true, since: new Date(0) },
         makeDeps(t),
       );
-      expect(est).toMatchObject({ sessions: 1, observations: 5, skippedUnreadable: 1 });
+      const reason = 'permission denied (EACCES)';
+      expect(est).toMatchObject({ sessions: 1, observations: 5, skippedUnreadable: 2 });
+      expect(est.unreadable).toEqual([
+        { path: folder, reason },
+        { path: locked, reason },
+      ]);
     } finally {
+      fs.chmodSync(folder, 0o700);
       fs.chmodSync(locked, 0o600);
     }
   });

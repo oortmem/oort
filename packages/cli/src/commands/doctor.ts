@@ -1692,7 +1692,7 @@ export async function doctorCommand(
 /** What the hook log says keeps memory from working in Claude Code (CON-214); nothing when it works. */
 function hookRunChecks(ctx: Ctx): Check[] {
   const home = resolveHome(ctx.io.env);
-  const trouble = hookTrouble(home, Date.now());
+  const trouble = hookTrouble(home, Date.now(), readCloudSettings(home).store === 'cloud');
   const held = heldQueue(home);
   const checks: Check[] = [];
   // One cause, one row: a queue held for over a day is trouble too, and its own row says more.
@@ -1703,6 +1703,7 @@ function hookRunChecks(ctx: Ctx): Check[] {
       status: 'warn',
       detail: `${trouble.text}; ~/.oort/logs/hooks.log has every run. This goes once a later run works`,
       ...(trouble.storeNewer === true && { fix: updateCommand(ctx) }),
+      ...(trouble.fix !== undefined && { fix: trouble.fix }),
     });
   }
   if (held !== undefined) {

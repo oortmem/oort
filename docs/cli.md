@@ -1570,6 +1570,11 @@ hook, so none is saved twice, and prints `Left 57 observations to the Stop hook:
 import, not for the hook. Run only one import at a time: two at once can save
 the same turns twice.
 
+Transcripts can be of any size. One that cannot be read, or a folder of them, is
+skipped and named with the reason after the estimate: `Could not read
+~/.claude/projects/app/1b2c.jsonl: permission denied (EACCES)` (with `--json`:
+`estimate.unreadable`, `[{ "path", "reason" }]`).
+
 It is refused (`refused`, exit 2) before it saves anything when the Claude Code
 hooks run Oort 0.11.0 or older, or a version it cannot read: turns of an open
 session could be lost. The message names the command that updates the hooks.

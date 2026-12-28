@@ -61,7 +61,8 @@ A hook never blocks Claude Code: whatever goes wrong, it exits 0. So that an out
 unnoticed, you get one line in the session (`systemMessage`: Claude Code shows it to you and keeps
 it out of the model's context). SessionStart shows it. When it starts during a session, the next
 prompt that fails or the next Stop shows it. Each session is told once. Only when memory is off
-altogether does a session you resume say so again.
+altogether does a session you resume say so again. A session whose own transcript cannot be read
+hears that as well.
 
 `oort serve` can go on answering prompts from the store it has open while saving fails. An open
 session then hears from its Stop hook that Oort is not saving new turns, and a new one at its start.
@@ -74,10 +75,12 @@ make Claude continue.
 | The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
 | The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
 | The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, your Nace.AI key or account when it refuses one of them and [Drex decides](cli.md#who-decides-jev-or-drex), else `oort doctor` |
+| The transcript of one session could not be read at its last three saves, whatever other sessions do. Only that session says so, and `oort doctor` names it | `oort import claude-code` when it takes too long to read (`TRANSCRIPT_TOO_SLOW`), else `oort doctor`. The import does not work with Oort Cloud: there a new session is saved as usual, and the turns of this one stay in its transcript |
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
 `outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code
-or class name. It never holds an error's message.
+or class name. It never holds an error's message. A Stop that cannot read its session's transcript
+has the outcome `transcript-unreadable`. `no-transcript` is no failure: the session keeps none.
 
 **Turns from while memory was off.** They are still in Claude Code's own transcripts:
 
@@ -88,7 +91,8 @@ or class name. It never holds an error's message.
 - `oort import claude-code --since <age>` saves the older turns both leave, after an estimate and a
   question. It skips turns that are saved or queued already. `oort update` counts the missed turns
   and prints this command with the right age. The import does not work in Oort Cloud mode, so there
-  the older turns stay in the transcripts.
+  the older turns stay in the transcripts. The estimate names each transcript it could not read, and
+  why.
 - Oort 0.11.0 and older kept no record of the turns a Stop left, so the import skips those.
 
 You can go on working while an import runs. When a session's Stop hook runs meanwhile, the import
@@ -142,9 +146,13 @@ counts `embedSkipped` and `rerankSkipped` when recall saved a round trip.
 `oort hook <event>` loads only the hook command and the wiring, not the rest of the CLI. The
 `Stop` hook reads the transcript from where the previous `Stop` left off: it re-reads the last
 pair it processed (to find its cursor) and whatever came after, so its cost per turn does not grow
-with the session. Its log line counts `bytesRead`, and `incremental` when it read from a saved
-offset. When the file was truncated or rewritten under that offset, it reads the whole transcript
-once and counts `offsetStale`. `SessionStart` makes two store queries (hot, then pinned), however
+with the session. Without that place (the first `Stop` of a session, or after an import), or when
+the file was truncated or rewritten under it (counted as `offsetStale`), it reads the transcript
+from the end back, until it has the turns it saves. A transcript can be of any size. After 2
+seconds it saves the turns it has read and leaves the older ones to `oort import claude-code`. It
+leaves out a single row of over 32 MB, such as one very long tool result; an import reads it. Its
+log line counts `bytesRead`, `incremental` when it read from a saved offset, and `partial` when it
+left turns unread. `SessionStart` makes two store queries (hot, then pinned), however
 many memories there are.
 
 `oort serve` removes most of what is left, the start-up each hook pays: with it running, `UserPromptSubmit` and `SessionStart` send their
