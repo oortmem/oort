@@ -2,6 +2,7 @@ import type { Embedder, MemoryStore, MemoryWriter, WrittenMemory } from './adapt
 import { grantWrites, type Grant } from './grant.js';
 import { purgeFeedbackFor } from './feedback.js';
 import { fullMemory } from './full-memory.js';
+import { changeMemory, writeUnchanged } from './guarded.js';
 import { purgePredictionsCiting } from './judgment.js';
 import { isLateText, textSaidAt, touched, trimLateTexts, withSaidAt } from './late.js';
 import { isJudgment, type Decision, type Memory } from './model.js';
@@ -42,8 +43,6 @@ export interface ForgetOutcome {
 export const MAX_CHAIN = 64;
 /** How many writer calls run at once. */
 const PARALLEL_REWRITES = 4;
-/** How often the late texts of a later memory are dropped again when it changes meanwhile. */
-const DROP_TRIES = 4;
 
 const REWRITTEN: Decision = {
   stage: 'forget',
@@ -307,27 +306,6 @@ async function withoutLateTexts(
   return touched({ ...full, source: { ...full.source, decisions } }, iso);
 }
 
-/** Writes each `next` whose memory is still as it was read (`was`); returns the ids skipped. */
-async function writeUnchanged(
-  store: MemoryStore,
-  grant: Grant,
-  writes: { next: Memory; was: Memory }[],
-): Promise<string[]> {
-  if (store.upsertManyIfUnchanged !== undefined) {
-    return (await store.upsertManyIfUnchanged(grant, writes)).skipped;
-  }
-  // A store without the guarded write: compare just before writing (a narrow window).
-  const fresh = await Promise.all(writes.map((x) => store.get(grant, x.was.id)));
-  const ok = writes.filter((x, i) => fresh[i]?.updatedAt === x.was.updatedAt);
-  if (ok.length > 0) {
-    await store.upsertMany(
-      grant,
-      ok.map((x) => x.next),
-    );
-  }
-  return writes.filter((x) => !ok.includes(x)).map((x) => x.was.id);
-}
-
 /**
  * Forgets a memory and takes its values out of the later memories of its supersede chain
  * (CON-144). A memory that superseded or corrected it was written with it as the prior, so its
@@ -504,18 +482,12 @@ export async function forgetMemory(
   if (changed.size > 0) {
     const skipped = await writeUnchanged(store, grant, [...changed.values()]);
     /** Drops the late texts of a memory as it is now; false when it keeps changing. */
-    const dropped = async (sid: string): Promise<boolean> => {
-      for (let i = 0; i < DROP_TRIES; i++) {
-        const m = await store.get(grant, sid);
-        if (m === null || !m.source.decisions.some(isLateText)) return true;
-        if (!grantWrites(grant, m)) return false;
-        // After the write it follows, so one computed from that is refused in turn.
-        const after = new Date(Math.max(Date.parse(iso), Date.parse(m.updatedAt) + 1));
-        const next = relinked(await withoutLateTexts(store, grant, m, after.toISOString()));
-        if ((await writeUnchanged(store, grant, [{ next, was: m }])).length === 0) return true;
-      }
-      return false;
-    };
+    const dropped = (sid: string): Promise<boolean> =>
+      changeMemory(store, grant, sid, iso, async (m, at) =>
+        m.source.decisions.some(isLateText)
+          ? relinked(await withoutLateTexts(store, grant, m, at))
+          : m,
+      );
     for (const sid of skipped) {
       const i = outcome.notRewritten.findIndex((x) => x.id === sid);
       if (i >= 0) outcome.notRewritten.splice(i, 1);

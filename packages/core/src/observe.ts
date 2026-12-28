@@ -23,6 +23,7 @@ import {
 } from './grant.js';
 import { CONTRADICTS } from './levels.js';
 import { capObservation } from './cap.js';
+import { changeMemory } from './guarded.js';
 import { textSaidAt, touched, withLateText, withSaidAt } from './late.js';
 import { isJudgment, type Decision, type Memory, type Scope } from './model.js';
 import { checkPlace, frameOf, placeDistance, type Place } from './place.js';
@@ -344,13 +345,16 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       probability: 1,
     });
     const { text } = dated(obs, await a.author('ADD'), turnAt, offset, decisions);
-    const stage = action === 'REFINE' ? 'refine' : 'correct';
+    const said = {
+      stage: action === 'REFINE' ? 'refine' : 'correct',
+      text,
+      probability: best.probability,
+    } as const;
     // Read again: the writer takes seconds, and only the decisions may change here. A newer text
     // saved meanwhile stays, and a memory forgotten meanwhile stays forgotten.
-    const fresh = await store.get(grant, prior.id);
-    if (fresh !== null) {
-      const next = withLateText(fresh, { stage, text, probability: best.probability }, iso);
-      if (next !== fresh) await store.upsert(grant, next);
+    if (!(await changeMemory(store, grant, prior.id, iso, (m, at) => withLateText(m, said, at)))) {
+      // Nothing of the turn is kept: a queue or an import saves it again.
+      throw new Error(`memory ${prior.id} kept changing while a late turn was saved`);
     }
     return { outcome: 'skipped', memoryId: prior.id, reason: 'late' };
   }
