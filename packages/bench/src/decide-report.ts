@@ -39,10 +39,15 @@ const LABEL: Record<string, string> = {
 };
 
 /**
- * When B may replace A, fixed before any model was asked: with 95% confidence (one-sided), B is
- * worse by less than this share of rows on each.
+ * When B may replace A (`eval/decisions/README.md`): with 95% confidence (one-sided), B is worse by
+ * less than this share of rows on each.
  */
-export const MARGINS = { wrongRewrite: 0.03, missedRewrite: 0.1, wrongStore: 0.1 } as const;
+export const MARGINS = {
+  wrongEnd: 0.03,
+  wrongRewrite: 0.03,
+  missedRewrite: 0.1,
+  wrongStore: 0.1,
+} as const;
 
 const Z95 = 1.959964;
 const Z95_ONE_SIDED = 1.644854;
@@ -120,7 +125,7 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
   return [
     `${h.decider}: asked for ${h.requested}, answered by ${h.models.join(', ')}, ${h.date}`,
     `${h.client.adapter}, ${h.client.sdk} (${h.client.settings}), Node ${h.node}, ${h.concurrency} calls at a time`,
-    `${h.runs.length} runs of ${rows.length} rows, ${answers.filter((a) => a.error !== undefined).length} failed calls`,
+    `${h.runs.length} run${h.runs.length === 1 ? '' : 's'} of ${rows.length} rows, ${answers.filter((a) => a.error !== undefined).length} failed calls`,
     '',
     table(['Metric', 'Rows', 'Rate', 'Across runs', '95% interval'], metricRows),
     '',
@@ -208,7 +213,7 @@ export function renderCompare(
   const lineB = new Map(b.lines.map((l) => [l.id, l]));
   const flips = a.lines.flatMap((l) => {
     const y = lineB.get(l.id);
-    const moved = (['wrongRewrite', 'missedRewrite'] as const).filter((m) => {
+    const moved = (['wrongEnd', 'wrongRewrite', 'missedRewrite'] as const).filter((m) => {
       const [p, q] = [l.metrics[m], y?.metrics[m]];
       return typeof p === 'number' && typeof q === 'number' && p >= 0.5 !== q >= 0.5;
     });

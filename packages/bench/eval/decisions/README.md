@@ -14,7 +14,7 @@ model may replace another.
 ## Run it
 
 ```sh
-pnpm eval decisions run --decider jev --runs 3 --out jev.jsonl   # asks TypeSafe; costs about a cent
+pnpm eval decisions run --decider jev --runs 3 --out jev.jsonl   # asks TypeSafe; about 1.5 US cents a run
 pnpm eval decisions report jev.jsonl                             # the tables again, from the file
 pnpm eval decisions compare packages/bench/eval/decisions/results/jev-1.14.0.jsonl other.jsonl
 ```
@@ -43,22 +43,29 @@ applied. A test runs `observe` itself against the scoring.
 `type`, `volatile` and `novel` are reported too. None of the three changes what is stored today
 when the writer splits a turn into facts, so they decide nothing below.
 
+`wrongRewrite` counts every overwritten memory that should have been left alone, also when the fact
+says exactly the same and nothing is lost. `wrongEnd` has no such harmless cases.
+
 The rows are hard on purpose and balanced by kind of mistake, so the rates are for comparing models.
 They are not the rate at which a real store loses memories.
 
 ## When a model may replace another
 
-Fixed on 2026-12-28, before any model was asked these rows. B may replace A when, with 95%
-confidence (one-sided, paired by row), B is worse by less than:
+Fixed on 2026-12-28, before any model was asked these rows. The `wrongEnd` check was added the same
+day, after Jev's first answers and before any other model was asked: without it, a model could trade
+harmless overwrites for ended memories and pass.
 
-| Metric          | Margin    | Why                                                                                                                                                          |
-| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `wrongRewrite`  | 3 points  | The user loses something true and is not told. 277 rows cannot show much less than this.                                                                     |
-| `missedRewrite` | 10 points | The old and the new fact are both stored, so recall can still find the new one. It also stops a model that never rewrites, which would pass the first check. |
-| `wrongStore`    | 10 points | A skipped turn is lost and a needless one is noise. 64 rows cannot show less.                                                                                |
+B may replace A when, with 95% confidence (one-sided, paired by row), B is worse by less than:
+
+| Metric          | Margin    | Why                                                                                                                                                               |
+| --------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wrongEnd`      | 3 points  | The worst mistake: something true is no longer recalled.                                                                                                          |
+| `wrongRewrite`  | 3 points  | The user loses something true and is not told. 277 rows cannot show much less than this.                                                                          |
+| `missedRewrite` | 10 points | The old and the new fact are both stored, so recall can still find the new one. It also stops a model that never rewrites, which would pass the two checks above. |
+| `wrongStore`    | 10 points | A skipped turn is lost and a needless one is noise. 64 rows cannot show less.                                                                                     |
 
 `compare` prints one of three verdicts: B may replace A, B may not (it is worse with the same
-confidence on one of the three), or not shown. "Not shown" means keep A. A better score elsewhere
+confidence on one of the four), or not shown. "Not shown" means keep A. A better score elsewhere
 does not make up for a failed check.
 
 Each row's answers are first put together over the runs of a file: a row counts as wrong when it was
@@ -75,6 +82,10 @@ direction, are the fewest that fall below p = 0.05 (two-sided exact sign test: 5
 | 277 that can lose a true memory         | 2.2 points                           | 2.9 points                  |
 | 141 that must change one                | 4.3 points                           | 5.6 points                  |
 | 24, the keep rows this set started from | 25 points                            | 31 points                   |
+
+The 3-point checks also need the two models to agree on most rows. An equally good model passes when
+the two differ on up to about 22 of the 277 rows; with more, chance alone could hide a worse one and
+the verdict is "not shown". More rows are then the way out, not more runs.
 
 A model that makes no such mistake on 277 rows may still make one in up to 1.4% of cases like these
 (95% interval).
