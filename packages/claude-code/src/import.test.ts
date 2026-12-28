@@ -173,6 +173,68 @@ describe('importTranscripts', () => {
     expect(again).toMatchObject({ sessions: 0, observations: 0, estimatedTokens: 0 });
   });
 
+  it('import.takes-what-a-capped-first-stop-left-and-nothing-twice (CON-214)', async () => {
+    const t = tempHome();
+    fs.mkdirSync(path.join(t.cwd, '.git'), { recursive: true });
+    const dir = path.join(t.root, 'claude-projects');
+    const row = (i: number, role: 'user' | 'assistant'): string => {
+      const at = new Date(Date.UTC(2026, 9, 1, 9, 0, i)).toISOString();
+      return JSON.stringify({
+        type: role,
+        uuid: `${role[0]}${i}`,
+        timestamp: at,
+        sessionId: SESSION,
+        cwd: t.cwd,
+        message:
+          role === 'user'
+            ? { role, content: `question number ${i}` }
+            : { role, content: [{ type: 'text', text: `answer number ${i}` }] },
+      });
+    };
+    const pairs = (from: number, n: number): string =>
+      Array.from({ length: n }, (_, k) => from + k)
+        .map((i) => `${row(i, 'user')}\n${row(i, 'assistant')}\n`)
+        .join('');
+    const transcript = writeTranscript(path.join(dir, '-p'), t.cwd, SESSION, pairs(0, 30));
+    const stop = {
+      transcript_path: transcript,
+      session_id: SESSION,
+      cwd: t.cwd,
+      stop_hook_active: false,
+    };
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    const written = (): (string | undefined)[] => calls.written.map((o) => o.turnRef);
+    const range = (from: number, n: number): string[] =>
+      Array.from({ length: n }, (_, k) => `a${from + k}`);
+    // A session with no cursor: its first Stop queues the newest 20 and leaves ten behind.
+    await handleStop(stop, deps);
+    expect(queueLines(t.home)).toHaveLength(20);
+
+    const opts = { projectsDir: dir, estimateOnly: false };
+    expect(await importTranscripts({ ...opts, estimateOnly: true }, deps)).toMatchObject({
+      observations: 10,
+    });
+    // Stopped half way: a later import goes on where this one was.
+    const abort = new AbortController();
+    const onProgress = (p: TranscriptImportProgress): void => {
+      if (p.phase === 'observe' && p.done === 4) abort.abort();
+    };
+    await importTranscripts({ ...opts, signal: abort.signal, onProgress }, deps);
+    expect(written()).toEqual(range(0, 4));
+    await importTranscripts(opts, deps);
+    expect(written()).toEqual(range(0, 10));
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+
+    // The Stop hook's own place did not move back.
+    fs.appendFileSync(transcript, pairs(30, 1));
+    await handleStop(stop, deps);
+    expect(queueLines(t.home).map((l) => (l['obs'] as { turnRef: string }).turnRef)).toEqual(
+      range(10, 21),
+    );
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+  });
+
   it('import.respects-existing-cursor', async () => {
     const t = tempHome();
     const deps = makeDeps(t);

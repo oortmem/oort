@@ -11,8 +11,14 @@ import {
   type Scope,
 } from '@oortmem/core';
 import type { HookDeps } from './deps.js';
-import { cursorKey, grantFor } from './hooks.js';
-import { parseTranscriptDetailed, selectAfterCursor } from './transcript.js';
+import { cursorKey, gapKey, grantFor } from './hooks.js';
+import {
+  parseGap,
+  parseTranscriptDetailed,
+  selectAfterCursor,
+  selectGap,
+  type TurnGap,
+} from './transcript.js';
 
 export interface ImportOptions {
   /** Claude Code's projects directory, usually `~/.claude/projects`. */
@@ -134,6 +140,8 @@ interface Item {
   pos: number;
   obs: Observation;
   scope: Scope;
+  /** Set for a turn the session's capped first Stop left behind: the session's gap. */
+  gap?: TurnGap;
 }
 
 /**
@@ -196,7 +204,8 @@ function chars(o: Observation): number {
 /**
  * Imports existing Claude Code transcripts. Every transcript is parsed,
  * paired and scrubbed; turns already behind a session's cursor (observed by
- * the Stop hook or an earlier import) are skipped. With `estimateOnly` it
+ * the Stop hook or an earlier import) are skipped, except those a session's
+ * capped first Stop left behind (`gapKey`). With `estimateOnly` it
  * only reports the estimate. Otherwise it observes oldest first across all
  * sessions, advances each session's cursor so the Stop hook never re-observes
  * imported turns, and appends one eval row per added memory to
@@ -237,15 +246,19 @@ export async function importTranscripts(
     const cwd = detailed.find((d) => d.turn.cwd.length > 0)?.turn.cwd;
     const projectId = resolveProject(cwd, deps.config.home);
     const scope = localScope(projectId);
-    const { fresh } = selectAfterCursor(
-      detailed,
-      await deps.store.getCursor(grantFor(scope), cursorKey(session)),
-    );
+    const grant = grantFor(scope);
+    const [cursor, savedGap] = await Promise.all([
+      deps.store.getCursor(grant, cursorKey(session)),
+      deps.store.getCursor(grant, gapKey(session)),
+    ]);
+    const gap = parseGap(savedGap);
+    const missed = selectGap(detailed, gap);
     const mine: Item[] = [];
-    for (const raw of fresh) {
+    for (const [i, raw] of [...missed, ...selectAfterCursor(detailed, cursor).fresh].entries()) {
       const s = scrubObservation(raw);
       if (s.dropped) continue;
-      mine.push({ session, pos: mine.length, obs: s.obs, scope });
+      const inGap = gap !== undefined && i < missed.length;
+      mine.push({ session, pos: mine.length, obs: s.obs, scope, ...(inGap && { gap }) });
     }
     if (mine.length === 0) {
       scanProgress();
@@ -299,8 +312,14 @@ export async function importTranscripts(
   // Only forward within a session, and only past observations that are finished with.
   const advance = async (item: (typeof items)[number]): Promise<void> => {
     const prev = done.get(item.session) ?? -1;
-    if (item.pos > prev && item.obs.turnRef !== undefined) {
-      await deps.store.setCursor(grantFor(item.scope), cursorKey(item.session), item.obs.turnRef);
+    const { turnRef } = item.obs;
+    if (item.pos > prev && turnRef !== undefined) {
+      // A turn from the gap narrows the gap: the cursor is already past it.
+      const [key, value] =
+        item.gap === undefined
+          ? [cursorKey(item.session), turnRef]
+          : [gapKey(item.session), JSON.stringify({ ...item.gap, after: turnRef })];
+      await deps.store.setCursor(grantFor(item.scope), key, value);
       done.set(item.session, item.pos);
     }
   };

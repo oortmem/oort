@@ -27,6 +27,7 @@ import {
   selectAfterCursor,
   type DetailedTurn,
   type TranscriptRead,
+  type TurnGap,
 } from './transcript.js';
 
 /**
@@ -46,8 +47,16 @@ export interface HookOutput {
 
 /** Full recall gets this long before the hook falls back to lexical-only recall (CON-57: was 2.5 s). */
 export const RECALL_TIMEOUT_MS = 1500;
-/** At most this many observations are queued per Stop (the newest). */
+/**
+ * A session with no known place (its first Stop, or a cursor whose row is gone) queues only its
+ * newest turns: the rest may be from before Oort, or saved already.
+ */
 export const STOP_MAX_OBSERVATIONS = 20;
+/**
+ * After a known cursor every turn is one Oort missed (an outage), so none is dropped. A Stop
+ * queues at most this many, the oldest, to stay fast; the next Stop goes on from there.
+ */
+export const STOP_MAX_BACKLOG = 200;
 /** Claude Code moves a longer `additionalContext` to a file and injects only a preview. */
 const CONTEXT_MAX_CHARS = 10_000;
 
@@ -57,6 +66,8 @@ const TIMEOUT = Symbol('timeout');
 export const cursorKey = (session: string): string => `claude-code:${session}`;
 /** Where the Stop hook resumes reading a session's transcript: `{ cursor, offset }` as JSON. */
 export const offsetKey = (session: string): string => `claude-code-offset:${session}`;
+/** The turns a session's capped first Stop left behind, for import: a `TurnGap` as JSON. */
+export const gapKey = (session: string): string => `claude-code-gap:${session}`;
 
 function parseSavedOffset(raw: string | null): { cursor: string; offset: number } | undefined {
   if (raw === null) return undefined;
@@ -285,11 +296,20 @@ export async function handleStop(
     entry.counts['turns'] = detailed.length;
     entry.counts['observations'] = sel.fresh.length;
     let fresh = sel.fresh;
+    let gap: TurnGap | undefined;
     // Compaction or rotation dropped the cursor's row; take only the newest turns.
     if (!sel.cursorFound) entry.counts['cursorMissing'] = 1;
-    if (fresh.length > STOP_MAX_OBSERVATIONS) {
+    if (cursor !== null && sel.cursorFound) {
+      if (fresh.length > STOP_MAX_BACKLOG) {
+        entry.counts['backlog'] = fresh.length - STOP_MAX_BACKLOG;
+        fresh = fresh.slice(0, STOP_MAX_BACKLOG);
+      }
+    } else if (fresh.length > STOP_MAX_OBSERVATIONS) {
       entry.counts['capped'] = fresh.length - STOP_MAX_OBSERVATIONS;
       fresh = fresh.slice(-STOP_MAX_OBSERVATIONS);
+      const before = fresh[0]?.turnRef;
+      // Never saved, so `oort import claude-code` may still take them (a lost cursor's may be).
+      if (cursor === null && before !== undefined) gap = { after: null, before };
     }
     const now = deps.now?.() ?? new Date();
     const { queued, dropped } = enqueueObservations(
@@ -302,6 +322,9 @@ export async function handleStop(
     entry.counts['queued'] = queued;
     entry.counts['dropped'] = dropped;
     const last = fresh.at(-1)?.turnRef;
+    if (gap !== undefined) {
+      await deps.store.setCursor(grant, gapKey(input.session_id), JSON.stringify(gap));
+    }
     if (last !== undefined) await deps.store.setCursor(grant, key, last);
     // The next Stop starts where this cursor's pair starts (written only when it moved).
     const anchor = last ?? (sel.cursorFound ? cursor : null);

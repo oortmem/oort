@@ -28,6 +28,7 @@ import {
 } from '../test/helpers.js';
 import {
   RECALL_TIMEOUT_MS,
+  STOP_MAX_BACKLOG,
   handleSessionStart,
   handleStop,
   handleUserPromptSubmit,
@@ -705,6 +706,35 @@ describe('Stop', () => {
     expect(refs).toEqual(Array.from({ length: 20 }, (_, i) => `a${i + 10}`));
     expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a29');
     expect(readLog(t.home)[0]?.counts).toMatchObject({ observations: 30, queued: 20, capped: 10 });
+  });
+
+  it('hook.stop-queues-the-whole-backlog-of-an-outage (CON-214)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 5);
+    await handleStop(stopInput(t, transcript), deps);
+    // Every Stop failed for 163 turns; then one works.
+    fs.appendFileSync(transcript, pairRows(t, 5, 163));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(refs(t)).toEqual(Array.from({ length: 168 }, (_, i) => `a${i}`));
+    expect(readLog(t.home)[1]?.counts).toMatchObject({ observations: 163, queued: 163 });
+    expect(readLog(t.home)[1]?.counts['capped']).toBeUndefined();
+  });
+
+  it('hook.stop-a-very-long-backlog-goes-on-at-the-next-stop (CON-214)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 1);
+    await handleStop(stopInput(t, transcript), deps);
+    fs.appendFileSync(transcript, pairRows(t, 1, 2 * STOP_MAX_BACKLOG + 30));
+    // Oldest first, and the cursor stays at the last one queued: none is lost, none comes twice.
+    for (const left of [STOP_MAX_BACKLOG + 30, 30, undefined]) {
+      await handleStop(stopInput(t, transcript), deps);
+      expect(readLog(t.home).at(-1)?.counts['backlog']).toBe(left);
+    }
+    expect(refs(t)).toEqual(Array.from({ length: 2 * STOP_MAX_BACKLOG + 31 }, (_, i) => `a${i}`));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(readLog(t.home).at(-1)?.outcome).toBe('nothing-new');
   });
 
   it('hook.stop-cursor-not-found-takes-newest-20', async () => {

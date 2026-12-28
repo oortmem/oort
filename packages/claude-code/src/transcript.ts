@@ -489,6 +489,33 @@ export function selectAfterCursor(
   return { fresh: paired.map((p) => p.obs), cursorFound: false };
 }
 
+/** Turns no hook queued: those after `after` (null: from the start) and before `before`. */
+export interface TurnGap {
+  after: string | null;
+  before: string;
+}
+
+export function parseGap(raw: string | null): TurnGap | undefined {
+  if (raw === null) return undefined;
+  try {
+    const v = JSON.parse(raw) as { after?: unknown; before?: unknown };
+    if ((v.after === null || typeof v.after === 'string') && typeof v.before === 'string') {
+      return { after: v.after, before: v.before };
+    }
+  } catch {
+    // A damaged value: nothing is known to be missing.
+  }
+  return undefined;
+}
+
+/** The observations in `gap`, oldest first; none when the transcript no longer has its ends. */
+export function selectGap(detailed: DetailedTurn[], gap: TurnGap | undefined): Observation[] {
+  if (gap === undefined) return [];
+  const { fresh, cursorFound } = selectAfterCursor(detailed, gap.after);
+  const end = fresh.findIndex((o) => o.turnRef === gap.before);
+  return cursorFound && end > 0 ? fresh.slice(0, end) : [];
+}
+
 /** What `readTranscriptFrom` read. */
 export interface TranscriptRead {
   text: string;
