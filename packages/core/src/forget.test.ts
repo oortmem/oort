@@ -11,7 +11,7 @@ import { forgetMemory, forgottenValues, MAX_CHAIN, restatedValues } from './forg
 import { recordJudgment, type JudgmentInput } from './judgment.js';
 import { createMemoryStore } from './memory-store.js';
 import type { Memory } from './model.js';
-import { makeMemory, TG, vec } from './store-conformance.js';
+import { makeMemory, seedCold, TG, vec } from './store-conformance.js';
 
 const at = (day: number): string => new Date(Date.UTC(2026, 10, day)).toISOString();
 
@@ -278,6 +278,19 @@ describe('forgetMemory (CON-144)', () => {
         expect(JSON.stringify(left?.source)).not.toContain('3000');
         expect(left?.source.decisions).toContainEqual(saidAt);
       }
+    });
+
+    it('forget.drops-them-from-a-cold-copy-too', async () => {
+      const { store, b } = await chain();
+      const decisions = [late('refine', 'It runs on port 3000 with reload.'), saidAt];
+      await seedCold(store, { ...b, ...clean, source: { harness: 'test', decisions } });
+      const r = await forgetMemory({ store }, TG, 'a');
+      expect(r).toEqual({ forgotten: 'a', rewritten: [], notRewritten: [] });
+      // The cold copy holds the decisions as they were, so it goes: its content is warm again.
+      expect(await store.coldGet(TG, 'b')).toBeNull();
+      const left = await store.get(TG, 'b');
+      expect(left).toMatchObject({ ...clean, tier: 'warm', embedding: b.embedding });
+      expect(JSON.stringify(left)).not.toContain('3000');
     });
 
     it('forget.names-a-memory-it-may-not-change-that-keeps-them', async () => {

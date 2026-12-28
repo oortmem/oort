@@ -1,7 +1,9 @@
 import type { Embedder, MemoryStore, MemoryWriter, WrittenMemory } from './adapters.js';
 import { grantWrites, type Grant } from './grant.js';
 import { purgeFeedbackFor } from './feedback.js';
+import { fullMemory } from './full-memory.js';
 import { purgePredictionsCiting } from './judgment.js';
+import { isLateText, touched, trimLateTexts } from './late.js';
 import { isJudgment, type Decision, type Memory } from './model.js';
 import { tokenizeLexical } from './tokenize.js';
 
@@ -49,11 +51,13 @@ const REWRITTEN: Decision = {
 };
 
 /**
- * Decisions that quote or describe the memory's earlier wording: a refine's previous text, and
- * the dates the write path read from the text. A rewrite drops them; what they describe is gone.
+ * Decisions that quote or describe another wording than the memory's own: a refine's previous
+ * text, what a late turn said (CON-229), and the dates the write path read from the text. A
+ * rewrite drops them; what they describe is gone.
  */
 const describesOldWording = (d: Decision): boolean =>
   (d.stage === 'refine' && d.question === 'previous-text') ||
+  isLateText(d) ||
   (d.stage === 'temporal' && (d.question === 'writer-date' || d.question === 'interval'));
 
 /** Words a value never is: articles, connectors, auxiliaries (English; other languages compare whole). */
@@ -306,6 +310,10 @@ async function pooled<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>)
  *    (`upsertManyIfUnchanged` where the store has it): a memory changed meanwhile is reported
  *    as `changed`. Then the memory is forgotten.
  *
+ * What late turns said about those later memories (`late-text`) is dropped first, with no writer:
+ * each is a note from before the memory's own text, about the same fact as the forgotten one, and
+ * can say it in words that name no value.
+ *
  * Before anything changes, feedback about the memory is removed at every address
  * (`purgeFeedbackFor`; `FeedbackPurgeError` when a row could not be), and predictions that
  * cite a forgotten judgment are purged.
@@ -329,7 +337,7 @@ export async function forgetMemory(
   if (target === null || !grantWrites(grant, target)) {
     return { forgotten: null, rewritten: [], notRewritten: [] };
   }
-  const forgotten = (target.tier === 'cold' && (await store.coldGet(grant, id))) || target;
+  const forgotten = await fullMemory(store, grant, target);
   const iso = (deps.now ?? new Date()).toISOString();
   const outcome: ForgetOutcome = { forgotten: id, rewritten: [], notRewritten: [] };
   // Forget wins: a prediction that cited a forgotten judgment keeps none of its text. First, so a
@@ -361,15 +369,27 @@ export async function forgetMemory(
   const born = Date.parse(target.createdAt);
   const isLater = (m: Memory) => !(Date.parse(m.createdAt) < born);
   const candidates: Memory[] = [];
+  const changed = new Map<string, { next: Memory; was: Memory }>();
+  /** `next` replaces the row as it was first read, whatever was changed on the way. */
+  const change = (next: Memory, m: Memory) =>
+    changed.set(m.id, { next, was: changed.get(m.id)?.was ?? m });
   const seen = new Set<string>([id]);
   let walked = 0;
   for (let next = target.supersededBy; next !== null && !seen.has(next);) {
     seen.add(next);
-    const m = await store.get(grant, next);
+    let m = await store.get(grant, next);
     if (m === null) break;
     if (apart(m)) {
       if (next === target.supersededBy) over.supersededBy = null;
       break;
+    }
+    if (walked < MAX_CHAIN && grantWrites(grant, m) && m.source.decisions.some(isLateText)) {
+      const decisions = trimLateTexts(m.source.decisions, 0);
+      // A cold copy can hold them too: the memory is written back warm, which removes the copy.
+      const full = await fullMemory(store, grant, m);
+      const next = touched({ ...full, source: { ...full.source, decisions } }, iso);
+      change(next, m);
+      m = next;
     }
     // A judgment in a chain of judgments is the expert's own words, never written from this one.
     const restates = !isJudgment(m) && isLater(m) && restated(forgotten, m).length > 0;
@@ -388,7 +408,7 @@ export async function forgetMemory(
     if (!grantWrites(grant, m)) return { m, reason: 'not-writable' as const };
     if (rewrite === undefined) return { m, reason: 'no-writer' as const };
     try {
-      const full = (m.tier === 'cold' && (await store.coldGet(grant, m.id))) || m;
+      const full = await fullMemory(store, grant, m);
       const w = await rewrite(full);
       const same =
         w.text === full.text &&
@@ -420,9 +440,8 @@ export async function forgetMemory(
     }
   });
 
-  const changed = new Map<string, { next: Memory; was: Memory }>();
   for (const r of results) {
-    if ('next' in r && r.next !== undefined) changed.set(r.m.id, { next: r.next, was: r.m });
+    if ('next' in r && r.next !== undefined) change(r.next, r.m);
     else if ('reason' in r) outcome.notRewritten.push({ id: r.m.id, reason: r.reason });
   }
 
@@ -432,15 +451,15 @@ export async function forgetMemory(
     if (m.supersedes !== id && m.supersededBy !== id) continue;
     if (!grantWrites(grant, m)) continue;
     const base = changed.get(m.id)?.next ?? m;
-    changed.set(m.id, {
-      was: m,
-      next: {
+    change(
+      {
         ...base,
         ...(m.supersedes === id && { supersedes: over.supersedes }),
         ...(m.supersededBy === id && { supersededBy: over.supersededBy }),
         updatedAt: iso,
       },
-    });
+      m,
+    );
   }
 
   if (changed.size > 0) {
