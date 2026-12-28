@@ -13,7 +13,7 @@ import {
 import type { HookDeps } from './deps.js';
 import { cursorKey, gapKey, grantFor } from './hooks.js';
 import {
-  parseGap,
+  parseGaps,
   parseTranscriptDetailed,
   selectAfterCursor,
   selectGap,
@@ -89,9 +89,9 @@ export interface ImportResult {
   /** Per-outcome counts, plus `failed` for observations whose observe threw. */
   outcomes?: Record<string, number>;
   /**
-   * Sessions that stopped at a failed observation: its cursor stays before it,
-   * and the session's later observations were not attempted (the Stop hook or
-   * a later import picks them up).
+   * Sessions that stopped at a failed observation: a later import takes it again (it waits in
+   * the session's gaps, `gapKey`). The session's later observations were not attempted; the Stop
+   * hook or a later import picks them up.
    */
   failedSessions?: Record<string, { failed: number; notAttempted: number; reason: string }>;
   /**
@@ -100,6 +100,12 @@ export interface ImportResult {
    * keyed by `failureReason`. Their sessions continue and the cursor passes them.
    */
   unwritable?: Record<string, number>;
+  /**
+   * Sessions that went on while the import ran: their Stop hook moved the cursor, so the import
+   * left their remaining observations to it. The hook queues them, or leaves the oldest as a gap
+   * for a later import (`STOP_MAX_CATCH_UP`).
+   */
+  leftToHook?: { sessions: number; observations: number };
   /**
    * Set when `signal` stopped the import: how many observations were not attempted. Every
    * session's cursor stays before its first unattempted turn, so a re-run imports exactly those.
@@ -136,14 +142,20 @@ const DEFAULT_WRITER_FRACTION = 0.25;
 
 interface Item {
   session: string;
-  /** Position within the session, oldest first. */
-  pos: number;
   obs: Observation;
   scope: Scope;
-  /** Set for a turn the session's capped first Stop left behind: the session's gap. */
-  gap?: TurnGap;
-  /** The session is taken whole, gap included: the saved gap goes when its first turn is saved. */
-  dropGap?: true;
+  /** Set for a turn behind the session's cursor: `last` of the gap it is in. */
+  gap?: string;
+}
+
+/** Where an import is in one session. */
+interface Place {
+  /** The cursor as this import read or left it: another value means a Stop hook moved it. */
+  cursor: string | null;
+  /** The turn before the next one, for that one's gap; null when none is known. */
+  after: string | null;
+  /** `last` of the saved gaps whose turns come after the cursor here: dropped, or they come twice. */
+  stale: string[];
 }
 
 /**
@@ -206,8 +218,8 @@ function chars(o: Observation): number {
 /**
  * Imports existing Claude Code transcripts. Every transcript is parsed,
  * paired and scrubbed; turns already behind a session's cursor (observed by
- * the Stop hook or an earlier import) are skipped, except those a session's
- * capped first Stop left behind (`gapKey`). With `estimateOnly` it
+ * the Stop hook or an earlier import) are skipped, except those left behind
+ * it for an import (`gapKey`). With `estimateOnly` it
  * only reports the estimate. Otherwise it observes oldest first across all
  * sessions, advances each session's cursor so the Stop hook never re-observes
  * imported turns, and appends one eval row per added memory to
@@ -222,6 +234,7 @@ export async function importTranscripts(
   deps: HookDeps,
 ): Promise<ImportResult> {
   const items: Item[] = [];
+  const places = new Map<string, Place>();
   let weighted = 0;
   const sessions = new Set<string>();
   let skippedUnresolved = 0;
@@ -249,29 +262,25 @@ export async function importTranscripts(
     const projectId = resolveProject(cwd, deps.config.home);
     const scope = localScope(projectId);
     const grant = grantFor(scope);
-    const [cursor, savedGap] = await Promise.all([
+    const [cursor, savedGaps] = await Promise.all([
       deps.store.getCursor(grant, cursorKey(session)),
       deps.store.getCursor(grant, gapKey(session)),
     ]);
-    const after = selectAfterCursor(detailed, cursor);
-    // Without a cursor found here, everything is taken below: the gap would come twice.
-    const known = parseGap(savedGap);
-    const gap = cursor !== null && after.cursorFound ? known : undefined;
-    const missed = selectGap(detailed, gap);
+    const { fresh, cursorFound } = selectAfterCursor(detailed, cursor);
     const mine: Item[] = [];
-    for (const [i, raw] of [...missed, ...after.fresh].entries()) {
+    const add = (raw: Observation, gap?: string): void => {
       const s = scrubObservation(raw);
-      if (s.dropped) continue;
-      const inGap = gap !== undefined && i < missed.length;
-      mine.push({
-        session,
-        pos: mine.length,
-        obs: s.obs,
-        scope,
-        ...(inGap && { gap }),
-        ...(known !== undefined && gap === undefined && { dropGap: true as const }),
-      });
+      if (!s.dropped) mine.push({ session, obs: s.obs, scope, ...(gap !== undefined && { gap }) });
+    };
+    const place: Place = { cursor, after: cursorFound ? cursor : null, stale: [] };
+    const taken = new Set(fresh.map((o) => o.turnRef));
+    for (const { after, last } of parseGaps(savedGaps)) {
+      const turns = selectGap(detailed, { after, last });
+      if (turns.some((o) => taken.has(o.turnRef))) place.stale.push(last);
+      for (const o of turns) if (!taken.has(o.turnRef)) add(o, last);
     }
+    for (const o of fresh) add(o);
+    places.set(session, place);
     if (mine.length === 0) {
       scanProgress();
       continue;
@@ -320,23 +329,35 @@ export async function importTranscripts(
   const failedSessions: Record<string, { failed: number; notAttempted: number; reason: string }> =
     {};
   const unwritable: Record<string, number> = {};
-  const done = new Map<string, number>();
-  // Only forward within a session, and only past observations that are finished with.
-  const advance = async (item: (typeof items)[number]): Promise<void> => {
-    const prev = done.get(item.session) ?? -1;
-    const { turnRef } = item.obs;
-    if (item.pos > prev && turnRef !== undefined) {
-      // A turn from the gap narrows the gap: the cursor is already past it.
-      const [key, value] =
-        item.gap === undefined
-          ? [cursorKey(item.session), turnRef]
-          : [gapKey(item.session), JSON.stringify({ ...item.gap, after: turnRef })];
-      if (item.dropGap === true && prev === -1) {
-        await deps.store.setCursor(grantFor(item.scope), gapKey(item.session), '');
-      }
-      await deps.store.setCursor(grantFor(item.scope), key, value);
-      done.set(item.session, item.pos);
-    }
+  const left = new Map<string, number>();
+  /**
+   * Before a turn is observed: moves the cursor past it and keeps it as a gap until `settle`. A
+   * Stop hook that runs meanwhile goes on after it, so it is not saved twice, and one that fails
+   * or is cut off waits for a later import. False, with nothing changed, when the hook has moved
+   * the cursor: the session's other turns are the hook's.
+   */
+  const claim = async ({ session, obs: { turnRef }, scope, gap }: Item): Promise<boolean> => {
+    const place = places.get(session);
+    if (place === undefined || gap !== undefined || turnRef === undefined) return true;
+    const grant = grantFor(scope);
+    if ((await deps.store.getCursor(grant, cursorKey(session))) !== place.cursor) return false;
+    const gaps = parseGaps(await deps.store.getCursor(grant, gapKey(session)));
+    const kept: TurnGap[] = gaps.filter((g) => !place.stale.includes(g.last));
+    kept.push({ after: place.after, last: turnRef });
+    await deps.store.setCursor(grant, gapKey(session), JSON.stringify(kept));
+    await deps.store.setCursor(grant, cursorKey(session), turnRef);
+    places.set(session, { cursor: turnRef, after: turnRef, stale: [] });
+    return true;
+  };
+  /** After a turn is finished with: takes it out of its gap. */
+  const settle = async ({ session, obs: { turnRef }, scope, gap }: Item): Promise<void> => {
+    if (turnRef === undefined) return;
+    const grant = grantFor(scope);
+    const gaps = parseGaps(await deps.store.getCursor(grant, gapKey(session))).flatMap((g) => {
+      if (g.last !== (gap ?? turnRef)) return [g];
+      return g.last === turnRef ? [] : [{ ...g, after: turnRef }];
+    });
+    await deps.store.setCursor(grant, gapKey(session), JSON.stringify(gaps));
   };
   let finished = 0;
   let kept = 0;
@@ -357,8 +378,13 @@ export async function importTranscripts(
     }
     const stopped = failedSessions[item.session];
     if (stopped !== undefined) {
-      // The session stopped at an earlier failure; its cursor must not pass it.
+      // The session stopped at an earlier failure: its turns are saved in order.
       stopped.notAttempted++;
+      observeProgress();
+      continue;
+    }
+    if (left.has(item.session) || !(await claim(item))) {
+      left.set(item.session, (left.get(item.session) ?? 0) + 1);
       observeProgress();
       continue;
     }
@@ -379,7 +405,7 @@ export async function importTranscripts(
         outcomes['unwritable'] = (outcomes['unwritable'] ?? 0) + 1;
         const why = failureReason(e);
         unwritable[why] = (unwritable[why] ?? 0) + 1;
-        await advance(item);
+        await settle(item);
         observeProgress();
         continue;
       }
@@ -402,7 +428,7 @@ export async function importTranscripts(
       };
       appendPrivateFile(evalFile, `${JSON.stringify(row)}\n`);
     }
-    await advance(item);
+    await settle(item);
     observeProgress();
   }
   return {
@@ -411,6 +437,12 @@ export async function importTranscripts(
     outcomes,
     ...(Object.keys(failedSessions).length > 0 && { failedSessions }),
     ...(Object.keys(unwritable).length > 0 && { unwritable }),
+    ...(left.size > 0 && {
+      leftToHook: {
+        sessions: left.size,
+        observations: [...left.values()].reduce((a, b) => a + b, 0),
+      },
+    }),
     ...(interrupted !== undefined && { interrupted: { notAttempted: interrupted } }),
   };
 }

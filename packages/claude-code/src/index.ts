@@ -25,6 +25,7 @@ export {
   handleUserPromptSubmit,
   RECALL_TIMEOUT_MS,
   runHook,
+  STOP_MAX_CATCH_UP,
   STOP_MAX_OBSERVATIONS,
   type HookEvent,
   type HookOutput,

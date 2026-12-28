@@ -489,31 +489,29 @@ export function selectAfterCursor(
   return { fresh: paired.map((p) => p.obs), cursorFound: false };
 }
 
-/** Turns no hook queued: those after `after` (null: from the start) and before `before`. */
+/** Turns behind a session's cursor that nothing saved: after `after` (null: the start) up to `last`. */
 export interface TurnGap {
   after: string | null;
-  before: string;
+  last: string;
 }
 
-export function parseGap(raw: string | null): TurnGap | undefined {
-  if (raw === null) return undefined;
+/** A session's gaps as `gapKey` keeps them, oldest first; a damaged value says nothing is missing. */
+export function parseGaps(raw: string | null): TurnGap[] {
   try {
-    const v = JSON.parse(raw) as { after?: unknown; before?: unknown };
-    if ((v.after === null || typeof v.after === 'string') && typeof v.before === 'string') {
-      return { after: v.after, before: v.before };
-    }
+    const v = JSON.parse(raw ?? '[]') as unknown;
+    return (Array.isArray(v) ? (v as Partial<TurnGap>[]) : []).filter(
+      (g): g is TurnGap =>
+        (g?.after === null || typeof g?.after === 'string') && typeof g.last === 'string',
+    );
   } catch {
-    // A damaged value: nothing is known to be missing.
+    return [];
   }
-  return undefined;
 }
 
 /** The observations in `gap`, oldest first; none when the transcript no longer has its ends. */
-export function selectGap(detailed: DetailedTurn[], gap: TurnGap | undefined): Observation[] {
-  if (gap === undefined) return [];
+export function selectGap(detailed: DetailedTurn[], gap: TurnGap): Observation[] {
   const { fresh, cursorFound } = selectAfterCursor(detailed, gap.after);
-  const end = fresh.findIndex((o) => o.turnRef === gap.before);
-  return cursorFound && end > 0 ? fresh.slice(0, end) : [];
+  return cursorFound ? fresh.slice(0, fresh.findIndex((o) => o.turnRef === gap.last) + 1) : [];
 }
 
 /** What `readTranscriptFrom` read. */

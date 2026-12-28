@@ -21,13 +21,13 @@ import { errorCode, type HookLogEntry } from './log.js';
 import { drainQueue, enqueueObservations, hasPendingQueue } from './queue.js';
 import { consolidateIfDue, isConsolidationDue, noteSaves } from './upkeep.js';
 import {
+  parseGaps,
   parseTranscriptDetailed,
   readTranscriptFrom,
   resumeOffset,
   selectAfterCursor,
   type DetailedTurn,
   type TranscriptRead,
-  type TurnGap,
 } from './transcript.js';
 
 /**
@@ -53,9 +53,12 @@ export const RECALL_TIMEOUT_MS = 1500;
  */
 export const STOP_MAX_OBSERVATIONS = 20;
 /**
- * After a known cursor every turn is one Oort missed (an outage), so none is dropped. A Stop
- * queues at most this many, the oldest, to stay fast; the next Stop goes on from there.
+ * After a known cursor every turn is one Oort missed (an outage). A session catches up with this
+ * many by itself, the newest; saving costs model calls, so older ones are left to
+ * `oort import claude-code`, which shows an estimate and asks (`gapKey`).
  */
+export const STOP_MAX_CATCH_UP = 300;
+/** Of those a Stop queues at most this many, the oldest, to stay fast; the next Stop goes on. */
 export const STOP_MAX_BACKLOG = 100;
 /** Claude Code moves a longer `additionalContext` to a file and injects only a preview. */
 const CONTEXT_MAX_CHARS = 10_000;
@@ -66,7 +69,7 @@ const TIMEOUT = Symbol('timeout');
 export const cursorKey = (session: string): string => `claude-code:${session}`;
 /** Where the Stop hook resumes reading a session's transcript: `{ cursor, offset }` as JSON. */
 export const offsetKey = (session: string): string => `claude-code-offset:${session}`;
-/** The turns a session's capped first Stop left behind, for import: a `TurnGap` as JSON. */
+/** The turns behind a session's cursor that wait for an import: `TurnGap[]` as JSON. */
 export const gapKey = (session: string): string => `claude-code-gap:${session}`;
 
 function parseSavedOffset(raw: string | null): { cursor: string; offset: number } | undefined {
@@ -260,14 +263,14 @@ export async function handleStop(
     entry.project = scope.projectId ?? null;
     const key = cursorKey(input.session_id);
     const grant = grantFor(scope);
-    const [cursor, savedRaw] = await Promise.all([
+    const [readAt, savedRaw] = await Promise.all([
       deps.store.getCursor(grant, key),
       deps.store.getCursor(grant, offsetKey(input.session_id)),
     ]);
     // Read from the saved offset when it was saved for this very cursor (CON-51); anything else
     // (no offset yet, a cursor moved by import) reads the whole transcript, as before.
     const saved = parseSavedOffset(savedRaw);
-    const from = saved !== undefined && saved.cursor === cursor ? saved.offset : 0;
+    const from = saved !== undefined && saved.cursor === readAt ? saved.offset : 0;
     const t = performance.now();
     let read: TranscriptRead;
     let detailed: DetailedTurn[];
@@ -276,13 +279,13 @@ export async function handleStop(
       read = readTranscriptFrom(input.transcript_path, from);
       let bytesRead = read.bytes;
       detailed = parseTranscriptDetailed(read.text, read.base);
-      sel = selectAfterCursor(detailed, cursor);
+      sel = selectAfterCursor(detailed, readAt);
       if (read.base > 0 && !sel.cursorFound) {
         // The file changed under the offset (rewritten or rotated): read it all.
         read = readTranscriptFrom(input.transcript_path, 0);
         bytesRead += read.bytes;
         detailed = parseTranscriptDetailed(read.text, read.base);
-        sel = selectAfterCursor(detailed, cursor);
+        sel = selectAfterCursor(detailed, readAt);
       }
       entry.counts = { bytesRead };
     } catch {
@@ -293,23 +296,33 @@ export async function handleStop(
     if (read.base > 0) entry.counts['incremental'] = 1;
     else if (from > 0) entry.counts['offsetStale'] = 1;
 
+    // Reading a long transcript takes a while: an import may have moved the cursor on meanwhile.
+    const [cursor, savedGaps] = await Promise.all([
+      deps.store.getCursor(grant, key),
+      deps.store.getCursor(grant, gapKey(input.session_id)),
+    ]);
+    if (cursor !== readAt) sel = selectAfterCursor(detailed, cursor);
+
     entry.counts['turns'] = detailed.length;
     entry.counts['observations'] = sel.fresh.length;
     let fresh = sel.fresh;
-    let gap: TurnGap | undefined;
+    const known = parseGaps(savedGaps);
+    // One that starts at the cursor is from a run killed before it moved it: its turns come now.
+    const gaps = known.filter((g) => g.after !== cursor);
     // Compaction or rotation dropped the cursor's row; take only the newest turns.
     if (!sel.cursorFound) entry.counts['cursorMissing'] = 1;
-    if (cursor !== null && sel.cursorFound) {
-      if (fresh.length > STOP_MAX_BACKLOG) {
-        entry.counts['backlog'] = fresh.length - STOP_MAX_BACKLOG;
-        fresh = fresh.slice(0, STOP_MAX_BACKLOG);
-      }
-    } else if (fresh.length > STOP_MAX_OBSERVATIONS) {
-      entry.counts['capped'] = fresh.length - STOP_MAX_OBSERVATIONS;
-      fresh = fresh.slice(-STOP_MAX_OBSERVATIONS);
-      const before = fresh[0]?.turnRef;
-      // Never saved, so `oort import claude-code` may still take them (a lost cursor's may be).
-      if (cursor === null && before !== undefined) gap = { after: null, before };
+    const continued = cursor !== null && sel.cursorFound;
+    const max = continued ? STOP_MAX_CATCH_UP : STOP_MAX_OBSERVATIONS;
+    if (fresh.length > max) {
+      const last = fresh.at(-max - 1)?.turnRef;
+      entry.counts[continued ? 'left' : 'capped'] = fresh.length - max;
+      fresh = fresh.slice(-max);
+      // Never saved, so an import may still take them (those after a lost cursor may be saved).
+      if (sel.cursorFound && last !== undefined) gaps.push({ after: cursor, last });
+    }
+    if (fresh.length > STOP_MAX_BACKLOG) {
+      entry.counts['backlog'] = fresh.length - STOP_MAX_BACKLOG;
+      fresh = fresh.slice(0, STOP_MAX_BACKLOG);
     }
     const now = deps.now?.() ?? new Date();
     const { queued, dropped } = enqueueObservations(
@@ -322,8 +335,8 @@ export async function handleStop(
     entry.counts['queued'] = queued;
     entry.counts['dropped'] = dropped;
     const last = fresh.at(-1)?.turnRef;
-    if (gap !== undefined) {
-      await deps.store.setCursor(grant, gapKey(input.session_id), JSON.stringify(gap));
+    if (JSON.stringify(gaps) !== JSON.stringify(known)) {
+      await deps.store.setCursor(grant, gapKey(input.session_id), JSON.stringify(gaps));
     }
     if (last !== undefined) await deps.store.setCursor(grant, key, last);
     // The next Stop starts where this cursor's pair starts (written only when it moved).
