@@ -1442,6 +1442,26 @@ export class StoreMigrationRequiredError extends Error {
   }
 }
 
+/**
+ * Raised by every open of a store a newer Oort upgraded (its schema version is above this one's):
+ * this Oort cannot read it, and nothing was changed. The memories are safe; an Oort at least as
+ * new as the one that upgraded it opens the store.
+ */
+export class StoreNewerError extends Error {
+  constructor(
+    readonly path: string,
+    /** The store's schema version. */
+    readonly found: number,
+    /** The newest schema version this Oort reads. */
+    readonly supported: number = SCHEMA_VERSION,
+  ) {
+    super(
+      `sqlite store: schema version ${found} is not supported (expected ${supported}): a newer Oort upgraded ${path}. The memories are safe; run \`oort update\` so this Oort can read them`,
+    );
+    this.name = 'StoreNewerError';
+  }
+}
+
 /** The schema version recorded in `db`, or undefined for a new (empty) database. */
 export function schemaVersionOf(db: Database): number | undefined {
   if (!exists(db, 'meta')) return undefined;
@@ -1494,7 +1514,7 @@ export interface ApplySchemaOptions {
  * migrates a version 1, 2 or 3 store to it (unless `migrate` is false). A version 4 store whose
  * lexical index is stale (`lexicalIndexState`) has it rebuilt, unless `migrate` is false.
  * Records `dimension` on first open and refuses a store whose recorded
- * dimension differs, or whose schema version is unknown. Runs in one
+ * dimension differs, or whose schema version is newer (`StoreNewerError`) or unknown. Runs in one
  * IMMEDIATE transaction so concurrent first opens (hook processes) serialise:
  * exactly one of them migrates, the others find the current version.
  */
@@ -1671,6 +1691,10 @@ export function applySchema(db: Database, dimension: number, opts: ApplySchemaOp
         }
       }
     } else {
+      const found = Number(version);
+      if (Number.isInteger(found) && found > SCHEMA_VERSION) {
+        throw new StoreNewerError(db.name, found);
+      }
       throw new Error(
         `sqlite store: schema version ${version ?? 'unknown'} is not supported (expected ${SCHEMA_VERSION})`,
       );
