@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { getSystemErrorMessage } from 'node:util';
 import {
   appendPrivateFile,
   localScope,
@@ -13,13 +14,15 @@ import {
 } from '@oortmem/core';
 import type { HookDeps } from './deps.js';
 import { cursorKey, gapKey, grantFor } from './hooks.js';
+import { errorCode } from './log.js';
 import {
   parseGaps,
-  parseTranscriptDetailed,
   selectAfterCursor,
   selectGap,
+  type DetailedTurn,
   type TurnGap,
 } from './transcript.js';
+import { readTranscript } from './transcript-file.js';
 
 export interface ImportOptions {
   /** Claude Code's projects directory, usually `~/.claude/projects`. */
@@ -84,8 +87,10 @@ export interface ImportResult {
    * not be resolved (recorded `cwd` gone, or not in a git repository).
    */
   skippedUnresolved: number;
-  /** Transcripts that vanished or could not be read during the walk. */
+  /** How many transcripts, or folders of them, vanished or could not be read (`unreadable`). */
   skippedUnreadable: number;
+  /** Each of those and why, such as `permission denied (EACCES)`. */
+  unreadable?: UnreadablePath[];
   results?: ObserveResult[];
   /** Per-outcome counts, plus `failed` for observations whose observe threw. */
   outcomes?: Record<string, number>;
@@ -112,6 +117,18 @@ export interface ImportResult {
    * session's cursor stays before its first unattempted turn, so a re-run imports exactly those.
    */
   interrupted?: { notAttempted: number };
+}
+
+export interface UnreadablePath {
+  path: string;
+  reason: string;
+}
+
+/** Why a file could not be read. Never the error's message, which can hold more than the path. */
+function readFailure(e: unknown): string {
+  const code = errorCode(e);
+  const { errno } = e as { errno?: unknown };
+  return typeof errno === 'number' ? `${getSystemErrorMessage(errno)} (${code})` : code;
 }
 
 /** A failure a re-run would repeat for the same observation: skip it rather than stop the session. */
@@ -169,7 +186,11 @@ interface Place {
  * transcripts (one level deeper) and orphaned copies Claude Code set aside
  * (`<session>.orphaned-…jsonl`) are not sessions of their own.
  */
-function transcripts(projectsDir: string, since: Date | undefined, skip: () => void): string[] {
+function transcripts(
+  projectsDir: string,
+  since: Date | undefined,
+  skip: (path: string, e: unknown) => void,
+): string[] {
   const out: string[] = [];
   let projects: fs.Dirent[];
   try {
@@ -183,7 +204,8 @@ function transcripts(projectsDir: string, since: Date | undefined, skip: () => v
     let files: fs.Dirent[];
     try {
       files = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      skip(dir, e);
       continue;
     }
     for (const f of files) {
@@ -193,8 +215,8 @@ function transcripts(projectsDir: string, since: Date | undefined, skip: () => v
         let mtime: number;
         try {
           mtime = fs.statSync(file).mtimeMs;
-        } catch {
-          skip(); // Vanished mid-walk.
+        } catch (e) {
+          skip(file, e); // Vanished mid-walk.
           continue;
         }
         if (mtime < since.getTime()) continue;
@@ -244,9 +266,9 @@ export async function importTranscripts(
   let weighted = 0;
   const sessions = new Set<string>();
   let skippedUnresolved = 0;
-  let skippedUnreadable = 0;
-  const skip = (): void => {
-    skippedUnreadable++;
+  const unreadable: UnreadablePath[] = [];
+  const skip = (path: string, e: unknown): void => {
+    unreadable.push({ path, reason: readFailure(e) });
   };
   const files = transcripts(opts.projectsDir, opts.since, skip);
   let scanned = 0;
@@ -255,15 +277,14 @@ export async function importTranscripts(
     opts.onProgress?.({ phase: 'scan', files: ++scanned, totalFiles: files.length, turns });
   for (const file of files) {
     const session = path.basename(file, '.jsonl');
-    let text: string;
+    let detailed: DetailedTurn[];
     try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch {
-      skip();
+      detailed = readTranscript(file, deps.readLimits);
+    } catch (e) {
+      skip(file, e);
       scanProgress();
       continue;
     }
-    const detailed = parseTranscriptDetailed(text);
     const cwd = detailed.find((d) => d.turn.cwd.length > 0)?.turn.cwd;
     const projectId = resolveProject(cwd, deps.config.home);
     const scope = localScope(projectId);
@@ -320,7 +341,8 @@ export async function importTranscripts(
     observations: items.length,
     estimatedTokens: Math.ceil(weighted * fraction),
     skippedUnresolved,
-    skippedUnreadable,
+    skippedUnreadable: unreadable.length,
+    ...(unreadable.length > 0 && { unreadable }),
   };
   if (opts.estimateOnly) return summary;
 
