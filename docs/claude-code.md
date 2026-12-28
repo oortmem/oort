@@ -76,7 +76,9 @@ make Claude continue.
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
 `outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code
-or class name. It never holds an error's message.
+or class name. It never holds an error's message. A Stop that cannot read its session's transcript
+has the outcome `transcript-unreadable` and counts as a failed save. `no-transcript` is no failure:
+the session keeps none.
 
 **Turns from while memory was off.** They are still in Claude Code's own transcripts:
 
@@ -87,7 +89,8 @@ or class name. It never holds an error's message.
 - `oort import claude-code --since <age>` saves the older turns both leave, after an estimate and a
   question. It skips turns that are saved or queued already. `oort update` counts the missed turns
   and prints this command with the right age. The import does not work in Oort Cloud mode, so there
-  the older turns stay in the transcripts.
+  the older turns stay in the transcripts. The estimate names each transcript it could not read, and
+  why.
 - Oort 0.11.0 and older kept no record of the turns a Stop left, so the import skips those.
 
 You can go on working while an import runs. When a session's Stop hook runs meanwhile, the import
@@ -141,9 +144,12 @@ counts `embedSkipped` and `rerankSkipped` when recall saved a round trip.
 `oort hook <event>` loads only the hook command and the wiring, not the rest of the CLI. The
 `Stop` hook reads the transcript from where the previous `Stop` left off: it re-reads the last
 pair it processed (to find its cursor) and whatever came after, so its cost per turn does not grow
-with the session. Its log line counts `bytesRead`, and `incremental` when it read from a saved
-offset. When the file was truncated or rewritten under that offset, it reads the whole transcript
-once and counts `offsetStale`. `SessionStart` makes two store queries (hot, then pinned), however
+with the session. Without that place (the first `Stop` of a session, or after an import), or when
+the file was truncated or rewritten under it (counted as `offsetStale`), it reads the transcript
+from the end back, until it has the turns it saves. A transcript can be of any size. After 2
+seconds it saves the turns it has read and leaves the older ones to `oort import claude-code`. Its
+log line counts `bytesRead`, `incremental` when it read from a saved offset, and `partial` when it
+left turns unread. `SessionStart` makes two store queries (hot, then pinned), however
 many memories there are.
 
 `oort serve` removes most of what is left, the start-up each hook pays: with it running, `UserPromptSubmit` and `SessionStart` send their

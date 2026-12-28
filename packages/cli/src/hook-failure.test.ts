@@ -392,6 +392,26 @@ describe('saves that fail while prompts still work', () => {
     );
   });
 
+  it('hook-failure.transcripts-that-cannot-be-read-are-told-and-absent-ones-are-not (CON-230)', async () => {
+    const s = await sandbox();
+    const unread = line('Stop', 'transcript-unreadable', { error: 'EACCES' });
+    const absent = line('Stop', 'no-transcript');
+    write(s, absent, absent, absent, absent, ok);
+    expect(await start(s)).toBe('');
+    write(s, unread, absent, unread, absent, ok);
+    expect(await start(s)).toBe('');
+    // A session that keeps no transcript is no sign that saving works.
+    write(s, unread, absent, unread, absent, absent, unread, absent, ok);
+    const text =
+      "the last 3 saves failed because the session's transcript could not be read (EACCES)";
+    expect(hookTrouble(s.oortHome, NOW)?.text).toBe(text);
+    expect(await start(s, 's-2')).toBe(
+      `Oort memory has not been working: ${text}. To find out more, run: oort doctor`,
+    );
+    write(s, unread, unread, unread, line('Stop', 'queued'), absent, ok);
+    expect(await start(s, 's-3')).toBe('');
+  });
+
   it('hook-failure.a-queue-oort-cloud-refuses-for-over-a-day-is-told', async () => {
     const s = await sandbox();
     const queue = path.join(s.oortHome, 'queue');

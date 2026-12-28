@@ -50,7 +50,16 @@ const REASONS: readonly (readonly [code: RegExp, because: string, next: string])
   [/^deadline$/, 'they took too long', FIND_MORE],
 ];
 
-function reasonFor(code: string): Reason {
+/** The Stop hook could not read a transcript that is there. */
+const UNREADABLE = 'transcript-unreadable';
+
+function reasonFor(code: string, outcome?: string): Reason {
+  if (outcome === UNREADABLE) {
+    return {
+      because: `the session's transcript could not be read (${code})`,
+      next: FIND_MORE,
+    };
+  }
   const known = REASONS.find(([pattern]) => pattern.test(code));
   if (known === undefined) return { because: `of an error (${code})`, next: FIND_OUT };
   return { because: known[1], next: known[2] };
@@ -147,7 +156,7 @@ function verdict(l: LogLine): 'failed' | 'ok' | 'neutral' {
   // The run's own `degraded:busy` line follows this one and is the one that counts.
   if (l.outcome === 'error' && /^SQLITE_(BUSY|LOCKED)/.test(l.error ?? '')) return 'neutral';
   if (
-    ['error', 'deadline', 'degraded:busy'].includes(l.outcome) ||
+    ['error', 'deadline', 'degraded:busy', UNREADABLE].includes(l.outcome) ||
     NOT_OPENED.test(l.outcome) ||
     isCloudFailure(l)
   ) {
@@ -193,13 +202,14 @@ function repeatedFailure(home: string, all: LogLine[], now: number): RepeatedFai
     for (const l of lines) {
       if (l.event !== event) continue;
       const v = verdict(l);
-      if (v === 'neutral') continue;
+      // A session that keeps no transcript had nothing to save: no sign that saving works.
+      if (v === 'neutral' || l.outcome === 'no-transcript') continue;
       if (v === 'ok') break;
       if (NOT_OPENED.test(l.outcome) && !(SAVES.includes(event) && isFailedStart(l))) break;
       newest ??= l;
       if (++failed < REPEATED) continue;
       const code = newest.error ?? (isCloudFailure(newest) ? 'cloud' : newest.outcome);
-      const { because, next } = reasonFor(code);
+      const { because, next } = reasonFor(code, newest.outcome);
       const text = `${lost} because ${because}`;
       return { text, message: `Oort memory has not been working: ${text}. ${next}` };
     }
