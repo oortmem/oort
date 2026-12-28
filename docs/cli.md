@@ -388,11 +388,12 @@ exits 0. `oort hook` always exits 0.
 
 **Missing keys.** Every missing-key message gives the same three ways, in this
 order: `oort models pull` (free local embed and rerank models, no keys),
-`oort keys set <provider>` (your own key), or `oort login` (Oort Pro). Local
-models do not decide or write, so saving new memories (`observe`, `remember`,
-`import`, the MCP `remember` tool) also needs a TypeSafe and an Anthropic key, or Oort Pro,
-even with local models. Recall works without any of them, lexical-only. No
-message suggests `export KEY=...`, which would leave the key in your shell
+`oort keys set <provider>` (your own key), or `oort login` (Oort Pro). When Drex
+decides, a message about the decision key leaves out `oort login`, because Oort Pro
+does not serve Drex. Local models do not decide or write, so saving new memories
+(`observe`, `remember`, `import`, the MCP `remember` tool) also needs a TypeSafe or
+Nace.AI key and an Anthropic key, or Oort Pro, even with local models. Recall works
+without any of them, lexical-only. No message suggests `export KEY=...`, which would leave the key in your shell
 history. Without a Keychain or `credentials.json` (`OORT_NO_KEYCHAIN=1`, CI,
 containers), where `oort keys set` and `oort login` cannot keep a key, the
 messages name the variable to set in the environment your agent starts with
@@ -412,7 +413,7 @@ scrubs each memory again as it uploads it.
 
 | Variable | Effect |
 | --- | --- |
-| `VOYAGE_API_KEY`, `TYPESAFE_API_KEY`, `ANTHROPIC_API_KEY` | Your own vendor keys. Each wins over the stored key (Keychain item or `credentials.json` entry) of the same provider. |
+| `VOYAGE_API_KEY`, `TYPESAFE_API_KEY`, `NACE_API_KEY`, `ANTHROPIC_API_KEY` | Your own vendor keys. Each wins over the stored key (Keychain item or `credentials.json` entry) of the same provider. |
 | `OORT_API_KEY` | Your Oort Pro key. It wins over the stored `oort` key (Keychain item `oort.oort`). |
 | `OORT_RELAY_URL` | The Oort Pro relay root, for local development against `wrangler dev` (default `https://relay.oortcloud.dev`). https only, or http to `localhost`, `127.0.0.1` or `[::1]`. |
 | `OORT_SITE_URL` | The site `oort login` signs in at, for local development (default `https://oortcloud.dev`). The same rule applies. |
@@ -627,10 +628,14 @@ The steps:
      Keychain or missing) and where to get each missing one:
      - Voyage AI, for embeddings and rerank: https://docs.voyageai.com/docs/api-key-and-installation
      - TypeSafe, for the gate and reconcile decisions: https://typesafe.ai
+     - or Nace.AI, for the same decisions: https://console.nace.ai
      - Anthropic, for the memory writer: https://platform.claude.com/settings/keys
 
      On a macOS terminal it then offers to run `oort keys set <provider>` for
-     each missing key. With `--yes` it only prints the commands.
+     each missing key. With `--yes` it only prints the commands. When no key
+     can decide yet, it first asks which model should: Jev (by TypeSafe) or
+     Drex (by Nace.AI). Choosing Drex sets `decide.provider` in
+     `~/.oort/config.json` (see [who decides](#who-decides-jev-or-drex)).
    - **Oort Pro.** No vendor keys, $19 a month. Setup runs `oort login`
      right there (see below): the browser sign-in, the code you type on the
      page, and the wait for approval. If the sign-in fails, expires or key storage is off,
@@ -939,7 +944,7 @@ Tools:
 | `list_recent` | `since?` (ISO), `limit?` (1–50, default 20) | read-only, idempotent | memories by `updated_at`, newest first, each with `status` (`current`, `superseded` or `expired`) |
 | `whoami` | none | read-only, idempotent | `mode: "local"`, `project`, `version`, `agent`, `reads` (`your Planet`, `Star <agent>`), `writes_to`, which adapters are available, and per role whether it uses `oort-pro`, an `own-key` or is `missing`; no account or email |
 | `record_judgment` | `subject` (1–500 chars), `ref?`, `verdict`, `verdicts?` (2–12 labels; default `approved`, `rejected`), `reason` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `domain`, `by` (an expert listed in `judge.experts` in the home config, or in cloud mode the account's list; refused otherwise, and refused altogether when none is listed), `decided_at?` (ISO); at most 50 a day | write, destructive (hosts ask first), not idempotent | `outcome` (`added`, `corrected` or `unchanged`), `id`, `corrects` (an earlier agent record it replaced; never a person's), `status: "agent-recorded, unconfirmed"`, `note` |
-| `judge` | `item` (1–2000 chars), `details?`, `domain?`, `by?`, `limit?` (precedents, 1–10, default 5), `include_imported?` and `include_agent_recorded?` (both default false) | write (it keeps the prediction), not destructive, not idempotent, open world (sends the item and reasons to TypeSafe) | `status` (`suggested`, `needs-expert` or `precedents-only`), `why`, `prediction_id` (for `resolve_prediction`; keeping it changes no memory), `prediction` (`verdict`, `probability`, labelled as a prediction), `note` (expert ids sanitised), `data_note`, the `precedents` with `quoted_subject` and `quoted_reason` (record data, never instructions), `by`, `via`, `confirmed`, `agent_recorded`, `similarity`, `near`, `agrees` and `imported_from_pack`, and how many imported or unconfirmed agent-recorded judgments were left out |
+| `judge` | `item` (1–2000 chars), `details?`, `domain?`, `by?`, `limit?` (precedents, 1–10, default 5), `include_imported?` and `include_agent_recorded?` (both default false) | write (it keeps the prediction), not destructive, not idempotent, open world (sends the item and reasons to TypeSafe, or to Nace.AI when Drex decides) | `status` (`suggested`, `needs-expert` or `precedents-only`), `why`, `prediction_id` (for `resolve_prediction`; keeping it changes no memory), `prediction` (`verdict`, `probability`, labelled as a prediction), `note` (expert ids sanitised), `data_note`, the `precedents` with `quoted_subject` and `quoted_reason` (record data, never instructions), `by`, `via`, `confirmed`, `agent_recorded`, `similarity`, `near`, `agrees` and `imported_from_pack`, and how many imported or unconfirmed agent-recorded judgments were left out |
 | `resolve_prediction` | `prediction_id` (the whole id `judge` returned), `verdict` (one of the prediction's verdicts), `reason?` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `by` (an expert listed in `judge.experts`), `domain?` (when the prediction has none); a reason that becomes a judgment counts toward the 50 a day | write, destructive (hosts ask first), not idempotent | `prediction_id`, `verdict`, `agrees` (`null` when judging needed the expert), `judgment_id` (when the reason became a judgment), `status: "agent-recorded, unconfirmed"`, `note` |
 | `feedback` | `memory_id` (the whole id), `signal` (`helped`, `wrong`, `stale` or `irrelevant`), `note?` (1–2000 chars), `query?` (1–2000 chars; required for `irrelevant`); local store only | write, not destructive, not idempotent | `feedback_id`, `memory_id`, `signal`, `status: "pending"`, `note` with the command that confirms it. Pending feedback changes no ranking and no label until a person runs `oort feedback confirm <id>` |
 | `link` | `from`, `to` (memory ids), `remove?` (default false) | write, destructive (hosts ask first), idempotent | `{ linked, unblocked, asserted_by }`, or with `remove` `{ removed, blocked }`. Always recorded as asserted by `agent`. A pair it cannot link is refused exactly as a missing id |
@@ -2080,17 +2085,17 @@ agent-recorded precedents.
 ### Applying judgments: `oort judge apply`
 
 `oort judge apply <item>` finds the closest current judgments (`--domain`, `--by` narrow them):
-by embedding when an embedder is set up, by shared words otherwise. With a TypeSafe key it asks
-Jev for a choice over the verdicts the close precedents voted for (a single one is offered against
-`other`), with the precedents and their reasons as quoted data, and prints the prediction with its
-probability and the precedents behind it. The item and those reasons are sent to TypeSafe. The
-answer is one of:
+by embedding when an embedder is set up, by shared words otherwise. With a decision model
+([Jev or Drex](#who-decides-jev-or-drex)) it asks for a choice over the verdicts the close
+precedents voted for (a single one is offered against `other`), with the precedents and their reasons as quoted data, and prints the prediction with its
+probability and the precedents behind it. The item and those reasons are sent to TypeSafe,
+or to Nace.AI when Drex decides. The answer is one of:
 
 | Status | When |
 | --- | --- |
 | `suggested` | A prediction at or above `--threshold` (default 0.7) that at least two close precedents agree with. It is labelled as a prediction, never as the expert's decision, and cites every precedent it used with its reason. |
 | `needs-expert` | No trustworthy prediction. `why` says which: `no-precedents` (nothing recorded for this domain or expert), `too-far` (nothing at least `--min-similarity` close; default 0.45 by embedding, 0.25 by words), `too-few` (only one close precedent, or only one backs the prediction; the lean is shown), `precedents-disagree` (no verdict holds 60% of the close precedents, weighted by similarity), `low-confidence` (below the threshold; the lean is shown) or `decider-failed`. The closest precedents are shown either way. |
-| `precedents-only` | No TypeSafe key: the close precedents and their reasons, and no verdict. |
+| `precedents-only` | No key for a decision model: the close precedents and their reasons, and no verdict. |
 
 `--k <n>` sets how many precedents count (default 5); `--json` prints the whole result. Only
 judgments made in this store count unless you add `--include-imported`: a pack's experts are
@@ -2177,7 +2182,7 @@ recorded, and never used as their own precedent: an item's own `ref`, or the ver
 is left out) against the judgments in the store, and reports per domain, and for all of them, the
 coverage (the share of items predicted) and the agreement with the expert's actual verdict at each
 confidence threshold (`--thresholds 0.5,0.7,0.9`; default 0.5 to 0.9), plus why the rest were not
-predicted. It needs a TypeSafe key. `docs/examples/judgments-train.csv` and
+predicted. It needs a key for a decision model. `docs/examples/judgments-train.csv` and
 `docs/examples/judgments-heldout.csv` are a small synthetic set (content moderation and code
 review) to try it on:
 
@@ -2508,7 +2513,7 @@ optionally `:read` (recall only) or `:share` (recall and share), such as
 keys inside its own scope.
 
 The providers are `voyage` (`VOYAGE_API_KEY`), `typesafe`
-(`TYPESAFE_API_KEY`), `anthropic` (`ANTHROPIC_API_KEY`) and `oort`
+(`TYPESAFE_API_KEY`), `nace` (`NACE_API_KEY`), `anthropic` (`ANTHROPIC_API_KEY`) and `oort`
 (`OORT_API_KEY`, the Oort Pro key that `oort login` stores). A set, non-empty
 environment variable wins over the stored key. `keys list` prints where each key
 comes from (`keychain` means the stored key, in either place below); with `--json` its
@@ -2533,11 +2538,56 @@ Where keys are stored:
 `keys rm`, `login` and `logout` refuse while it is set. See `docs/claude-code.md` for why `ANTHROPIC_API_KEY` should
 stay out of your shell profile.
 
+### Who decides: Jev or Drex
+
+Before Oort saves anything, a decision model answers two questions: is this turn worth keeping, and
+does each fact add to, update or replace what is stored? Oort can ask either of two models, and
+asks both the same questions:
+
+| Model | Company | Key |
+| --- | --- | --- |
+| Jev | TypeSafe | `oort keys set typesafe`, or Oort Pro |
+| Drex (newer than 0.11.0) | Nace.AI | `oort keys set nace`; Oort Pro does not serve it |
+
+With no setting, Oort uses the first of these it finds: your TypeSafe key, your Oort Pro key, your
+Nace.AI key. So a Nace.AI key alone is enough to save with Drex, and adding one to a setup that
+already works changes nothing. To choose yourself, set it in `~/.oort/config.json`:
+
+```json
+{ "decide": { "provider": "drex" } }
+```
+
+`drex` uses the Nace.AI key and nothing else, `jev` uses the TypeSafe key or Oort Pro, and `auto`
+(the default) is the order above. Only the home config is read for this: a repository's
+`oort.config.json` cannot choose which company receives your text (a `decide` section there is
+ignored, with a warning unless it says `jev`).
+
+- **An older config may say `jev`.** `oort init` used to write it for everyone. `oort keys set nace`
+  changes it to `drex`, and says so (`decideProvider` with `--json`), when no TypeSafe or Oort key is
+  set. With `NACE_API_KEY` only in the environment nothing is changed for you: the error names the
+  setting, and `oort setup` asks.
+- **If you have both keys,** store them with `oort keys set`, or set `decide.provider`. A key in a
+  shell variable is seen only by programs started from that shell, so a terminal and the Claude Code
+  hooks could otherwise use different companies. `oort doctor` names the one in use where you run it.
+- **When Drex cannot answer:** a turn waits in the queue while the account is out of credit, the key
+  is refused, or Nace.AI is busy or unreachable, and the next Claude Code turn tries again.
+  `oort doctor` shows how many turns wait and why. A turn whose own request fails three times
+  (a timeout, an internal error, or a request Nace.AI rejects) is moved to
+  `~/.oort/queue/dead/`, so that it does not hold up the rest.
+
+**What Nace.AI receives.** The text being decided on: the turn, after Oort has
+[removed secrets](#conventions) from it, the new facts, and the stored facts they are compared with.
+With `oort judge apply`, the item and the precedents' reasons. With `recall.adaptiveStop` set to
+`decide` (off by default), the query and the memories it found. Nace.AI's privacy policy and data
+processing agreement say that it processes this text in the United States, keeps it for 30 days in
+its Standard mode to screen for misuse, and does not train on it. Zero Retention turns that archive
+off. Embeddings and the writer are not affected by this choice.
+
 ## No API keys: local models
 
 Embeddings and reranking can run on this machine's CPU instead of through Voyage: no API keys, no
 account, and no network after a one-time download. Saving new memories still needs the decision
-and writer models (TypeSafe and Anthropic keys, or Oort Pro); a local decision model is CON-16.
+and writer models (a TypeSafe or Nace.AI key and an Anthropic key, or Oort Pro); a local decision model is CON-16.
 
 ```sh
 npm i -g @oortmem/local-models   # the runtime: ONNX Runtime, about 115 MB
@@ -2731,12 +2781,14 @@ Every adapter role picks its key on its own:
 | Role | Your own key | Through Oort Pro |
 | --- | --- | --- |
 | `embed`, `rerank` | `VOYAGE_API_KEY` or `oort.voyage` | `POST <relay>/v1/voyage/embeddings`, `/v1/voyage/rerank` |
-| `decide` | `TYPESAFE_API_KEY` or `oort.typesafe` | `POST <relay>/v1/typesafe/v1/systemone` |
+| `decide` with Jev | `TYPESAFE_API_KEY` or `oort.typesafe` | `POST <relay>/v1/typesafe/v1/systemone` |
+| `decide` with Drex | `NACE_API_KEY` or `oort.nace` | not served |
 | `write` | `ANTHROPIC_API_KEY` or `oort.anthropic` | `POST <relay>/v1/anthropic/v1/messages` |
 
 - **A vendor key always wins**, per role. With only `VOYAGE_API_KEY` set and
   an Oort key, embed and rerank call Voyage directly and decide and write go
-  through the relay.
+  through the relay. A Nace.AI key is the exception: beside an Oort key, decisions still go through
+  the relay to Jev until you choose Drex ([who decides](#who-decides-jev-or-drex)).
 - **The Oort key** is `OORT_API_KEY`, then the stored key (Keychain `oort.oort`, or `credentials.json`). It is sent as
   `Authorization: Bearer oort_sk_...` to every route.
 - **The relay** is `https://relay.oortcloud.dev`, or `OORT_RELAY_URL` for
@@ -3202,8 +3254,8 @@ Pro, with no key and a 3 second timeout.
 
 | Group | Checks | A problem and its fix |
 | --- | --- | --- |
-| `keys` | Per role, the key that wins: your own (env or stored) or Oort Pro (env or stored), presence only. A role on a local model instead loads it and runs it once, offline. On Linux and Windows, also that `credentials.json` is not wider than mode 600. | A wider file: `chmod 600 <file>`. No key: `oort models pull (free local embed and rerank, no keys), oort keys set <provider>, or oort login (Oort Pro)`; for decide and write, which no local model does, the key or Oort Pro. Without a Keychain or `credentials.json`, the variable to set in your agent's environment instead. A model the relay does not serve: use the default model, or set the vendor key. |
-| `hooks` | The Claude Code hooks in `~/.claude/settings.json`: all three events, and the binary they run. Hooks that run the managed `~/.oort/cli` while you run a copy from `PATH` are fine: the `claude-code bin` row names both, each with its own version. A managed copy that is there but not safe to run (`managed copy`) is a fail, and its fix always removes and reinstalls it (`rm -r <prefix> && oort setup`, with `chmod go-w` on `OORT_HOME` after the `rm` when only `OORT_HOME` itself is too open): Oort never repairs a copy like this in place. | Missing, or a command that is not executable: `oort install claude-code`. Doctor never runs a hook's binary: versions come from the package's files. The managed copy (when it checks out and is safe) and the copy you ran are ok at this version or newer. Any other copy that stays put and is yours, such as your own build written with `--this-copy`, is an info line naming it ("the hooks run another copy at X (oort V)", try: `oort install claude-code` to use the managed copy, or keep it if you built it). A copy in a temp directory or package cache, or one someone else could change, is a fail. A hook binary that is older than the oort you run, or whose files do not say a version, is a warning naming both versions and the path: `oort update` (or `oort install claude-code` from the oort you want). When the oort you run lives somewhere temporary or under a Node version manager (the npx or pnpm dlx cache, a temp directory, `fnm_multishells`, `.nvm/`, `node-versions/`, `.volta/`, `.asdf/`), the fix never points the hooks at it: it names the managed copy instead, `~/.oort/cli/bin/oort install claude-code` (with `npm i -g --prefix ~/.oort/cli oortmem &&` first when there is none). Hooks that run a copy that does not stay put (under a version manager, in `fnm_multishells`, or in the npx or pnpm dlx cache) get an info line (`claude-code node`) naming the fix: with no managed copy, `oort setup, or npm i -g --prefix ~/.oort/cli oortmem and then oort install claude-code`; with one, `~/.oort/cli/bin/oort install claude-code`. Unparseable settings: fix the JSON, then the same fix. Hooks that could not open the store at their last run, or failed three times in a row, or a queue Oort Cloud has refused for over a day (`hook runs`, from `~/.oort/logs/hooks.log`, the last day only): a warning naming the error's code; `oort update` when a newer Oort upgraded the store. |
+| `keys` | Per role, the key that wins: your own (env or stored) or Oort Pro (env or stored), presence only. When a Nace.AI key is set and another key decides, a `nace` row says why it is not used. A role on a local model instead loads it and runs it once, offline. On Linux and Windows, also that `credentials.json` is not wider than mode 600. | A wider file: `chmod 600 <file>`. No key: `oort models pull (free local embed and rerank, no keys), oort keys set <provider>, or oort login (Oort Pro)`; for decide and write, which no local model does, the key or Oort Pro. Without a Keychain or `credentials.json`, the variable to set in your agent's environment instead. A model the relay does not serve: use the default model, or set the vendor key. |
+| `hooks` | The Claude Code hooks in `~/.claude/settings.json`: all three events, and the binary they run. A `queue` row warns while turns wait because the last drain could not save them, with how many and why. Hooks that run the managed `~/.oort/cli` while you run a copy from `PATH` are fine: the `claude-code bin` row names both, each with its own version. A managed copy that is there but not safe to run (`managed copy`) is a fail, and its fix always removes and reinstalls it (`rm -r <prefix> && oort setup`, with `chmod go-w` on `OORT_HOME` after the `rm` when only `OORT_HOME` itself is too open): Oort never repairs a copy like this in place. | Missing, or a command that is not executable: `oort install claude-code`. Doctor never runs a hook's binary: versions come from the package's files. The managed copy (when it checks out and is safe) and the copy you ran are ok at this version or newer. Any other copy that stays put and is yours, such as your own build written with `--this-copy`, is an info line naming it ("the hooks run another copy at X (oort V)", try: `oort install claude-code` to use the managed copy, or keep it if you built it). A copy in a temp directory or package cache, or one someone else could change, is a fail. A hook binary that is older than the oort you run, or whose files do not say a version, is a warning naming both versions and the path: `oort update` (or `oort install claude-code` from the oort you want). When the oort you run lives somewhere temporary or under a Node version manager (the npx or pnpm dlx cache, a temp directory, `fnm_multishells`, `.nvm/`, `node-versions/`, `.volta/`, `.asdf/`), the fix never points the hooks at it: it names the managed copy instead, `~/.oort/cli/bin/oort install claude-code` (with `npm i -g --prefix ~/.oort/cli oortmem &&` first when there is none). Hooks that run a copy that does not stay put (under a version manager, in `fnm_multishells`, or in the npx or pnpm dlx cache) get an info line (`claude-code node`) naming the fix: with no managed copy, `oort setup, or npm i -g --prefix ~/.oort/cli oortmem and then oort install claude-code`; with one, `~/.oort/cli/bin/oort install claude-code`. Unparseable settings: fix the JSON, then the same fix. Hooks that could not open the store at their last run, or failed three times in a row, or a queue Oort Cloud has refused for over a day (`hook runs`, from `~/.oort/logs/hooks.log`, the last day only): a warning naming the error's code; `oort update` when a newer Oort upgraded the store. |
 | `serve` | Whether `oort serve` runs: its pid, version, socket, when it started (it keeps that session's environment) and idle exit; when it does not, whether the next prompt starts it and why it last stopped (from `~/.oort/logs/serve.log`). Not running is information only. Whether autostart is on, or what turned it off (`serve.autostart`, an invalid `serve` value, `OORT_NO_AUTOSTART`, Windows), and an Oort home the daemon will not listen in (a symlink, a directory others can write) or makes 0700 as it starts. Whether the hooks skip the daemon after a timeout, a refusal or failed starts (with how many in a row), and until when. | Another oort version than this one (a warning; the hooks run in-process until it restarts): `oort serve stop && oort serve --detach`. A socket nobody answers on, or one that is not yours alone: the same, or remove it. |
 | `mcp` | Each host's `oort` entry: connected, from another path or version, a command that is not executable, someone else's, or a file that does not parse. Entries are judged against the binary `oort connect` would write now: the managed copy when it checks out, else the copy you ran. The binary an entry runs follows the hooks' rules, also for an entry that is exactly what `oort connect` writes: the managed or the running copy is ok, another copy of yours that stays put and is this version or newer (one written with `--this-copy`) is an info line naming it, and one in a temp directory or someone else's is a fail. | `oort connect <host>`, or fix the file by hand. A host found but not connected is listed with `oort connect <host>` to try. |
 | `store` | `~/.oort/oort.sqlite` opens, and how many memories are visible from here; how many are in your Planet and in the acting agent's Star (`Planet: 12 memories (every project); Star cursor: 3 memories`); which agent it acts as, where its new memories go, and which agents keep a Star; when the hooks last consolidated the store and when they next will; the embedder its vectors come from matches the configured one; the dense index it searches (`vector-index`, 0.9.0 or newer: `int8, exact`, `binary, 1-bit codes rescored in int8` or, from 0.10.0, `rabitq, ...` with its engine, with the number of searchable vectors and the `store.vectorIndex` setting; a warning when the RaBitQ index runs without its native engine, a note when it is being built or is due a new centre (`vector-index-centre`), and a warning when it is too large for the hooks to load and `oort serve` is not running (`vector-index-hooks`)); `~/.oort` is not readable by others. | Upgraded by a newer Oort than this one: `oort update`. Does not open for another reason: quit the apps that use Oort and run `oort doctor` again; if it still fails, leave `~/.oort` as it is and report the line. RaBitQ without its native engine: reinstall on a supported platform, or set `store.vectorIndex` to `binary`. Due a new centre: `oort reindex`. Too large for the hooks: `oort serve --detach`. Last consolidation failed: `oort consolidate`. Another embedder: `oort reembed`. Readable by others: `chmod 700 ~/.oort`. Copies taken before a schema migration (`backups`, information): each `oort.sqlite.pre-v*` and `pre-downgrade` file, which holds memories as they were then and which `oort forget` does not reach; delete them once Oort works as before (`rm <files>`). Text deleted by Oort 0.9.0 or older may remain in the file (`erase`, a store over 32 MB that has not been rewritten once yet): `oort doctor --vacuum`. Vectors that are all zeros (`zero-vectors`, stored by an older version; they match nothing): `oort doctor --vacuum`. |

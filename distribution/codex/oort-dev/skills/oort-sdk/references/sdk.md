@@ -6,7 +6,7 @@ async (local mode opens SQLite and reads key sources) and never makes a network 
 ## Modes
 
 - **`local`** runs the engine in your process on a SQLite store in `home`. Model calls use your
-  own Voyage, TypeSafe and Anthropic keys, or the Oort key through the Oort Pro relay.
+  own Voyage, TypeSafe (or Nace.AI) and Anthropic keys, or the Oort key through the Oort Pro relay.
 - **`cloud`** calls Oort Cloud over HTTPS with the Oort key (`OORT_API_KEY`). It writes nothing
   to disk and loads no native module. Without a usable key it throws `OortNeedsLoginError`.
 - **`auto`** (the default) uses the store `oort setup` chose on this machine
@@ -55,8 +55,10 @@ Every option object is checked strictly: an unknown key, or an option the mode d
 **Keys.** Each model role (embed, rerank, decide, write) uses the first key found: `keys.<vendor>`,
 then `VOYAGE_API_KEY`, `TYPESAFE_API_KEY` or `ANTHROPIC_API_KEY`, then the Keychain (or
 `credentials.json` where there is no Keychain), then the Oort key through the Oort Pro relay
-(metered). With none, recall degrades to keyword search (warning `lexical-only`) and a write
-throws `OortNeedsKeyError`. A local model (`oort models pull`, or
+(metered). After those, a Nace.AI key (`keys.nace`, `NACE_API_KEY` or the Keychain; newer than
+0.11.0) decides with Drex instead of TypeSafe's Jev; `config: { decide: { provider: 'drex' } }` uses
+it first and alone. Drex sends the text it decides on to Nace.AI in the United States. With none,
+recall degrades to keyword search (warning `lexical-only`) and a write throws `OortNeedsKeyError`. A local model (`oort models pull`, or
 `config: { embed: { provider: 'local' } }`) is a config choice, never a fallback. Cloud mode
 needs only the Oort key. Passing `keys` with a `keySources` that leaves out `'explicit'` is a
 usage error.
@@ -251,7 +253,7 @@ missed. `rabitq` (0.10.0 or newer, opt-in) builds a RaBitQ index instead: 1-bit 
 only the memories that can still reach the top k are rescored (at most 10 × k); a native engine on
 macOS arm64 and Linux x64/arm64, TypeScript elsewhere, same results. `recall.adaptiveStop`: `rule` (default) leaves cold (archived) matches out, unread, when
 the top hot or warm memory holds every informative query word and no cold match comes close;
-`decide` asks the decision model instead (one TypeSafe call per `full` recall with cold matches);
+`decide` asks the decision model instead (one decision call per `full` recall with cold matches);
 `off` always returns them. A repository's `oort.config.json` cannot set either (nor
 `recall.sufficientAt`); `config` in code or the home config can. Python local mode reads them
 from `~/.oort/config.json`.

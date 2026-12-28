@@ -5,13 +5,14 @@
 
 ## Provider keys
 
-Oort reads three provider keys. For each, an environment variable wins when it
+Oort needs a key for each of three jobs: embed and rerank, decide, and write. For each key, an environment variable wins when it
 is set and non-empty; otherwise Oort reads the macOS Keychain.
 
 | Provider    | Environment variable | Keychain item      | Used for              |
 | ----------- | -------------------- | ------------------ | --------------------- |
 | `voyage`    | `VOYAGE_API_KEY`     | `oort.voyage`      | embed and rerank      |
-| `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide                |
+| `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide, with Jev      |
+| `nace`      | `NACE_API_KEY`       | `oort.nace`        | decide, with Drex     |
 | `anthropic` | `ANTHROPIC_API_KEY`  | `oort.anthropic`   | write                 |
 
 The Keychain is the recommended place (macOS only for now; Linux and Windows
@@ -133,7 +134,7 @@ With a labelled eval file for your own store it also suggests `minDenseScore`:
 ## Hook latency
 
 The `UserPromptSubmit` hook loads only the embed and rerank adapters, so it reads one key and
-imports no TypeSafe or Anthropic SDK. Full recall gets 1.5 s before the hook falls back to
+loads no decision or writer adapter. Full recall gets 1.5 s before the hook falls back to
 lexical-only recall. Each hook log line records `wireMs` (config, store and keys) and the recall
 stages (`embedMs`, `lexicalMs`, `denseMs`, `hydrateMs`, `fuseMs`, `rerankMs`), as numbers only, and
 counts `embedSkipped` and `rerankSkipped` when recall saved a round trip.
@@ -312,8 +313,8 @@ Each memory is then handled on its own:
    embedding of its own text, not the whole turn's.
 2. Related memories are looked up per memory, all before anything from the
    turn is stored, so two facts from one turn never replace each other.
-3. Jev judges each memory against its own related memories. Through the Jev
-   adapter this is one call for the whole turn (`reconcileMany`), split only if
+3. The decision model (Jev or Drex) judges each memory against its own related
+   memories. This is one call for the whole turn (`reconcileMany`), split only if
    the request would pass the relay's size limit.
 4. A memory whose related memories are all unrelated is added as new. A prior
    memory is ended by at most one memory of the turn.
@@ -328,12 +329,12 @@ per memory, not per turn. `oort observe` lists them under `memories`.
 
 ## Facts that change over time (CON-34, CON-49)
 
-Jev answers one question per related memory, as before, now with six choices: unrelated,
+The decision model answers one question per related memory, as before, now with six choices: unrelated,
 reinforce, refine (same fact, more detail), supersede (the situation changed), correct (the old
 fact was never right) and add. The call count does not change: one reconcile call per turn
 (`reconcileMany` on the split path), and the gate gains one question (`volatile`).
 
-| Jev's choice | What happens to the old memory | Outcome |
+| The model's choice | What happens to the old memory | Outcome |
 | --- | --- | --- |
 | refine | Rewritten in place; its earlier text is kept in its decisions (`refine` / `previous-text`). | `updated` |
 | supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |

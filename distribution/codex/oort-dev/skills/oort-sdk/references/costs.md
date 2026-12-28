@@ -2,7 +2,8 @@
 
 No model is called at construction, by `whoami`, or by any read of stored records. "Vendor"
 below means your own key (billed by that vendor) or the Oort key through the Oort Pro relay
-(metered on your Oort account); `whoami().routes` says which applies to each role.
+(metered on your Oort account); `whoami().routes` says which applies to each role. "TypeSafe"
+means Nace.AI when Drex decides (newer than 0.11.0; see [sdk.md](sdk.md)).
 
 | Call                                                                                                                                                                                                                                                                                                                                                   | Local, own keys or Oort Pro relay                                                                                                                                              | Local models                                          | Cloud mode                                         |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | -------------------------------------------------- |
@@ -26,7 +27,8 @@ Ways to spend less:
 - `recall.adaptiveStop: 'decide'` (0.9.0 or newer) adds one TypeSafe call to a `full` recall that
   finds archived matches; the default, `rule`, decides in code.
 - `oort models pull` (with `@oortmem/local-models` installed) runs embed and rerank on the CPU
-  with no key; deciding and writing still need TypeSafe and Anthropic keys, or Oort Pro.
+  with no key; deciding and writing still need a TypeSafe or Nace.AI key and an Anthropic key,
+  or Oort Pro.
 - `keySources: ['explicit']` turns off every implicit source, the relay included unless you pass
   `keys.oort`, so nothing is billed to a key you did not pass.
 

@@ -17,7 +17,7 @@ Other commands you will use:
 - `oort connect <host>` and `oort disconnect <host>` add or remove one agent (`oort install <host>` does the same).
 - `oort serve` is a local daemon that makes the Claude Code hooks faster. The hooks start it themselves when it is not running and it exits when idle; `{ "serve": { "autostart": false } }` in `~/.oort/config.json` turns that off, and the hooks work without it.
 - `oort login` uses Oort Pro, so you need no vendor keys.
-- `oort keys set <provider>` stores your own Voyage, TypeSafe or Anthropic key.
+- `oort keys set <provider>` stores your own Voyage, TypeSafe, Nace.AI or Anthropic key. TypeSafe's Jev or Nace.AI's Drex decides what to save; you need one of them.
 
 ## From code
 

@@ -13,8 +13,9 @@ ECS, GKE, EKS, a VM: embed the SDK in local mode with the store on a block volum
 - **Never put the store on a network filesystem** (EFS, NFS, GCS FUSE).
 - Pass everything explicitly: `mode: 'local'`, `home`, `org`, `project` (or `null`),
   `projectConfig: false` and `keySources: ['env']`, with the model keys (`VOYAGE_API_KEY`,
-  `TYPESAFE_API_KEY`, `ANTHROPIC_API_KEY`, or `OORT_API_KEY` for the Oort Pro relay) injected from
-  your secret manager. The multi-user example in [multi-user.md](multi-user.md) is this shape.
+  `TYPESAFE_API_KEY` or `NACE_API_KEY` (newer than 0.11.0), and `ANTHROPIC_API_KEY`; or
+  `OORT_API_KEY` for the Oort Pro relay) injected from your secret manager. The multi-user example
+  in [multi-user.md](multi-user.md) is this shape.
 - Create the root handle once at start-up, derive `scoped()` handles per request, `close()` on
   shutdown.
 - Call `consolidate({ budgetMs: 200 })` per user at the end of a session or from a scheduled job:
@@ -84,10 +85,10 @@ async function answerWith(memory: string, question: string): Promise<string> {
 
 ## Choosing
 
-| Need                                                     | Mode                                                                                          |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Several end users per tenant (`scoped({ user })`)        | `local`, or `cloud` with a server key on Oort Pro (0.8.0 or newer)                            |
-| Serverless, no disk, no native build                     | `cloud`                                                                                       |
-| The store on your own hardware                           | `local` (saving still sends each turn to TypeSafe and Anthropic, with your keys or the relay) |
-| One person's memory shared with their CLI, hooks and MCP | `auto` on their machine                                                                       |
-| Judgments                                                | `local` (cloud mode refuses `judge.*`)                                                        |
+| Need                                                     | Mode                                                                                                        |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Several end users per tenant (`scoped({ user })`)        | `local`, or `cloud` with a server key on Oort Pro (0.8.0 or newer)                                          |
+| Serverless, no disk, no native build                     | `cloud`                                                                                                     |
+| The store on your own hardware                           | `local` (saving still sends each turn to TypeSafe or Nace.AI and to Anthropic, with your keys or the relay) |
+| One person's memory shared with their CLI, hooks and MCP | `auto` on their machine                                                                                     |
+| Judgments                                                | `local` (cloud mode refuses `judge.*`)                                                                      |
