@@ -64,7 +64,10 @@ export async function initCommand(opts: { project?: boolean }, ctx: Ctx): Promis
   const ui = uiFor(io);
   const show = (p: string): string => tilde(p, io.env['HOME'] ?? '');
   io.out(ui.header('init', show(home)));
-  const defaults = `${JSON.stringify(OortConfig.parse({}), null, 2)}\n`;
+  // Without `decide`: absent, it follows the keys, and an older oort on this machine, which knows
+  // only `jev`, still reads the file.
+  const { decide: _, ...rest } = OortConfig.parse({});
+  const defaults = `${JSON.stringify(rest, null, 2)}\n`;
   const created = createExclusive(file, defaults, 0o600);
   io.out(created ? `Created ${show(file)}\n` : `Kept existing ${show(file)}\n`);
   let project: { path: string; created: boolean } | null = null;

@@ -119,7 +119,9 @@ describe('oort bin', () => {
     expect(r.stdout).not.toContain(s.home);
     expect(fs.statSync(s.oortHome).mode & 0o777).toBe(0o700);
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(OortConfig.parse({}));
+    // `decide` is left out: absent, it follows the keys (CON-216).
+    const { decide: _, ...written } = OortConfig.parse({});
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(written);
     // Each missing key is named, with the shared remedy: local models first, never `export`.
     for (const v of ['VOYAGE_API_KEY', 'TYPESAFE_API_KEY', 'ANTHROPIC_API_KEY']) {
       expect(r.stdout).toContain(v);

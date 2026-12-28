@@ -1,9 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Observation } from '@oortmem/core';
-import { tmpdir } from '../test/helpers.js';
-import { PROVIDER_ENV, type Provider } from './keychain.js';
+import { OortConfig, type Observation } from '@oortmem/core';
+import { fakeIo, tmpdir } from '../test/helpers.js';
+import { PROVIDER_ENV, createKeychain, type Provider } from './keychain.js';
+import { runCli } from './program.js';
 import { wire } from './wire.js';
 
 const obs: Observation = {
@@ -100,6 +101,17 @@ describe('the decision vendor', () => {
     } finally {
       await w.close();
     }
+  });
+
+  it('init.writes-every-default-but-the-decision-vendor', async () => {
+    const root = tmpdir('oort-init-');
+    const home = path.join(root, 'oort-home');
+    const io = fakeIo({ cwd: root, env: { HOME: root, OORT_HOME: home } });
+    expect(await runCli(['init'], io, wire, createKeychain({ platform: 'none' }))).toBe(0);
+    const written = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')) as object;
+    const { decide, ...rest } = OortConfig.parse({});
+    expect(written).toEqual(rest);
+    expect(decide).toEqual({ provider: 'auto' });
   });
 
   it('wire.an-unknown-decision-vendor-turns-off-decide-alone-and-lists-the-ones-there-are', async () => {

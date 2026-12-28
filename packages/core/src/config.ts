@@ -21,10 +21,13 @@ const rerank = z
   .default({ provider: 'voyage', model: 'rerank-3-lite', topK: 10 });
 
 /**
- * Who answers the save decisions. Read from the home config only: a repository's
- * `oort.config.json` cannot choose which company receives your text.
+ * Who answers the save decisions: `jev`, `drex`, or `auto`, whichever has a key, in the order the
+ * CLI's `decideKeyOrder` gives. Read from the home config only: a repository's `oort.config.json`
+ * cannot choose which company receives your text.
  */
-const decide = z.strictObject({ provider: z.string().default('jev') }).default({ provider: 'jev' });
+const decide = z
+  .strictObject({ provider: z.string().default('auto') })
+  .default({ provider: 'auto' });
 
 const writer = z
   .strictObject({

@@ -21,7 +21,7 @@ describe('config', () => {
       dtype: 'int8',
     });
     expect(c.rerank).toEqual({ provider: 'voyage', model: 'rerank-3-lite', topK: 10 });
-    expect(c.decide).toEqual({ provider: 'jev' });
+    expect(c.decide).toEqual({ provider: 'auto' });
     expect(c.writer).toEqual({
       provider: 'anthropic',
       model: 'claude-haiku-5-5',
