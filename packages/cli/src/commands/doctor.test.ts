@@ -135,7 +135,7 @@ describe('oort doctor', () => {
       stdin: JSON.stringify({ session_id: 's', cwd: h.cwd, prompt: 'which port?' }),
     });
     expect(hook.code).toBe(0);
-    expect(JSON.parse(hook.io.hookStdout)).toEqual({
+    expect(JSON.parse(hook.io.hookStdout ?? '')).toEqual({
       systemMessage: `Oort memory is off until your memory store is upgraded for this Oort (${VERSION}). Your memories are safe. To turn memory back on, run: oort doctor`,
     });
     expect(hook.io.stderr).toBe(MIGRATION_PENDING_NOTE);
@@ -301,7 +301,7 @@ describe('oort doctor', () => {
       stdin: JSON.stringify({ session_id: 's', cwd: h.cwd, prompt: 'which port?' }),
     });
     expect(hook.code).toBe(0);
-    expect(JSON.parse(hook.io.hookStdout)).toEqual({
+    expect(JSON.parse(hook.io.hookStdout ?? '')).toEqual({
       systemMessage: `Oort memory is off until your memory store is upgraded for this Oort (${VERSION}). Your memories are safe. To turn memory back on, run: oort doctor`,
     });
     expect(hook.io.stderr).toBe(MIGRATION_PENDING_NOTE);
