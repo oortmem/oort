@@ -376,6 +376,88 @@ describe('forgetMemory (CON-144)', () => {
     });
   });
 
+  describe('an earlier memory written after the forgotten one (CON-229)', () => {
+    // A turn saved late goes in front of the memory it met, and an earlier version of Oort worded
+    // it from that memory.
+    const echoed = { text: 'The dev server moved to 2000, then 3000.', stub: 'dev server ports' };
+    const setup = async () => {
+      const { store, p, a } = await chain();
+      // Between P and A, written after A: worded from it. P is older and says the value too.
+      const z = makeMemory({
+        ...p,
+        ...echoed,
+        id: 'z',
+        createdAt: at(4),
+        updatedAt: at(4),
+        supersedes: 'p',
+        supersededBy: 'a',
+      });
+      const older = { ...p, text: 'The dev server runs on port 2000, or 3000.', supersededBy: 'z' };
+      await store.upsertMany(TG, [older, z, { ...a, supersedes: 'z' }]);
+      await store.forget(TG, 'b');
+      return { store, older, a };
+    };
+
+    it('forget.names-it-when-nothing-can-rewrite-it', async () => {
+      const { store } = await setup();
+      const r = await forgetMemory({ store }, TG, 'a');
+      expect(r).toEqual({
+        forgotten: 'a',
+        rewritten: [],
+        notRewritten: [{ id: 'z', reason: 'no-writer' }],
+      });
+      expect(await store.get(TG, 'z')).toMatchObject({ ...echoed, supersededBy: 'b' });
+    });
+
+    it('forget.rewrites-it-and-leaves-one-written-before', async () => {
+      const { store, older } = await setup();
+      const write = current([], (m) => ({
+        text: 'The dev server moved to 2000.',
+        stub: m.stub,
+        entities: [],
+        type: m.type,
+      }));
+      const r = await forgetMemory({ store, embed, write }, TG, 'a');
+      expect(r).toEqual({
+        forgotten: 'a',
+        rewritten: [{ id: 'z', text: 'The dev server moved to 2000.' }],
+        notRewritten: [],
+      });
+      // Still history, linked over the gap.
+      expect(await store.get(TG, 'z')).toMatchObject({
+        text: 'The dev server moved to 2000.',
+        endReason: 'superseded',
+        validTo: at(2),
+        supersedes: 'p',
+        supersededBy: 'b',
+      });
+      expect((await store.get(TG, 'p'))?.text).toBe(older.text);
+    });
+
+    it('forget.finds-one-that-went-further-back', async () => {
+      const { store, a } = await setup();
+      // The turn was older than the memory before A too, so it went in front of that one.
+      const y = makeMemory({
+        ...a,
+        id: 'y',
+        text: 'The dev server was down.',
+        stub: 'dev server down',
+        entities: [],
+        supersedes: 'z',
+        supersededBy: 'a',
+        createdAt: at(1),
+      });
+      const z = (await store.get(TG, 'z'))!;
+      await store.upsertMany(TG, [
+        { ...z, supersededBy: 'y' },
+        y,
+        { ...(await store.get(TG, 'a'))!, supersedes: 'y' },
+      ]);
+      const r = await forgetMemory({ store }, TG, 'a');
+      expect(r.notRewritten).toEqual([{ id: 'z', reason: 'no-writer' }]);
+    });
+  });
+
   it('forget.the-subject-both-name-is-not-a-value (CON-144)', async () => {
     const store = createMemoryStore();
     const a = makeMemory({

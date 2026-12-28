@@ -2,8 +2,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Observation, ReconcileDecision, WrittenMemory } from './adapters.js';
+import type { MemoryStore, Observation, ReconcileDecision, WrittenMemory } from './adapters.js';
 import { resolveConfig } from './config.js';
+import { forgetMemory } from './forget.js';
 import { createMemoryStore } from './memory-store.js';
 import type { Memory } from './model.js';
 import { observe } from './observe.js';
@@ -31,7 +32,21 @@ function timeline(seed: Memory[] = []) {
   const store = createMemoryStore({ d: config.activation.d, now: () => new Date(clock) });
   let clock = SAVED;
   let during: (() => Promise<unknown>) | undefined;
+  let landing: (() => Promise<unknown>) | undefined;
+  let echo = false;
   let about: string | undefined;
+  // What observe writes through: another write can land between its last read and its write.
+  const racing: MemoryStore = {
+    ...store,
+    upsert: async (grant, m) => {
+      await landing?.();
+      return store.upsert(grant, m);
+    },
+    upsertManyIfUnchanged: async (grant, writes) => {
+      await landing?.();
+      return store.upsertManyIfUnchanged!(grant, writes);
+    },
+  };
   const asked: (Memory | undefined)[] = [];
   const all = () => store.list(TG, { validOnly: false });
   const live = async () =>
@@ -55,7 +70,7 @@ function timeline(seed: Memory[] = []) {
       { userText: facts.join(' '), assistantText: '', toolSummaries: [], at, ...extra },
       localScope(),
       {
-        store,
+        store: racing,
         config,
         now: new Date(clock),
         embed: { dimension: 4, embed: async (texts) => texts.map(() => vec(1, 2, 3, 4)) },
@@ -76,6 +91,7 @@ function timeline(seed: Memory[] = []) {
           write: async (_o, _action, prior) => {
             asked.push(prior);
             await during?.();
+            if (echo && prior !== undefined) return written(`${facts[0]!}, not ${prior.text}`);
             return written(facts[0]!);
           },
           ...(multi && { writeMany: async () => facts.map(written) }),
@@ -95,6 +111,10 @@ function timeline(seed: Memory[] = []) {
     about: (id: string) => void (about = id),
     /** What happens while the writer is asked. */
     whileWriting: (fn: () => Promise<unknown>) => void (during = fn),
+    /** What lands just before each write of a turn. */
+    beforeWrites: (fn: (() => Promise<unknown>) | undefined) => void (landing = fn),
+    /** The writer repeats the memory it is given, as "changed from 3000 to 8080" does. */
+    echoes: () => void (echo = true),
     say: (
       text: string,
       at: string,
@@ -215,6 +235,69 @@ describe('observe: a turn saved after a newer one', () => {
     expect((await t.current()).text).toBe('auth on port 3000 over TLS');
   });
 
+  it('late.older-changes-saved-in-order-each-end-where-the-next-starts', async () => {
+    const t = timeline();
+    const head = await t.say('auth on port 3000', day(1));
+    await t.say('auth on port 3000 over TLS', day(60), 'REFINE');
+    // As an import saves them: by when they were said, two facts in one of them.
+    await t.say('auth on port 1003', day(3), 'SUPERSEDE');
+    await t.say('auth on port 1005', day(5), 'SUPERSEDE');
+    await t.sayMany(['auth on port 1007', 'auth speaks HTTP'], day(7), 'SUPERSEDE');
+    for (let i = 9; i < 49; i += 2) await t.say(`auth on port ${1000 + i}`, day(i), 'SUPERSEDE');
+    const history = (await t.all()).filter((m) => m.id !== head.memoryId);
+    const span = (text: string) => {
+      const m = history.find((x) => x.text === text)!;
+      return [m.validFrom, m.validTo];
+    };
+    expect(span('auth on port 1003')).toEqual([day(3), day(5)]);
+    expect(span('auth on port 1005')).toEqual([day(5), day(7)]);
+    // Two facts of one turn hold together, and both end where the next turn starts.
+    expect(span('auth on port 1007')).toEqual([day(7), day(9)]);
+    expect(span('auth speaks HTTP')).toEqual([day(7), day(9)]);
+    expect(span('auth on port 1047')).toEqual([day(47), day(60)]);
+    for (let i = 3; i < 60; i++) {
+      const at = Date.parse(day(i, 1));
+      const held = history.filter(
+        (m) => Date.parse(m.validFrom) <= at && at < Date.parse(m.validTo!),
+      );
+      expect([i, held.length]).toEqual([i, i === 7 || i === 8 ? 2 : 1]);
+    }
+    expect((await t.current()).text).toBe('auth on port 3000 over TLS');
+  });
+
+  it('late.a-change-kept-as-history-is-worded-without-the-memory-it-goes-behind', async () => {
+    const cases: Record<string, (t: ReturnType<typeof timeline>) => Promise<unknown>> = {
+      // Said inside a memory refined since.
+      inside: async (t) => {
+        await t.say('auth on port 3000', day(0));
+        await t.say('auth on port 8080 over TLS', day(9), 'REFINE');
+      },
+      // Said before the memory starts.
+      before: (t) => t.say('auth on port 8080 over TLS', day(9)),
+      // Said before the memory and the one before it.
+      'further back': async (t) => {
+        await t.say('auth on port 3000', day(7));
+        await t.say('auth on port 8080 over TLS', day(9), 'SUPERSEDE');
+      },
+      // Said in order, about now: the memory starts later.
+      'starts later': (t) => t.say('auth on port 8080 over TLS starting 2026-03-20', day(1)),
+    };
+    for (const [how, save] of Object.entries(cases)) {
+      const t = timeline();
+      await save(t);
+      const head = (await t.live()).find((m) => m.text.includes('8080'))!;
+      t.about(head.id);
+      t.echoes();
+      const r = await t.say('auth on port 5000', day(2), 'SUPERSEDE');
+      expect([how, t.asked.at(-1)]).toEqual([how, undefined]);
+      // So forgetting the newer memory leaves none of its words.
+      const f = await forgetMemory({ store: t.store }, TG, head.id);
+      expect([how, f]).toEqual([how, { forgotten: head.id, rewritten: [], notRewritten: [] }]);
+      expect((await t.store.get(TG, r.memoryId!))?.text).toBe('auth on port 5000');
+      expect([how, JSON.stringify(await t.all()).includes('8080')]).toEqual([how, false]);
+    }
+  });
+
   it('late.turns-in-order-still-apply-when-saved-much-later', async () => {
     const t = timeline();
     await t.say('auth on port 3000', day(0));
@@ -309,6 +392,60 @@ describe('observe: a turn saved after a newer one', () => {
       await t.say('auth on port 2000', day(1), action);
       expect(await t.all()).toEqual([]);
     }
+  });
+
+  it('late.a-write-that-lands-with-the-late-one-is-kept', async () => {
+    for (const action of ['REFINE', 'CORRECT'] as const) {
+      const t = timeline();
+      await t.say('auth on port 4000', day(5));
+      const { id } = await t.current();
+      const change = async (next: (m: Memory) => Partial<Memory>) => {
+        const m = (await t.store.get(TG, id))!;
+        await t.store.upsert(TG, { ...m, ...next(m) });
+      };
+      // A newer refine lands first, and then another late turn's words.
+      const other = { stage: 'refine', question: 'late-text', answer: 'auth over HTTP' };
+      let n = 0;
+      t.beforeWrites(async () => {
+        n++;
+        if (n === 1) await change(() => ({ text: 'auth on port 5000', updatedAt: day(300) }));
+        if (n === 2) {
+          await change(({ source }) => ({
+            updatedAt: day(301),
+            source: { ...source, decisions: [...source.decisions, { ...other, probability: 1 }] },
+          }));
+        }
+      });
+      const r = await t.say('auth on port 3000', day(2), action);
+      expect(r).toMatchObject({ outcome: 'skipped', reason: 'late', memoryId: id });
+      const now = await t.current();
+      expect(now.text).toBe('auth on port 5000');
+      expect(lateTexts(now).map(([, text]) => text)).toEqual([
+        'auth over HTTP',
+        'auth on port 3000',
+      ]);
+      // After the write it follows, so one computed from that is refused in turn.
+      expect(Date.parse(now.updatedAt)).toBeGreaterThan(Date.parse(day(301)));
+    }
+  });
+
+  it('late.a-memory-that-keeps-changing-fails-the-save-and-loses-nothing', async () => {
+    const t = timeline();
+    await t.say('auth on port 4000', day(5));
+    const { id } = await t.current();
+    let n = 0;
+    t.beforeWrites(async () => {
+      const m = (await t.store.get(TG, id))!;
+      await t.store.upsert(TG, { ...m, salience: ++n / 100, updatedAt: day(300 + n) });
+    });
+    // It names no text, and the queue and an import keep a turn whose save fails.
+    await expect(t.say('auth on port 3000', day(2), 'REFINE')).rejects.toThrow(/kept changing/);
+    expect(n).toBeGreaterThan(1);
+    expect(n).toBeLessThan(10);
+    expect(await t.current()).toMatchObject({ text: 'auth on port 4000', salience: n / 100 });
+    t.beforeWrites(undefined);
+    await t.say('auth on port 3000', day(2), 'REFINE');
+    expect(lateTexts(await t.current())).toEqual([['refine', 'auth on port 3000']]);
   });
 
   it('late.two-facts-of-one-late-turn-are-both-kept-and-neither-is-current', async () => {
