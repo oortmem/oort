@@ -61,6 +61,7 @@ import {
   type Ctx,
 } from '../util.js';
 import { hostContext } from './connect.js';
+import { heldQueueChecks } from './held-queue.js';
 import { VERSION } from '@oortmem/core';
 import { hookBinaryOf, hookCommandPath, settingsFile, unstableCopy } from './install.js';
 
@@ -1613,6 +1614,7 @@ export async function doctorCommand(
     ...keys.checks,
     ...(await hookChecks(ctx, cmd ?? running, home)),
     ...hookRunChecks(ctx),
+    ...heldQueueChecks(resolveHome(ctx.io.env)),
     ...managedChecks(ctx),
     ...(await serveChecks(ctx)),
     // `oort connect` writes the managed copy when it checks out (CON-114): entries are judged

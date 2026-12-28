@@ -9,97 +9,14 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { describe, expect, it } from 'vitest';
-import { recordJudgment, type Embedder, type MemoryWriter } from '@oortmem/core';
+import { recordJudgment } from '@oortmem/core';
+import { KEY, VENDOR_BODY, answering, embedder, machine, refusing } from '../test/fake-nace.js';
 import { data, failed, fakeIo, memoryKeychain, tmpdir } from '../test/helpers.js';
 import { createOortServer } from './mcp.js';
 import { runCli } from './program.js';
 import { createOort, type OortOptions } from './sdk/index.js';
 import { writeGrant } from './util.js';
 import { wire, type WireFn } from './wire.js';
-
-const KEY = 'fake-nace-key';
-const VENDOR_BODY = 'vendor-body-that-must-not-be-shown';
-
-interface Question {
-  type: 'noul' | 'score' | 'choice';
-  criteria?: Record<string, string> | string[];
-}
-type Reply = (questions: Record<string, Question>) => Response;
-
-/** Answers as Nace.AI documents them. `choose` picks a choice's label; every "keep it?" is a yes. */
-const answering =
-  (choose: (id: string, labels: string[]) => string): Reply =>
-  (questions) =>
-    Response.json({
-      model: 'drex-max-v2.5',
-      answers: Object.fromEntries(
-        Object.entries(questions).map(([id, q]) => {
-          if (q.type === 'noul') return [id, { type: 'noul', noul: 0.95, confidence: 0.9 }];
-          const labels = Object.keys(q.criteria ?? {});
-          const pick = q.type === 'score' ? labels.at(-1)! : choose(id, labels);
-          const probabilities = Object.fromEntries(
-            labels.map((l) => [l, l === pick ? 0.9 : 0.1 / (labels.length - 1)]),
-          );
-          return q.type === 'score'
-            ? [id, { type: 'score', score: Number(pick), confidence: 0.9, probabilities }]
-            : [id, { type: 'choice', choice: pick, confidence: 0.9, probabilities }];
-        }),
-      ),
-    });
-
-const refusing =
-  (status: number): Reply =>
-  () =>
-    Response.json(
-      { error: { message: `${VENDOR_BODY} ${KEY}` } },
-      { status, headers: { 'retry-after-ms': '1' } },
-    );
-
-/** One vector for every text, so each new fact has the others as candidates. */
-const embedder: Embedder = {
-  dimension: 512,
-  embed: async (texts) => texts.map(() => new Int8Array(512).fill(10)),
-};
-
-/** Writes the fact it was told, so what is stored can be read back. */
-const writer: MemoryWriter = {
-  async write(obs) {
-    const text = obs.assistantText.replace(/^Noted: /, '');
-    return { text, stub: text.slice(0, 20), entities: [], type: 'semantic' };
-  },
-};
-
-function machine(home?: unknown) {
-  const root = tmpdir('oort-nace-');
-  const cwd = path.join(root, 'project');
-  const oortHome = path.join(root, 'oort-home');
-  fs.mkdirSync(cwd);
-  fs.mkdirSync(oortHome, { mode: 0o700 });
-  if (home !== undefined)
-    fs.writeFileSync(path.join(oortHome, 'config.json'), JSON.stringify(home));
-  const requests: { url: string; authorization: string | null }[] = [];
-  let reply = answering((_id, labels) => labels[0]!);
-  const naceOnly = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    requests.push({ url, authorization: new Headers(init?.headers).get('authorization') });
-    if (new URL(url).host !== 'console.nace.ai') throw new Error(`a request went to ${url}`);
-    return reply(
-      (JSON.parse(String(init?.body)) as { questions: Record<string, Question> }).questions,
-    );
-  }) as typeof fetch;
-  const run = async (args: string[]) => {
-    const io = fakeIo({
-      cwd,
-      env: { HOME: root, OORT_HOME: oortHome, OORT_NO_KEYCHAIN: '1', NACE_API_KEY: KEY },
-    });
-    const code = await runCli(args, io, async (dir, opts) => {
-      const w = await wire(dir, { ...opts, keychain: async () => undefined, fetch: naceOnly });
-      return Object.assign(w, { embed: embedder, write: writer });
-    });
-    return { code, stdout: io.stdout, stderr: io.stderr };
-  };
-  return { requests, run, oortHome, answer: (r: Reply) => void (reply = r) };
-}
 
 /** One command on a machine with `keys` in the environment and nothing faked: no request is sent. */
 async function say(home: unknown, keys: Record<string, string>, args: string[]) {

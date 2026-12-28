@@ -152,6 +152,9 @@ function countLines(dir: string): number {
   return n;
 }
 
+/** How many turns wait in the queue. */
+export const queuedTurns = (home: string): number => countLines(queueDir(home));
+
 /** True when some queue file is waiting to be drained. */
 export function hasPendingQueue(home: string): boolean {
   return queueFiles(queueDir(home)).length > 0;
@@ -265,7 +268,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   let budget = DRAIN_MAX_PER_RUN;
   let consecutive = 0;
   let deadCount = 0;
-  let held = false;
+  let held: string | undefined;
   let lastError: string | undefined;
   const deadIds: string[] = [];
   try {
@@ -320,7 +323,8 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
           if ((e as { holdQueue?: unknown } | null)?.holdQueue === true) {
             // The account cannot save right now (signed out, no plan, a limit, an outage): keep
             // this line and the rest exactly as they are and try again on a later drain.
-            held = true;
+            const kind = (e as { kind?: unknown }).kind;
+            held = typeof kind === 'string' ? `held:${kind}` : 'held';
             keep.push(raw);
             budget = 0;
             continue;
@@ -381,7 +385,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   const remaining = countLines(dir);
   deps.log.write({
     ...logBase,
-    outcome: held ? 'held' : 'ok',
+    outcome: held ?? 'ok',
     counts: { processed, failed, remaining },
     timings: { totalMs: performance.now() - t0 },
     ...(lastError !== undefined && { error: lastError }),
