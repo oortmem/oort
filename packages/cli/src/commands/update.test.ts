@@ -973,13 +973,13 @@ describe('oort update: after installing', () => {
       command: 'oort import claude-code --since 46d',
     });
     const human = await update(m, ['--yes', '--version', LATER], fakes(), as);
-    expect(human.io.stdout).toContain('7 turns were not saved since');
+    expect(human.io.stdout).toContain('About 7 turns were not saved since');
     expect(human.io.stdout).toContain('oort import claude-code --since 46d');
 
     // Oort Cloud: that import does not run there, so it is not suggested.
     fs.writeFileSync(path.join(m.h.home, 'cloud.json'), JSON.stringify({ store: 'cloud' }));
     const cloud = await update(m, ['--yes', '--version', '99.0.0'], fakes(), as);
-    expect(cloud.io.stdout).toContain('7 turns were not saved since');
+    expect(cloud.io.stdout).toContain('About 7 turns were not saved since');
     expect(cloud.io.stdout).not.toContain('--since');
 
     // The newest Stop saved: nothing is missing now.

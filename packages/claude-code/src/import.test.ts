@@ -215,6 +215,13 @@ describe('importTranscripts', () => {
     expect(await importTranscripts({ ...opts, estimateOnly: true }, deps)).toMatchObject({
       observations: 10,
     });
+    // A Stop killed before it set its cursor: the whole session once, not the ten twice.
+    const place = await deps.store.getCursor(TG, `claude-code:${SESSION}`);
+    await deps.store.setCursor(TG, `claude-code:${SESSION}`, 'rotated-away');
+    expect(await importTranscripts({ ...opts, estimateOnly: true }, deps)).toMatchObject({
+      observations: 30,
+    });
+    await deps.store.setCursor(TG, `claude-code:${SESSION}`, place ?? '');
     // Stopped half way: a later import goes on where this one was.
     const abort = new AbortController();
     const onProgress = (p: TranscriptImportProgress): void => {

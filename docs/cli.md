@@ -224,7 +224,7 @@ for the envelope.
   never reach. Then the new copy starts `oort serve --detach` again. All three run from the copy the hooks use. With no checked copy,
   none of them runs, and it says what to run once one is.
 - **Turns the hooks missed.** When the Claude Code hooks could not open the
-  store before the update, it says how many turns were not saved, since when,
+  store before the update, it says about how many turns were not saved, since when,
   and the `oort import claude-code --since <age>` that saves them (in Oort
   Cloud mode, that this import does not work there).
 - **A store no release can read.** When a build from source or a pre-release

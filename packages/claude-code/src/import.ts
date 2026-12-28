@@ -251,10 +251,12 @@ export async function importTranscripts(
       deps.store.getCursor(grant, cursorKey(session)),
       deps.store.getCursor(grant, gapKey(session)),
     ]);
-    const gap = parseGap(savedGap);
+    const after = selectAfterCursor(detailed, cursor);
+    // Without a cursor found here, everything is taken below: the gap would come twice.
+    const gap = cursor !== null && after.cursorFound ? parseGap(savedGap) : undefined;
     const missed = selectGap(detailed, gap);
     const mine: Item[] = [];
-    for (const [i, raw] of [...missed, ...selectAfterCursor(detailed, cursor).fresh].entries()) {
+    for (const [i, raw] of [...missed, ...after.fresh].entries()) {
       const s = scrubObservation(raw);
       if (s.dropped) continue;
       const inGap = gap !== undefined && i < missed.length;
