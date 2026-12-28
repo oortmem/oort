@@ -28,7 +28,7 @@ const USAGE = `usage: pnpm eval decisions run --decider jev|drex [--model <id>] 
        pnpm eval decisions compare <a.jsonl> <b.jsonl>    may B replace A?
 
 Sends the synthetic rows in eval/decisions/rows.jsonl to the vendor. The key comes from the
-environment (TYPESAFE_API_KEY) or, on macOS, from the Keychain item the CLI uses.`;
+environment (TYPESAFE_API_KEY, NACE_API_KEY) or, on macOS, from the Keychain item the CLI uses.`;
 
 const ROWS = fileURLToPath(new URL('../eval/decisions/rows.jsonl', import.meta.url));
 

@@ -21,9 +21,10 @@ pnpm eval decisions report jev.jsonl                             # the tables ag
 pnpm eval decisions compare packages/bench/eval/decisions/results/jev-1.14.0.jsonl other.jsonl
 ```
 
-The key comes from `TYPESAFE_API_KEY` or, on macOS, from the Keychain item the CLI uses. A saved
-file holds answers, not scores, so a corrected label rescores it. `report` and `compare` refuse a
-file when a question has changed since, or when a row is missing, repeated or unknown in any run.
+The key comes from `TYPESAFE_API_KEY` (Jev) or `NACE_API_KEY` (Drex) or, on macOS, from the Keychain
+item the CLI uses. A saved file holds answers, not scores, so a corrected label rescores it.
+`report` and `compare` refuse a file when a question has changed since, or when a row is missing,
+repeated or unknown in any run.
 
 To add a model, give it an entry in `packages/bench/src/deciders.ts`: a `DecisionController` that
 sends its requests through the `fetch` it is given, which is where the eval reads the answering

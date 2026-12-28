@@ -183,7 +183,7 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
     '',
     table(['Call', 'Calls', 'Input tokens, mean', 'p50 ms', 'p95 ms', 'max ms'], costs),
     '',
-    `${total} input tokens in all. ${h.latencyNotMeasured === undefined ? 'One fact per call; the write path batches the facts of a turn.' : `Latency not measured: ${h.latencyNotMeasured}.`}`,
+    `${total === 0 ? 'The vendor named no input tokens.' : `${total} input tokens in all.`} ${h.latencyNotMeasured === undefined ? 'One fact per call; the write path batches the facts of a turn.' : `Latency not measured: ${h.latencyNotMeasured}.`}`,
     '',
     table(
       [
