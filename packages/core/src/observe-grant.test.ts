@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DecisionController, Embedder, MemoryWriter, Observation } from './adapters.js';
 import { resolveConfig } from './config.js';
-import { localGrant, nodeGrant, planetNode } from './grant.js';
+import { GrantError, localGrant, nodeGrant, planetNode } from './grant.js';
 import { createMemoryStore } from './memory-store.js';
 import type { Memory, Scope } from './model.js';
 import { observe, type ObserveDeps } from './observe.js';
@@ -95,5 +95,35 @@ describe('observe with a grant (CON-108: end users get their Planet only)', () =
         grant: localGrant({ ...u1, projectIds: [null] }),
       }),
     ).resolves.toBeDefined();
+  });
+
+  it('refuses a late turn about a memory it may read but not change, as one in order (CON-229)', async () => {
+    const d = deps([]);
+    const other = await observe(turn('auth on port 4000'), { ...u1, agentId: 'other' }, d);
+    const principal = { orgId: 'acme', customerId: 'u1', agentId: 'bot' };
+    const node = planetNode(principal);
+    // It reads every memory on the Planet and changes its own.
+    const grant = nodeGrant({
+      principal,
+      read: [{ node, projectIds: [null] }],
+      write: [{ node, projectIds: [null], authorAgentId: 'bot' }],
+    });
+    const refine: DecisionController = {
+      ...d.decide,
+      reconcile: async (_o, [c]) => [
+        { candidateId: c!.id, action: 'REFINE', probability: 0.9, decisions: [] },
+      ],
+    };
+    const day = 86_400_000;
+    for (const at of [NOW.getTime() - day, NOW.getTime() + day]) {
+      const saved = observe({ ...turn('auth on port 3000'), at: new Date(at).toISOString() }, u1, {
+        ...d,
+        decide: refine,
+        grant,
+        now: new Date(NOW.getTime() + 2 * day),
+      });
+      await expect(saved).rejects.toThrow(GrantError);
+    }
+    expect((await d.store.get(grant, other.memoryId!))?.text).toBe('auth on port 4000');
   });
 });

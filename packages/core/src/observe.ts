@@ -15,6 +15,7 @@ import type { ResolvedConfig } from './config.js';
 import { addressed, addressOf, nodeKey, nodeOf } from './address.js';
 import {
   assertGrant,
+  GrantError,
   grantWrites,
   homeAddress,
   localGrant,
@@ -344,6 +345,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       answer: 'out-of-order',
       probability: 1,
     });
+    if (!grantWrites(grant, prior)) throw new GrantError();
     const { text } = dated(obs, await a.author('ADD'), turnAt, offset, decisions);
     const said = {
       stage: action === 'REFINE' ? 'refine' : 'correct',
@@ -353,7 +355,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     // Read again: the writer takes seconds, and only the decisions may change here. A newer text
     // saved meanwhile stays, and a memory forgotten meanwhile stays forgotten.
     if (!(await changeMemory(store, grant, prior.id, iso, (m, at) => withLateText(m, said, at)))) {
-      // Nothing of the turn is kept: a queue or an import saves it again.
+      // The save fails, so a queue or an import tries the turn again.
       throw new Error(`memory ${prior.id} kept changing while a late turn was saved`);
     }
     return { outcome: 'skipped', memoryId: prior.id, reason: 'late' };
