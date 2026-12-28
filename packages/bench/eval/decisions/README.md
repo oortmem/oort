@@ -106,6 +106,54 @@ and the result is then about the model together with its wording.
 answers to these rows, the rows no longer measure that model fairly. A tuned model needs new rows,
 labelled by the same rule before it is asked.
 
+## Choosing a gate threshold
+
+The gate gives a probability that a turn is worth storing, and core stores the turn when it is at
+least 0.5 (`GATE_THRESHOLD` in `packages/core/src/observe.ts`). Another model may need another
+threshold. It is chosen on one set of turns and judged on another, both labelled by the rule in
+`LABELS.md`. This section was written before the rows of either set, and before any model was asked
+them.
+
+**What an error costs.** A skipped turn is lost for good. A needless one is noise that recall can
+still rank below the rest. A skipped turn therefore counts as three needless ones, here and in the
+verdict. The ratio follows the margins above: 3 points for a new fact that is lost, 10 points for a
+turn stored or skipped wrongly.
+
+**How the threshold is chosen**, from saved answers to `gate-tuning.jsonl`:
+
+1. Every threshold from 0.01 to 0.99 in steps of 0.01 is tried. A turn is stored when its
+   probability is at least the threshold. As everywhere here, a row counts as wrong when it is wrong
+   in at least half of its runs, and a failed call is wrong at every threshold.
+2. The cost of a threshold is 3 x the turns it skips that are worth storing, plus the turns it stores
+   that are not.
+3. Neighbouring thresholds that make the same errors are one stretch. The stretch with the lowest
+   cost wins; of several, the widest; of those, the lowest. The threshold is its middle, rounded down
+   to a hundredth. The middle leaves the most room on both sides for turns that are not in the set.
+
+`thresholds` does this and prints every stretch, so nothing is left to judgement. Write the threshold
+down, with the saved file, before the test set is asked.
+
+**The verdict**, from saved answers to `gate-test.jsonl`. A is the model and threshold in use, today
+Jev at 0.5. B is the candidate at the threshold chosen above; it may be the same model. B may replace
+A as the gate when, with 95% confidence (one-sided, paired by row, the same interval as above), B is
+worse by less than:
+
+| Check                              | Margin    | Rows it is measured on           |
+| ---------------------------------- | --------- | -------------------------------- |
+| skipped a turn worth storing       | 5 points  | the turns that should be stored  |
+| stored a turn that is not worth it | 15 points | the turns that should be skipped |
+
+Both must pass. `gate` prints one of the same three verdicts as `compare`, and "not shown" means keep
+A. This verdict is about the gate alone. The rule above still decides the rest, unchanged; its
+`wrongStore` is scored at 0.5, so for a model that runs at another threshold this verdict is the one
+that says how its gate does.
+
+**The test set is used once for each candidate.** After its answers have been seen, that candidate
+gets no other threshold and no other wording, and no row is dropped or relabelled because of what a
+model said. A candidate changed afterwards needs new rows. The threshold belongs to a model together
+with its wording: the tuning file and the test file must name the same model and the same
+instructions, which both commands print.
+
 ## How small a difference it can see
 
 A paired comparison looks only at the rows where the two models differ. Six rows, all in one
