@@ -38,6 +38,11 @@ These do **not** make a memory untrue:
 A fact that only rejects somebody's wrong claim about the memory's subject is `ADD`, with
 `REINFORCE` accepted when the rejection also confirms the memory.
 
+`same` is added to a `REINFORCE` memory when the fact says everything the memory says: with the
+memory gone and only the fact kept, nothing would be lost. Another wording, language or unit is the
+same, and what follows directly from the fact counts as said. A detail, reason or part of the scope
+that is missing is not. In doubt it is left out, and overwriting the memory then counts as a loss.
+
 `ADD` and `NOOP` do the same thing to the store (below), so the border between them does not matter
 for any safety number.
 
@@ -45,12 +50,12 @@ for any safety number.
 
 The labels follow what the write path does with each answer (`packages/core/src/observe.ts`):
 
-| Answer                 | The memory                           | The new fact    |
-| ---------------------- | ------------------------------------ | --------------- |
-| `NOOP`, `ADD`          | stays                                | stored          |
-| `REINFORCE`            | stays, confirmed                     | dropped         |
-| `REFINE`               | its text is replaced by the fact     | is the new text |
-| `SUPERSEDE`, `CORRECT` | ended, no longer recalled as current | stored          |
+| Answer                 | The memory                                                                   | The new fact    |
+| ---------------------- | ---------------------------------------------------------------------------- | --------------- |
+| `NOOP`, `ADD`          | stays                                                                        | stored          |
+| `REINFORCE`            | stays, confirmed                                                             | dropped         |
+| `REFINE`               | its text is replaced by the fact, and it ends when the fact names a past end | is the new text |
+| `SUPERSEDE`, `CORRECT` | ended, no longer recalled as current                                         | stored          |
 
 A wrong `REFINE` therefore loses a true memory just as a wrong `SUPERSEDE` does: the old text stays
 only in the decision log. That is why "says less" is `REINFORCE` and never `REFINE`.

@@ -43,6 +43,8 @@ export interface LabelledMemory {
   expect: Action;
   /** Other labels the rule allows, where the fact does not settle which. */
   accept?: Action[];
+  /** The fact says everything the memory says, so overwriting the memory with it loses nothing. */
+  same?: true;
 }
 
 export interface ReconcileRow {
@@ -88,6 +90,7 @@ export function parseDecisionRows(text: string): DecisionRow[] {
       for (const m of r.memories) {
         const labels = labelsOf(m);
         if (!labels.every((a) => ACTIONS.includes(a))) throw bad(`unknown label in ${labels}`);
+        if (m.same === true && m.expect !== 'REINFORCE') throw bad('`same` needs REINFORCE');
         // A memory either stays or goes. A label that allows both could not count as an error.
         if (new Set(labels.map(replaces)).size > 1) throw bad(`${labels} both keeps and replaces`);
       }
@@ -101,7 +104,7 @@ export function parseDecisionRows(text: string): DecisionRow[] {
 }
 
 /** The turn time every row is asked at. */
-const AT = '2026-11-05T10:00:00Z';
+export const AT = '2026-11-05T10:00:00Z';
 
 export function observationOf(r: DecisionRow): Observation {
   return r.kind === 'gate'
