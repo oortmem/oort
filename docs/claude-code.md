@@ -299,7 +299,8 @@ text of the newest turn, by when each turn was said:
 - An older turn that refines or corrects the memory leaves it as it is. What the turn said goes in
   the memory's decisions (`late-text`, under `refine` or `correct`): the last 8, with
   `late-dropped` counting the rest. The outcome is `skipped`, with the reason `late`. If other
-  writes keep changing the memory meanwhile, the save fails and the turn is tried again, up to three times.
+  writes keep changing the memory meanwhile, the save fails: the hooks' queue tries the turn up to three times, and
+  an import tries it again each time you run it.
 
 When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
 already says it. It is never later than the save, so a clock that runs ahead does not hold back the
