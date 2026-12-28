@@ -15,6 +15,7 @@ import { voyageReranker } from '@oortmem/rerank-voyage';
 import { openSqliteStore, VECTOR_INDEXES, type VectorIndex } from '@oortmem/store-sqlite';
 import { belowMinRecall10, loadEvalRows, renderRun, runEval, type EvalRun } from './eval.js';
 import { compareFiles } from './compare.js';
+import { decisionsMain } from './decide-main.js';
 import { sweepFile } from './gate-sweep.js';
 import { linkModesFor } from './links.js';
 import { outputPaths, writeQuestionsJsonl } from './per-question.js';
@@ -56,6 +57,8 @@ const USAGE = `usage: pnpm eval <file.jsonl> [--store <path>] [--cold-dir <dir>]
        pnpm eval sweep-gate <run.questions.jsonl> [--run <run>] [--step 0.05]
                  [--margins 0.02,0.05,0.1,0.2] [--resamples 10000] [--seed 1] [--json]
                  replays the relevance gate at many thresholds from a --no-gate run (eval/format.md)
+       pnpm eval decisions run|report|compare    how a decision model stores, rewrites and ends
+                 memories, on labelled rows (eval/decisions/README.md; --help for its options)
 
 Runs recall for each row against a temp copy of the store (the live store is never written).`;
 
@@ -63,8 +66,10 @@ Runs recall for each row against a temp copy of the store (the live store is nev
 const fromUser = (p: string): string => path.resolve(process.env['INIT_CWD'] ?? process.cwd(), p);
 
 async function main(): Promise<number> {
+  const args = process.argv.slice(2).filter((a) => a !== '--');
+  if (args[0] === 'decisions') return decisionsMain(args.slice(1));
   const { values, positionals } = parseArgs({
-    args: process.argv.slice(2).filter((a) => a !== '--'),
+    args,
     allowPositionals: true,
     options: {
       store: { type: 'string' },

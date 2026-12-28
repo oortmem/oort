@@ -218,6 +218,9 @@ importers:
       '@oortmem/core':
         specifier: workspace:*
         version: link:../core
+      '@oortmem/decide-jev':
+        specifier: workspace:*
+        version: link:../decide-jev
       '@oortmem/embed-voyage':
         specifier: workspace:*
         version: link:../embed-voyage

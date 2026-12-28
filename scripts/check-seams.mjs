@@ -53,6 +53,7 @@ export const SEAMS = {
   },
   bench: {
     uses: ['core', 'store-sqlite', 'embed-voyage', 'rerank-voyage', 'local-models', 'writer'],
+    lazy: ['decide-jev'], // only `pnpm eval decisions run` asks a decision model
     network: true,
   },
 };
