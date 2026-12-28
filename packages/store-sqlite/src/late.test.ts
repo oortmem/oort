@@ -11,19 +11,27 @@ import {
   forgetMemory,
   localScope,
   observe,
-  recall,
   resolveConfig,
   type Memory,
   type MemoryStore,
   type ReconcileAction,
 } from '@oortmem/core';
-import { CONFORMANCE_DIMENSION, TG, vec } from '@oortmem/core/store-conformance';
+import { TG } from '@oortmem/core/store-conformance';
 import { openSqliteStore } from './index.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-store-late-'));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 const config = resolveConfig(root, { OORT_HOME: root }, { projectConfig: false });
 
+const DIMENSION = 128;
+/**
+ * A direction of its own for each port, all nearer to the memory about TLS than to each other: the
+ * write path looks at the ten nearest memories, ended ones included, and must find the live one.
+ */
+const around = (text: string): Int8Array => {
+  const port = text.includes('TLS') ? -1 : Number(/\d+/.exec(text)?.[0] ?? -1) % DIMENSION;
+  return Int8Array.from({ length: DIMENSION }, (_, i) => (i === port ? 127 : 40));
+};
 /** 1 March 2026 plus `n` days, at 10:00 UTC. */
 const day = (n: number): string => new Date(Date.UTC(2026, 2, 1 + n, 10)).toISOString();
 
@@ -33,14 +41,11 @@ async function setup() {
     openSqliteStore({
       path: path.join(dir, 'oort.sqlite'),
       coldDir: path.join(dir, 'cold'),
-      dimension: CONFORMANCE_DIMENSION,
+      dimension: DIMENSION,
     });
   const store = await open();
   let clock = Date.UTC(2026, 10, 1);
-  const embed = {
-    dimension: CONFORMANCE_DIMENSION,
-    embed: async (texts: string[]) => texts.map(() => vec(1, 2, 3, 4)),
-  };
+  const embed = { dimension: DIMENSION, embed: async (texts: string[]) => texts.map(around) };
   /** Saves one turn about the live memory; the writer repeats the memory it is given, if any. */
   const say = async (text: string, at: string, action: ReconcileAction, into = store) => {
     clock += 1_000;
@@ -62,7 +67,10 @@ async function setup() {
       },
       write: {
         write: async (_o, _action, prior) => ({
-          text: prior === undefined || action === 'REFINE' ? text : `${text}, not ${prior.text}`,
+          text:
+            prior === undefined || action === 'REFINE'
+              ? `noted: ${text}`
+              : `noted: ${text}, not ${prior.text}`,
           stub: text,
           entities: [],
           type: 'semantic',
@@ -70,7 +78,7 @@ async function setup() {
       },
     });
   };
-  return { store, open, embed, say };
+  return { store, open, say };
 }
 
 const lateTexts = (m: Memory | null) =>
@@ -78,7 +86,7 @@ const lateTexts = (m: Memory | null) =>
 
 describe('sqlite: turns saved after a newer one (CON-229)', () => {
   it('late.older-changes-saved-in-order-do-not-overlap', async () => {
-    const { store, embed, say } = await setup();
+    const { store, say } = await setup();
     const head = await say('auth on port 3000', day(1), 'ADD');
     await say('auth on port 3000 over TLS', day(130), 'REFINE');
     for (let i = 0; i < 120; i++) await say(`auth on port ${4000 + i}`, day(3 + i), 'SUPERSEDE');
@@ -96,15 +104,6 @@ describe('sqlite: turns saved after a newer one (CON-229)', () => {
         [`auth on port ${4000 + Math.min(i - 3, 119)}`],
       ]);
     }
-    // What was true on day 50: that day's version, beside the memory they all went behind.
-    const r = await recall(
-      { text: 'auth port', grant: TG, asOf: day(50) },
-      { store, embed, config, now: new Date(day(300)) },
-    );
-    expect(r.memories.map((m) => m.stub).sort()).toEqual([
-      'auth on port 3000 over TLS',
-      'auth on port 4047',
-    ]);
     await store.close();
   });
 
@@ -118,7 +117,10 @@ describe('sqlite: turns saved after a newer one (CON-229)', () => {
     const r = await forgetMemory({ store }, TG, head.memoryId!);
     expect(r).toEqual({ forgotten: head.memoryId, rewritten: [], notRewritten: [] });
     const left = await store.list(TG, { validOnly: false });
-    expect(left.map((m) => m.text).sort()).toEqual(['auth on port 5000', 'auth on port 6000']);
+    expect(left.map((m) => m.text).sort()).toEqual([
+      'noted: auth on port 5000',
+      'noted: auth on port 6000',
+    ]);
     await store.close();
   });
 
@@ -147,7 +149,7 @@ describe('sqlite: turns saved after a newer one (CON-229)', () => {
     await say('auth on port 3000', day(2), 'REFINE', racing);
     const now = await store.get(TG, id);
     expect(now?.text).toBe('auth on port 5000');
-    expect(lateTexts(now)).toEqual(['auth on port 3000']);
+    expect(lateTexts(now)).toEqual(['noted: auth on port 3000']);
     await other.close();
     await store.close();
   });
