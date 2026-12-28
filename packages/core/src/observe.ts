@@ -359,7 +359,15 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     return { outcome: 'skipped', memoryId: prior.id, reason: 'late' };
   }
 
-  const w = dated(obs, await a.author(WRITER_ACTION[action], prior), turnAt, offset, decisions);
+  // Order is the turn's: a turn after the prior that says "since <earlier day>" is an update and
+  // becomes current; only a turn that itself arrives late slots in behind the prior. Late is said
+  // before the prior's text was, or before the prior starts.
+  const inOrder = prior === undefined || (!late && Date.parse(prior.validFrom) <= turnAt.getTime());
+  // A change that goes behind the prior is worded on its own too: what comes after it is not its
+  // history, and a forget of the prior would leave those words behind.
+  const authored =
+    action === 'SUPERSEDE' && !inOrder ? a.author('ADD') : a.author(WRITER_ACTION[action], prior);
+  const w = dated(obs, await authored, turnAt, offset, decisions);
   const id = randomUUID();
   const writeDecision: Decision = {
     stage: 'write',
@@ -511,10 +519,6 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   // Temporal order of the new fact against the one it replaces. `deep` means it is
   // also older than the prior's own predecessor; chains are re-slotted at most one
   // step back (deeper out-of-order chains are a Phase 2 concern).
-  // Order is the turn's: a turn after the prior that says "since <earlier day>" is an update and
-  // becomes current; only a turn that itself arrives late slots in behind the prior. Late is said
-  // before the prior's text was, or before the prior starts.
-  const inOrder = prior === undefined || (!late && Date.parse(prior.validFrom) <= turnAt.getTime());
   let pred: Memory | null = null;
   if (prior !== undefined && !inOrder && prior.supersedes !== null) {
     pred = await store.get(grant, prior.supersedes);

@@ -367,7 +367,7 @@ export async function forgetMemory(
 
   // A judgment and another memory never share a chain: a link between them is not followed.
   const apart = (m: Memory) => isJudgment(m) !== isJudgment(target);
-  // The memory it superseded, to re-link; it was written before it, so it restates nothing.
+  // The memory it superseded, to re-link.
   const chain = new Map<string, Memory>();
   const prior = target.supersedes === null ? null : await store.get(grant, target.supersedes);
   if (prior !== null && !apart(prior)) chain.set(prior.id, prior);
@@ -418,6 +418,18 @@ export async function forgetMemory(
     }
     walked++;
     next = m.supersededBy;
+  }
+  // One in front of it can be written after it: a turn saved late, which an earlier version of
+  // Oort worded from the memory it met. The ones written before it restate nothing.
+  let back = 0;
+  for (let m = prior; m !== null && !apart(m) && !seen.has(m.id); back++) {
+    seen.add(m.id);
+    const after = !(Date.parse(m.createdAt) <= born);
+    if (!isJudgment(m) && after && restated(forgotten, m).length > 0) {
+      if (back < MAX_CHAIN) candidates.push(m);
+      else outcome.notRewritten.push({ id: m.id, reason: 'chain-too-long' });
+    }
+    m = m.supersedes === null ? null : await store.get(grant, m.supersedes);
   }
 
   const rewrite = deps.write?.rewriteCurrent?.bind(deps.write);
