@@ -855,7 +855,7 @@ function missedNote(
   return {
     text: `${turns} ${turns === 1 ? 'turn was' : 'turns were'} not saved since ${since.toISOString().slice(0, 10)}, while the hooks could not open your memory store. A session you continue catches up by itself (its newest ${STOP_MAX_OBSERVATIONS} turns when it began in that time). ${
       cloud
-        ? "The other turns stay in Claude Code's own transcripts: oort import claude-code does not save to Oort Cloud yet"
+        ? "The other turns stay in Claude Code's own transcripts: oort import claude-code does not save to Oort Cloud"
         : `To save the rest, run \`${command}\`: it shows an estimate and asks first`
     }`,
     json: { since: since.toISOString(), turns, command: cloud ? null : command },
