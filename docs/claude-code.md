@@ -59,7 +59,8 @@ See `docs/cli.md` for `oort cloud import`, which uploads the memories you alread
 A hook never blocks Claude Code: whatever goes wrong, it exits 0. So that an outage does not go
 unnoticed, you get one line in the session (`systemMessage`: Claude Code shows it to you and keeps
 it out of the model's context). SessionStart shows it, or the next prompt when it starts during a
-session. A session's prompts show it at most once.
+session. A session's prompts show it at most once. A session you resume says again that memory is
+off, but not that hooks keep failing.
 
 | What happened | The line says to run |
 | --- | --- |
@@ -79,7 +80,9 @@ or class name. It never holds an error's message.
 - A session Oort has never saved from (one that began while memory was off) queues only its newest
   20 turns at its first Stop.
 - `oort import claude-code --since <age>` saves the rest, including what such a first Stop left. It
-  skips turns that are saved or queued already. `oort update` counts the missed turns and prints
+  skips turns that are saved or queued already. A Stop run by Oort 0.11.0 or older kept no record of
+  what it left, and it also left the older turns of a session you continued, so the import skips
+  those. `oort update` counts the missed turns and prints
   this command with the right age. The import does not work in Oort Cloud mode.
 
 Claude Code deletes transcripts after 30 days unless you change its `cleanupPeriodDays`, so import

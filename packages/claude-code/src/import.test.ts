@@ -242,6 +242,21 @@ describe('importTranscripts', () => {
     expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
   });
 
+  it('import.takes-a-session-with-a-gap-and-no-cursor-once (CON-214)', async () => {
+    const t = tempHome();
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    // As a Stop leaves it when it is killed after the gap and before the cursor.
+    const gapKey = `claude-code-gap:${SESSION}`;
+    await deps.store.setCursor(TG, gapKey, JSON.stringify({ after: null, before: 'a-0003b' }));
+    const opts = { projectsDir: projects(t), estimateOnly: false };
+    const first = await importTranscripts(opts, deps);
+    expect(first.observations).toBeGreaterThan(0);
+    expect(await deps.store.getCursor(TG, gapKey)).toBe('');
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+    expect(new Set(calls.written.map((o) => o.turnRef)).size).toBe(calls.written.length);
+  });
+
   it('import.respects-existing-cursor', async () => {
     const t = tempHome();
     const deps = makeDeps(t);

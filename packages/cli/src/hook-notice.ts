@@ -243,8 +243,9 @@ function wasTold(home: string, session: string): boolean {
 
 /**
  * `stdout` with the line for the person added when memory is not working, else `stdout` as is.
- * SessionStart always says it (never on `compact`, which goes on with the same session); a prompt
- * only when its session was not told yet, which it can tell from the log alone. Call it for every
+ * SessionStart always says that memory is off (never on `compact`, which goes on with the same
+ * session). A failure that repeats, and any failure at a prompt, is told once per session, which
+ * the log alone shows. Call it for every
  * SessionStart, and for a prompt only when its run failed: a prompt that worked reads nothing.
  * Never throws.
  */
@@ -271,7 +272,9 @@ export async function failureNotice(
       message = `Oort memory has not been working: ${repeated.text}. ${FIND_OUT}`;
     } else return stdout;
     const session = inputSession(run.stdin);
-    if (!start && (session === undefined || wasTold(run.home, session))) return stdout;
+    if (session === undefined ? !start : !(start && run.failure) && wasTold(run.home, session)) {
+      return stdout;
+    }
     const told = withSystemMessage(stdout, message);
     if (told === undefined) return stdout;
     if (session !== undefined) {

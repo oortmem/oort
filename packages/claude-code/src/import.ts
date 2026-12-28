@@ -142,6 +142,8 @@ interface Item {
   scope: Scope;
   /** Set for a turn the session's capped first Stop left behind: the session's gap. */
   gap?: TurnGap;
+  /** The session is taken whole, gap included: the saved gap goes when its first turn is saved. */
+  dropGap?: true;
 }
 
 /**
@@ -253,14 +255,22 @@ export async function importTranscripts(
     ]);
     const after = selectAfterCursor(detailed, cursor);
     // Without a cursor found here, everything is taken below: the gap would come twice.
-    const gap = cursor !== null && after.cursorFound ? parseGap(savedGap) : undefined;
+    const known = parseGap(savedGap);
+    const gap = cursor !== null && after.cursorFound ? known : undefined;
     const missed = selectGap(detailed, gap);
     const mine: Item[] = [];
     for (const [i, raw] of [...missed, ...after.fresh].entries()) {
       const s = scrubObservation(raw);
       if (s.dropped) continue;
       const inGap = gap !== undefined && i < missed.length;
-      mine.push({ session, pos: mine.length, obs: s.obs, scope, ...(inGap && { gap }) });
+      mine.push({
+        session,
+        pos: mine.length,
+        obs: s.obs,
+        scope,
+        ...(inGap && { gap }),
+        ...(known !== undefined && gap === undefined && { dropGap: true as const }),
+      });
     }
     if (mine.length === 0) {
       scanProgress();
@@ -321,6 +331,9 @@ export async function importTranscripts(
         item.gap === undefined
           ? [cursorKey(item.session), turnRef]
           : [gapKey(item.session), JSON.stringify({ ...item.gap, after: turnRef })];
+      if (item.dropGap === true && prev === -1) {
+        await deps.store.setCursor(grantFor(item.scope), gapKey(item.session), '');
+      }
       await deps.store.setCursor(grantFor(item.scope), key, value);
       done.set(item.session, item.pos);
     }

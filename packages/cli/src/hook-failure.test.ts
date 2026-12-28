@@ -282,6 +282,9 @@ describe('any other failure', () => {
     // SessionStart itself works; the prompts before it did not.
     const next = await hook(s, 'SessionStart', { session_id: 's-2' });
     expect(text(next.stdout)).toBe(repeated);
+    // Once per session: resuming it does not say it again.
+    const resumed = await hook(s, 'SessionStart', { session_id: 's-2', source: 'resume' });
+    expect(resumed.stdout).not.toContain('systemMessage');
     // One prompt that works, and there is nothing to say.
     breakMemory(s, JSON.stringify({ recent: [], count: 0 }));
     expect((await hook(s, 'UserPromptSubmit')).stdout).not.toContain('systemMessage');

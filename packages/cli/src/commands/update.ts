@@ -42,8 +42,9 @@ import { hookBinaryOf, settingsFile, versionManagerOf } from './install.js';
  *   with backoff for up to 2 minutes, with a progress line.
  * - **After.** With a verified copy only: `oort serve` is stopped if it runs, that copy's `oort
  *   doctor --json` migrates the store exactly as doctor does, and it starts the daemon again. A
- *   store no release can open, and turns the hooks missed meanwhile, are named (CON-214). Older copies left on PATH are listed with the command that updates or removes
- *   each; nothing is ever deleted.
+ *   store no release can open, and turns the hooks missed meanwhile, are named (CON-214). Older
+ *   copies left on PATH are listed with the command that updates or removes each; nothing is ever
+ *   deleted.
  */
 
 export interface UpdateOptions {

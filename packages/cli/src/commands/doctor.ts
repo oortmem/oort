@@ -1659,11 +1659,6 @@ export async function doctorCommand(
   return exit;
 }
 
-/**
- * The update command doctor suggests. `oort update` asks before it changes anything, and refuses
- * where no one can answer (stdin not a terminal, as in Claude Code's `!` prompt, or a tool reading
- * `--json`): there it is `oort update --yes`, so the fix runs as printed.
- */
 /** What the hook log says keeps memory from working in Claude Code (CON-214); nothing when it works. */
 function hookRunChecks(ctx: Ctx): Check[] {
   const trouble = hookTrouble(resolveHome(ctx.io.env), Date.now());
@@ -1673,12 +1668,17 @@ function hookRunChecks(ctx: Ctx): Check[] {
       group: 'hooks',
       name: 'hook runs',
       status: 'warn',
-      detail: `${trouble.text}; ~/.oort/logs/hooks.log has every run. The next prompt that works clears this`,
+      detail: `${trouble.text}; ~/.oort/logs/hooks.log has every run. This goes once a later run works`,
       ...(trouble.storeNewer === true && { fix: updateCommand(ctx) }),
     },
   ];
 }
 
+/**
+ * The update command doctor suggests. `oort update` asks before it changes anything, and refuses
+ * where no one can answer (stdin not a terminal, as in Claude Code's `!` prompt, or a tool reading
+ * `--json`): there it is `oort update --yes`, so the fix runs as printed.
+ */
 function updateCommand(ctx: Ctx): string {
   return ctx.io.stdinIsTTY && !jsonMode(ctx) ? 'oort update' : 'oort update --yes';
 }
