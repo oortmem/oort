@@ -102,7 +102,13 @@ export interface Comparison {
   rows: ComparedMetric[];
 }
 
-const key = (r: QuestionResult): string => `${r.level}\0${r.id}`;
+/** What pairing needs of a line; the decision eval (`decide-score.ts`) has no ranks to give. */
+export type PairedLine = Pick<
+  QuestionResult,
+  'run' | 'level' | 'id' | 'group' | 'question' | 'metrics'
+>;
+
+const key = (r: PairedLine): string => `${r.level}\0${r.id}`;
 
 /**
  * Text read from a file, safe to print: control characters (terminal escapes, line breaks) are
@@ -124,13 +130,13 @@ const some = (ids: string[]): string =>
  * question or group), or when a run lists a question twice.
  */
 export function compareRuns(
-  a: readonly QuestionResult[],
-  b: readonly QuestionResult[],
+  a: readonly PairedLine[],
+  b: readonly PairedLine[],
   opts: { resamples?: number; seed?: number; labels?: [string, string] } = {},
 ): Comparison {
   const [la, lb] = opts.labels ?? [a[0]?.run ?? 'A', b[0]?.run ?? 'B'];
-  const index = (rs: readonly QuestionResult[], label: string): Map<string, QuestionResult> => {
-    const m = new Map<string, QuestionResult>();
+  const index = (rs: readonly PairedLine[], label: string): Map<string, PairedLine> => {
+    const m = new Map<string, PairedLine>();
     for (const r of rs) {
       if (m.has(key(r)))
         throw new Error(
@@ -154,7 +160,7 @@ export function compareRuns(
     );
   }
   const differs = [...ia.entries()].filter(([k, x]) => {
-    const y = ib.get(k) as QuestionResult;
+    const y = ib.get(k) as PairedLine;
     return x.question !== y.question || x.group !== y.group;
   });
   if (differs.length > 0) {
@@ -174,7 +180,7 @@ export function compareRuns(
       for (const metric of metrics) {
         const pairs = inGroup.flatMap((x) => {
           const va = x.metrics[metric];
-          const vb = (ib.get(key(x)) as QuestionResult).metrics[metric];
+          const vb = (ib.get(key(x)) as PairedLine).metrics[metric];
           return typeof va === 'number' && typeof vb === 'number' ? [[va, vb] as const] : [];
         });
         if (pairs.length === 0) continue;
