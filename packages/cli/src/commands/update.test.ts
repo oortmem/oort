@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installHooks } from '@oortmem/claude-code';
+import { SCHEMA_VERSION } from '@oortmem/store-sqlite';
 import { VERSION } from '@oortmem/core';
 import { harness, data, type Harness } from '../../test/helpers.js';
 import { readUpdateCache } from '../update-check.js';
@@ -975,6 +976,7 @@ describe('oort update: after installing', () => {
     const human = await update(m, ['--yes', '--version', LATER], fakes(), as);
     expect(human.io.stdout).toContain('About 7 turns were not saved since');
     expect(human.io.stdout).toContain('oort import claude-code --since 46d');
+    expect(human.io.stdout).toContain('its newest 300 turns');
 
     // Oort Cloud: that import does not run there, so it is not suggested.
     fs.writeFileSync(path.join(m.h.home, 'cloud.json'), JSON.stringify({ store: 'cloud' }));
@@ -1028,6 +1030,89 @@ describe('oort update: after installing', () => {
     expect(updated.io.stdout).toContain(`a newer Oort than ${LATEST} upgraded it`);
     expect(updated.io.stdout).toContain(way);
     expect(updated.io.stdout).not.toContain('run oort doctor');
+  });
+
+  /** The newest store schema a copy reads, as its installed store package states it. */
+  const reads = (main: string, schema: number): void => {
+    const dir = path.join(path.dirname(main), '..', 'node_modules', '@oortmem', 'store-sqlite');
+    fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'dist', 'schema.js'),
+      `/** Doc. */\nexport const SCHEMA_VERSION = ${schema};\n`,
+    );
+  };
+  const storeAt = (m: Machine, schema: number): void => {
+    const db = new Database(path.join(m.h.home, 'oort.sqlite'));
+    db.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare("INSERT INTO meta VALUES ('schema_version', ?)").run(String(schema));
+    db.close();
+  };
+  const checkout = (m: Machine): string => {
+    const root = path.join(m.h.root, 'src', 'oort');
+    const script = path.join(root, 'packages', 'cli', 'dist', 'main.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.mkdirSync(path.join(root, '.git'));
+    fs.writeFileSync(
+      path.join(root, 'packages', 'cli', 'package.json'),
+      JSON.stringify({ name: 'oortmem', version: VERSION }),
+    );
+    fs.writeFileSync(script, '#!/bin/sh\n', { mode: 0o755 });
+    return script;
+  };
+  const BEHIND = 'cannot open your memory store';
+
+  it('update.from-the-build-that-upgraded-the-store-says-the-hooks-cannot-read-it (CON-214)', async () => {
+    // As it happened: a build from source and the release the hooks run have the same version
+    // number, and only the store schema they read tells them apart.
+    const m = machine();
+    const managed = withManagedHooks(m);
+    reads(managed.main, SCHEMA_VERSION - 1);
+    storeAt(m, SCHEMA_VERSION);
+    const script = checkout(m);
+    const latest = async (): Promise<string> => VERSION;
+    const r = await update(m, [], fakes({ latest }), { script });
+    expect(r.code).toBe(0);
+    expect(r.io.stdout).toContain(`oort ${VERSION}, which your Claude Code hooks run, ${BEHIND}`);
+    // `oort` on PATH may be the release: the command names this copy.
+    expect(r.io.stdout).toContain(
+      'node ~/src/oort/packages/cli/dist/main.js install claude-code --this-copy',
+    );
+    const j = await update(m, ['--json'], fakes({ latest }), { script });
+    expect(data(j.io.stdout, 'update').migration).toEqual({ ran: false, storeNewer: true });
+
+    // The release reads it after all: nothing to say, whatever the version.
+    reads(managed.main, SCHEMA_VERSION);
+    const fine = await update(m, [], fakes({ latest }), { script });
+    expect(fine.io.stdout).not.toContain(BEHIND);
+  });
+
+  it('update.from-a-newer-copy-names-the-fix-that-fits-it (CON-214)', async () => {
+    const older = '0.1.0';
+    const latest = async (): Promise<string> => older;
+    // A pre-release from npm: `--this-copy` may be refused where it lives, its version never is.
+    const m = machine();
+    withManagedHooks(m, older);
+    storeAt(m, SCHEMA_VERSION);
+    const pre = npmPrefix(path.join(m.h.root, 'global'), VERSION);
+    const r = await update(m, [], fakes({ latest }), { script: pre.main, entry: pre.bin });
+    // What an older copy with no schema file reads is not known, so it is not claimed.
+    expect(r.io.stdout).toContain(
+      `oort ${older}, which your Claude Code hooks run, may not be able`,
+    );
+    expect(r.io.stdout).toContain(`oort update --version ${VERSION}`);
+    expect(r.io.stdout).not.toContain('--this-copy');
+
+    // The managed copy is the newer one, and the hooks run another.
+    const n = machine();
+    const managed = npmPrefix(path.join(n.h.home, 'cli'), VERSION);
+    const other = npmPrefix(path.join(n.h.root, 'global'), older);
+    installHooks(path.join(n.h.root, '.claude', 'settings.json'), other.main);
+    reads(other.main, SCHEMA_VERSION - 1);
+    storeAt(n, SCHEMA_VERSION);
+    const q = await update(n, [], fakes({ latest }), { script: managed.main, entry: managed.bin });
+    expect(q.io.stdout).toContain(BEHIND);
+    expect(q.io.stdout).toContain('~/oort-home/cli/bin/oort install claude-code');
+    expect(q.io.stdout).not.toContain('--this-copy');
   });
 
   it('update.no-store-no-daemon-nothing-else-runs', async () => {

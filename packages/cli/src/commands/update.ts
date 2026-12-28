@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { STOP_MAX_OBSERVATIONS, hookStatus } from '@oortmem/claude-code';
+import { STOP_MAX_CATCH_UP, STOP_MAX_OBSERVATIONS, hookStatus } from '@oortmem/claude-code';
 import { VERSION, resolveHome } from '@oortmem/core';
 import { readCloudSettings } from '../cloud.js';
 import { missedTurns } from '../hook-notice.js';
@@ -453,13 +453,43 @@ export function pypiVersion(script: string, python: string | undefined): string 
   return undefined;
 }
 
-/** The version of the Claude Code hooks' copy of oort when it is older than this one. */
-export function olderHooksCopy(env: Record<string, string | undefined>): string | undefined {
-  const bin = hooksBinary({ io: { env, cwd: process.cwd() } });
-  if (bin === undefined) return undefined;
+/**
+ * The newest store schema the copy of oort at `real` reads, from its installed store package; never
+ * by running it. Undefined when its files do not say. A build from source keeps the last release's
+ * version number while its schema moves on, so versions alone cannot tell the two apart.
+ */
+function schemaReadBy(real: string): number | undefined {
+  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
+    const file = path.join(dir, 'node_modules', '@oortmem', 'store-sqlite', 'dist', 'schema.js');
+    const m = /^export const SCHEMA_VERSION = (\d+);/m.exec(fileHead(file, 256 * 1024));
+    if (m !== null) return Number(m[1]);
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
+/** The Claude Code hooks' copy of oort, when it cannot read a store at `schema`. */
+export interface HooksBehind {
+  version?: string;
+  /** Its files say so; otherwise it is only older than this one, so it may not be able to. */
+  certain: boolean;
+}
+
+export function hooksBehind(
+  env: Record<string, string | undefined>,
+  schema: number,
+): HooksBehind | undefined {
   try {
-    const version = nearestPackageVersion(fs.realpathSync(bin));
-    return version !== undefined && isNewerVersion(VERSION, version) ? version : undefined;
+    const bin = hooksBinary({ io: { env, cwd: process.cwd() } });
+    if (bin === undefined) return undefined;
+    const real = fs.realpathSync(bin);
+    const version = nearestPackageVersion(real);
+    const reads = schemaReadBy(real);
+    const behind =
+      reads === undefined
+        ? version !== undefined && isNewerVersion(VERSION, version)
+        : reads < schema;
+    if (!behind) return undefined;
+    return { certain: reads !== undefined, ...(version !== undefined && { version }) };
   } catch {
     return undefined; // No such file: doctor reports it.
   }
@@ -839,7 +869,19 @@ async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migr
 
 /** What to do about a store that oortmem `version`, the newest there is, cannot open. */
 const storeNewerText = (version: string): string =>
-  `store: a newer Oort than ${version} upgraded it, such as a build from source or a pre-release, so ${version} cannot open it. Your memories are safe. To turn memory back on in Claude Code, run \`oort install claude-code --this-copy\` from that Oort, or \`oort update\` once its version is released`;
+  `store: a newer Oort than ${version} upgraded it, such as a build from source or a pre-release, so ${version} cannot open it. Your memories are safe. To turn memory back on in Claude Code, run \`oort install claude-code --this-copy\` from that Oort (for a pre-release from npm, \`oort update --version <its version>\`), or \`oort update\` once its version is released`;
+
+/** The same, told by a copy that can open it (`running`): the one that upgraded it, most often. */
+function hooksBehindText(b: HooksBehind, running: Copy | undefined, userHome: string): string {
+  const at = (p: string): string => sh(shown(tilde(p, userHome)));
+  const way =
+    running?.kind === 'source'
+      ? `\`node ${at(running.realpath ?? running.path)} install claude-code --this-copy\`, or \`oort update\` once a release can open it`
+      : running?.kind === 'managed' && running.prefix !== undefined
+        ? `\`${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code\``
+        : `\`oort update --version ${VERSION}\``;
+  return `store: this Oort (${VERSION}) can open it, but oort ${shown(b.version ?? '?')}, which your Claude Code hooks run, ${b.certain ? 'cannot' : 'may not be able to'} open your memory store, and no newer release is out. Your memories are safe. To turn memory back on in Claude Code, run ${way}`;
+}
 
 /** Turns the hooks could not save while memory was off, and how to save them. */
 function missedNote(
@@ -854,7 +896,7 @@ function missedNote(
   const days = Math.max(1, Math.ceil((now - since.getTime()) / 86_400_000) + 1);
   const command = `oort import claude-code --since ${days}d`;
   return {
-    text: `About ${turns} ${turns === 1 ? 'turn was' : 'turns were'} not saved since ${since.toISOString().slice(0, 10)}, while the hooks could not open your memory store. A session you continue catches up by itself (its newest ${STOP_MAX_OBSERVATIONS} turns when it began in that time). ${
+    text: `About ${turns} ${turns === 1 ? 'turn was' : 'turns were'} not saved since ${since.toISOString().slice(0, 10)}, while the hooks could not open your memory store. A session you continue catches up by itself with its newest ${STOP_MAX_CATCH_UP} turns (${STOP_MAX_OBSERVATIONS} when it began in that time). ${
       cloud
         ? "The other turns stay in Claude Code's own transcripts: oort import claude-code does not save to Oort Cloud"
         : `To save the rest, run \`${command}\`: it shows an estimate and asks first`
@@ -965,10 +1007,10 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     } else if (!upToDate) {
       io.out(`${ui.dim('Nothing here that oort update runs itself: use the commands above.')}\n`);
     }
-    // Already the latest here: a store this copy cannot read is one no release can read yet.
-    const storeNewer =
-      toRun.length === 0 && !isNewerVersion(target, VERSION) && (await storeIsNewer(home));
-    if (storeNewer) io.out(`${ui.warn(storeNewerText(target))}\n`);
+    // Nothing to update: a store the hooks' copy cannot read is one no release can read yet.
+    const newer = toRun.length === 0 ? await unreadable() : undefined;
+    const storeNewer = newer !== undefined;
+    if (storeNewer) io.out(`${ui.warn(newer)}\n`);
     io.out(`${ui.dim(`Release notes: ${notes}`)}\n`);
     if (json)
       emit(ctx, {
@@ -978,6 +1020,29 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
         daemon: daemonJson(daemon, false),
       });
     return 0;
+  }
+
+  /** Why Claude Code cannot open the store although its copy is the latest, and what to run. */
+  async function unreadable(): Promise<string | undefined> {
+    const { SCHEMA_VERSION, sqliteSchemaVersion } = await import('@oortmem/store-sqlite');
+    let schema: number | undefined;
+    try {
+      schema = sqliteSchemaVersion(path.join(home, 'oort.sqlite'));
+    } catch {
+      return undefined; // Unreadable: doctor says why.
+    }
+    if (schema === undefined) return undefined;
+    if (schema > SCHEMA_VERSION) {
+      return isNewerVersion(target, VERSION) ? undefined : storeNewerText(target);
+    }
+    const behind = hooksBehind(io.env, schema);
+    // An older copy than the latest has its own command above.
+    if (behind === undefined || isNewerVersion(target, behind.version ?? target)) return undefined;
+    return hooksBehindText(
+      behind,
+      plan.find((c) => c.roles.includes('running')),
+      userHome,
+    );
   }
 
   const n = toRun.length;
@@ -1097,17 +1162,6 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     });
   }
   return failed ? 1 : 0;
-}
-
-async function storeIsNewer(home: string): Promise<boolean> {
-  const db = path.join(home, 'oort.sqlite');
-  if (!fs.existsSync(db)) return false;
-  try {
-    const { SCHEMA_VERSION, sqliteSchemaVersion } = await import('@oortmem/store-sqlite');
-    return (sqliteSchemaVersion(db) ?? 0) > SCHEMA_VERSION;
-  } catch {
-    return false; // Unreadable: doctor says why.
-  }
 }
 
 function rank(c: PlannedCopy): number {

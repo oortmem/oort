@@ -830,12 +830,15 @@ export const wire: WireFn = async (cwd, opts = {}) => {
   const engine = await open(prepared, eopts, env);
   if (migrated) {
     // The hooks never migrate, and an older copy of Oort cannot read what this one just upgraded.
-    const { olderHooksCopy } = await import('./commands/update.js');
-    const older = olderHooksCopy(env);
-    if (older !== undefined) {
+    const [{ hooksBehind }, { SCHEMA_VERSION }] = await Promise.all([
+      import('./commands/update.js'),
+      import('@oortmem/store-sqlite'),
+    ]);
+    const behind = hooksBehind(env, SCHEMA_VERSION);
+    if (behind !== undefined) {
       engine.warnings.push({
         code: 'hooks-older',
-        message: `this Oort (${VERSION}) upgraded your memory store, and your Claude Code hooks run an older one (${older}), which may not be able to read it: run \`oort update\` to keep memory on in Claude Code.`,
+        message: `this Oort (${VERSION}) upgraded your memory store, and your Claude Code hooks run oort ${behind.version ?? '?'}, which ${behind.certain ? 'cannot' : 'may not be able to'} read it: run \`oort update\` to keep memory on in Claude Code.`,
       });
     }
   }
