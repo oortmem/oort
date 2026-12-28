@@ -2580,8 +2580,8 @@ which company receives your text (a `decide` section there is ignored, with a wa
 - **When Drex cannot answer,** a turn waits in the queue: the account is out of credit, the key is
   refused, or Nace.AI is busy, unreachable or does not answer within 30 seconds. The next Claude Code
   turn tries again, and `oort doctor` shows since when turns wait and why. A turn that fails three
-  times by itself (an internal error, a request Nace.AI rejects, or no answer in time while other
-  turns get one) is moved to `~/.oort/queue/dead/`, so that it does not hold up the rest.
+  times by itself (an internal error, a request Nace.AI rejects, or no answer in time when the turn
+  after it gets one) is moved to `~/.oort/queue/dead/`, so that it does not hold up the rest.
 
 **What Nace.AI receives.** The text being decided on: the turn, after Oort has
 [removed secrets](#conventions) from it, the new facts, and the stored facts they are compared with.

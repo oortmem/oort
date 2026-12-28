@@ -58,8 +58,9 @@ export class DecideError extends Error {
   readonly relayMessage: string | undefined;
   /**
    * True when no turn could be saved right now (a rejected key, no credit, an outage, no answer in
-   * time): the hook queue then keeps its turns. False when this turn is likely the cause, so one
-   * that always fails is counted and set aside, and cannot block the ones behind it.
+   * time): the hook queue then keeps its turns, and after a timeout asks the next one first. False
+   * when this turn is likely the cause, so one that always fails is counted and set aside, and
+   * cannot block the ones behind it.
    */
   readonly holdQueue: boolean;
 

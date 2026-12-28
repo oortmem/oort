@@ -183,8 +183,12 @@ describe('the hook queue with Drex', () => {
       await drain;
     }
     vi.useRealTimers();
-    expect(m.requests).toHaveLength(4);
+    // Two a drain: the second turn shows that it is not the first one's fault.
+    expect(m.requests).toHaveLength(8);
     expect(waiting(m).map((l) => l['attempts'])).toEqual([0, 0]);
+    expect(waiting(m).map((l) => (l['obs'] as Observation).userText)).toEqual(
+      FACTS.map((f) => turn(f).userText),
+    );
     expect(dead(m)).toEqual([]);
 
     m.answer(adds);
