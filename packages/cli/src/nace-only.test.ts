@@ -1,5 +1,5 @@
 /**
- * Saving with a Nace key and neither a TypeSafe key nor an Oort login (CON-216), through the real
+ * Saving with Drex and neither a TypeSafe key nor an Oort login (CON-216), through the real
  * wiring, the real Drex client and a real store. Embedding and writing are fakes; Nace.AI is a fake
  * `fetch`, and any request to another host fails the test.
  */
@@ -8,9 +8,17 @@ import * as path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { recordJudgment } from '@oortmem/core';
-import { KEY, VENDOR_BODY, answering, embedder, machine, refusing } from '../test/fake-nace.js';
+import {
+  CHOSE_DREX,
+  KEY,
+  VENDOR_BODY,
+  answering,
+  embedder,
+  machine,
+  refusing,
+} from '../test/fake-nace.js';
 import { data, failed, fakeIo, memoryKeychain, tmpdir } from '../test/helpers.js';
 import { createOortServer } from './mcp.js';
 import { runCli } from './program.js';
@@ -46,7 +54,7 @@ async function say(home: unknown, keys: Record<string, string>, args: string[]) 
 const memories = (stdout: string): string[] =>
   (data(stdout)['memories'] as { text: string }[]).map((m) => m.text);
 
-describe('a Nace key and no other way to decide', () => {
+describe('Drex chosen, with a Nace key and no other', () => {
   it('nace-only.saves-a-memory-reconciles-the-next-and-recalls-both', async () => {
     const m = machine();
     const first = await m.run(['remember', 'The auth service listens on port 5582.', '--json']);
@@ -116,8 +124,8 @@ describe('nace-only.no-message-names-another-company', () => {
     ['reembed', '--yes'],
   ];
   const MACHINES: [string, unknown, Record<string, string>][] = [
-    ['only a Nace key', undefined, { NACE_API_KEY: KEY }],
-    ['drex chosen and no key', { decide: { provider: 'drex' } }, {}],
+    ['drex and its key', CHOSE_DREX, { NACE_API_KEY: KEY }],
+    ['drex and no key', CHOSE_DREX, {}],
   ];
   for (const [machineName, home, keys] of MACHINES) {
     it.each(COMMANDS.map((c) => [c.join(' '), c] as const))(
@@ -125,82 +133,100 @@ describe('nace-only.no-message-names-another-company', () => {
       async (_name, args) => {
         for (const json of [[], ['--json']]) {
           const { text } = await say(home, keys, [...args, ...json]);
-          // `keys list` says where every key comes from, the Oort key's `oort login` included.
-          const said = args[0] === 'keys' ? text.replace(/^oort .*oort login.*$/m, '') : text;
-          expect(said).not.toMatch(/typesafe|\bjev\b|oort login/i);
-          expect(said).not.toContain(KEY);
+          expect(text).not.toMatch(/typesafe|\bjev\b/i);
+          expect(text).not.toContain(KEY);
         }
       },
     );
   }
 
-  it('importing memories with no embedder does not send a Drex user to oort login', async () => {
-    const m = machine();
-    await m.run(['remember', 'The auth service listens on port 5582.']);
-    const file = path.join(m.oortHome, 'memories.json');
-    fs.writeFileSync(file, (await m.run(['export'])).stdout);
-    const { text } = await say(undefined, { NACE_API_KEY: KEY }, ['import', file, '--yes']);
-    expect(text).toContain('`oort keys set voyage`');
-    expect(text).not.toMatch(/typesafe|\bjev\b|oort login/i);
-  });
-
   it('says which key decides, or which one is missing', async () => {
-    const drex = { decide: { provider: 'drex' } };
-    expect((await say(undefined, { NACE_API_KEY: KEY }, ['doctor'])).text).toMatch(
+    expect((await say(CHOSE_DREX, { NACE_API_KEY: KEY }, ['doctor'])).text).toMatch(
       /decide +own nace key \(NACE_API_KEY\)/,
     );
-    expect((await say(drex, {}, ['doctor'])).text).toMatch(
+    expect((await say(CHOSE_DREX, {}, ['doctor'])).text).toMatch(
       /decide +no nace key, so nothing new is saved\n +fix: oort keys set nace;/,
     );
-    expect((await say(drex, {}, ['init'])).text).toContain(
+    expect((await say(CHOSE_DREX, {}, ['init'])).text).toContain(
       'NACE_API_KEY       for decide (saving)',
     );
-    expect((await say(drex, {}, ['remember', 'x is y'])).text).toContain(
+    expect((await say(CHOSE_DREX, {}, ['remember', 'x is y'])).text).toContain(
       'Run `oort keys set nace`; no local model does decide',
     );
   });
 
-  it('names both ways out when an old config says jev and only a Nace key is set', async () => {
-    const jev = { decide: { provider: 'jev' } };
+  it('a Nace key alone does not decide, and every command names the setting that makes it', async () => {
     const all = {
       NACE_API_KEY: KEY,
       VOYAGE_API_KEY: 'fake-voyage-key',
       ANTHROPIC_API_KEY: 'fake-anthropic-key',
     };
-    const both = /`oort setup`.*decide\.provider to "drex" in ~\/\.oort\/config\.json/;
-    for (const args of [['remember', 'x is y'], ['doctor'], ['init']]) {
-      expect((await say(jev, all, args)).text, args[0]).toMatch(both);
+    const setting =
+      'a key alone does not choose who decides. To decide with Drex, set decide.provider to "drex" in ~/oort-home/config.json.';
+    const setup = ['setup', '--yes', '--agents', 'none', '--import', 'skip', '--keys'];
+    for (const home of [undefined, { decide: { provider: 'jev' } }]) {
+      for (const args of [
+        ['remember', 'x is y'],
+        ['keys', 'list'],
+        ['doctor'],
+        ['init'],
+        [...setup, 'byo'],
+        [...setup, 'skip', '--no-demo'],
+      ]) {
+        const { text } = await say(home, all, args);
+        expect(text, args.join(' ')).toContain(setting);
+        expect(text, args.join(' ')).not.toMatch(/run `oort setup` and|~\/\.oort\/config/);
+      }
     }
-    const r = await say(jev, all, ['remember', 'x is y', '--json']);
-    expect(failed(r, 'needs-key').fix).toBe('oort setup');
+    const refused = await say(undefined, all, ['remember', 'x is y', '--json']);
+    expect(failed(refused, 'needs-key').fix).toBe('oort setup');
+    const listed = await say(undefined, all, ['keys', 'list', '--json']);
+    expect(JSON.parse(listed.stdout)).toMatchObject({
+      warnings: [{ code: 'nace-key-unused', message: expect.stringContaining(setting) as string }],
+    });
   });
 
-  it('doctor says when a Nace key is set and another vendor decides', async () => {
+  it('doctor and keys list say when a Nace key is set and another vendor decides', async () => {
     const nace = { NACE_API_KEY: KEY };
     for (const [other, why] of [
-      ['TYPESAFE_API_KEY', /your TypeSafe key comes first/],
-      ['OORT_API_KEY', /Oort Pro comes first and decides with Jev/],
+      ['TYPESAFE_API_KEY', 'your TypeSafe key decides, with Jev'],
+      ['OORT_API_KEY', 'Oort Pro decides, with Jev'],
     ] as const) {
-      const { text } = await say(undefined, { ...nace, [other]: 'fake-other-key' }, ['doctor']);
-      expect(text).toMatch(/^ {2}• nace +Your Nace\.AI key is not used/m);
-      expect(text).toMatch(why);
+      for (const args of [['doctor'], ['keys', 'list']]) {
+        const { text } = await say(undefined, { ...nace, [other]: 'fake-other-key' }, args);
+        expect(text).toContain(`Your Nace.AI key is not used: ${why}.`);
+      }
     }
   });
 
   it('doctor reports a decide.provider it does not know', async () => {
     const { text } = await say({ decide: { provider: 'drx' } }, { NACE_API_KEY: KEY }, ['doctor']);
     expect(text).toMatch(/✗ decide +decide\.provider "drx" is not one this version knows/);
-    expect(text).toContain('fix: set decide.provider to "auto", "jev" or "drex"');
+    expect(text).toContain(
+      'fix: set decide.provider to "jev" or "drex" in ~/oort-home/config.json',
+    );
+  });
+
+  it('offers Oort Pro for what it serves beside Drex: embedding and writing', async () => {
+    const pro = '`oort login` (Oort Pro)';
+    const recall = await say(CHOSE_DREX, { NACE_API_KEY: KEY }, ['recall', 'which port']);
+    expect(recall.text).toContain(pro);
+    const save = await say(CHOSE_DREX, { NACE_API_KEY: KEY }, ['remember', 'x is y']);
+    expect(save.text).toMatch(/^No embed model or key\..*`oort login` \(Oort Pro\)/m);
+    expect(save.text).toMatch(/^No write model or key\..*`oort login` \(Oort Pro\)/m);
+    expect(save.text).toContain('Oort Pro serves embed and write, not Drex.');
+    expect((await say(CHOSE_DREX, {}, ['init'])).text).toContain(
+      '`oort login` (Oort Pro, for embed, rerank and write only)',
+    );
   });
 
   it('says that Oort Pro does not serve Drex', async () => {
-    const drex = { decide: { provider: 'drex' } };
     const pro = { OORT_API_KEY: 'fake-oort-key' };
     for (const args of [
       ['remember', 'x is y'],
       ['setup', '--yes', '--agents', 'none', '--import', 'skip', '--no-demo'],
     ]) {
-      const { text } = await say(drex, pro, args);
+      const { text } = await say(CHOSE_DREX, pro, args);
       expect(text).toContain('oort keys set nace');
       expect(text).toMatch(/Oort Pro does not serve Drex/);
       expect(text).not.toMatch(/nace.*through the Oort Pro relay/);
@@ -257,7 +283,7 @@ describe('judging', () => {
   }
 
   it('judge.names-the-company-that-receives-its-text', async () => {
-    const drex = await judge({ decide: { provider: 'drex' } });
+    const drex = await judge(CHOSE_DREX);
     expect(drex.description).toMatch(/Sends the item and reasons to Nace\.AI\.$/);
     expect(drex.answer).toContain('No prediction is available (no Nace.AI key)');
     expect(drex.cli).toContain(
@@ -276,11 +302,16 @@ describe('judging', () => {
 describe('the SDK', () => {
   const VENDORS = { voyage: 'fake-voyage-key', anthropic: 'fake-anthropic-key' };
 
-  async function sdk(over: Partial<OortOptions>) {
+  /** `home` is the home config; `over` is what the program passes. */
+  async function sdk(over: Partial<OortOptions>, home?: unknown) {
     const root = tmpdir('oort-nace-sdk-');
+    const oortHome = path.join(root, 'oort-home');
+    fs.mkdirSync(oortHome, { mode: 0o700 });
+    if (home !== undefined)
+      fs.writeFileSync(path.join(oortHome, 'config.json'), JSON.stringify(home));
     return createOort({
       mode: 'local',
-      home: path.join(root, 'oort-home'),
+      home: oortHome,
       cwd: root,
       env: { HOME: root },
       keySources: ['explicit'],
@@ -288,18 +319,60 @@ describe('the SDK', () => {
     });
   }
 
-  it('sdk.a-nace-key-given-in-code-decides', async () => {
-    const oort = await sdk({ keys: { ...VENDORS, nace: KEY } });
-    try {
-      expect((await oort.whoami()).routes.decide).toBe('own-key');
-    } finally {
-      await oort.close();
+  describe('sdk.a-nace-key-given-in-code-chooses-drex', () => {
+    const JEV = { decide: { provider: 'jev' } };
+    const both = { typesafe: 'fake-typesafe-key', nace: KEY };
+    /** The host that receives the first decision request, or `none` when nothing can decide. */
+    async function asked(over: Partial<OortOptions>, home?: unknown): Promise<string> {
+      let host = 'none';
+      vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+        const at = new URL(url instanceof Request ? url.url : String(url)).host;
+        if (/nace|typesafe/.test(at)) host = at;
+        return at === 'api.voyageai.com'
+          ? Response.json({ data: [{ index: 0, embedding: new Array(512).fill(10) }] })
+          : new Response('{}', { status: 400 });
+      });
+      const oort = await sdk(over, home);
+      try {
+        await expect(oort.remember('The port is 5582.')).rejects.toThrow();
+        return host;
+      } finally {
+        await oort.close();
+        vi.unstubAllGlobals();
+      }
     }
+
+    it.each<[string, Partial<OortOptions>, unknown, string]>([
+      ['alone', { keys: { nace: KEY } }, undefined, 'console.nace.ai'],
+      ['over the jev that init writes', { keys: { nace: KEY } }, JEV, 'console.nace.ai'],
+      [
+        'over a TypeSafe key in the environment',
+        {
+          keys: { nace: KEY },
+          keySources: ['explicit', 'env'],
+          env: { TYPESAFE_API_KEY: 'fake-typesafe-key' },
+        },
+        undefined,
+        'console.nace.ai',
+      ],
+      ['not beside a TypeSafe key in code', { keys: both }, undefined, 'api.typesafe.ai'],
+      ['beside one when the home config says so', { keys: both }, CHOSE_DREX, 'console.nace.ai'],
+      ['not when the code names jev', { keys: { nace: KEY }, config: JEV }, undefined, 'none'],
+      [
+        'not when it is only in the environment',
+        { keys: {}, keySources: ['explicit', 'env'], env: { NACE_API_KEY: KEY } },
+        undefined,
+        'none',
+      ],
+    ])('%s', async (_name, over, home, host) => {
+      const keys = { ...VENDORS, ...over.keys };
+      expect(await asked({ ...over, keys }, home)).toBe(host);
+    });
   });
 
   it('sdk.a-missing-decision-key-names-the-vendor-in-effect', async () => {
     for (const [config, keys, want] of [
-      [{ decide: { provider: 'drex' } }, {}, { envVar: 'NACE_API_KEY', fix: 'oort keys set nace' }],
+      [CHOSE_DREX, {}, { envVar: 'NACE_API_KEY', fix: 'oort keys set nace' }],
       [{}, {}, { envVar: 'TYPESAFE_API_KEY', fix: 'oort keys set typesafe' }],
       [{ decide: { provider: 'jev' } }, { nace: KEY }, { fix: 'oort setup' }],
     ] as const) {

@@ -15,6 +15,7 @@ import {
   principalGrant,
   readAgents,
   DECIDE_VENDORS,
+  isDecideProvider,
   resolveConfig,
   resolveHome,
 } from '@oortmem/core';
@@ -33,7 +34,7 @@ import {
   ROLES,
   ROLE_VENDOR,
   decideRoute,
-  decideSettingOf,
+  decideProviderOf,
   keyLookup,
   routeFor,
   unusedNaceKey,
@@ -51,6 +52,7 @@ import { emit, jsonMode } from '../output.js';
 import { uiFor, type Ui } from '../ui.js';
 import {
   Refusal,
+  configFile,
   echo,
   fixForRoles,
   shellWord as sh,
@@ -220,9 +222,8 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
   } catch {
     config = undefined; // the store check reports an invalid config
   }
-  const named = config?.decide.provider ?? 'auto';
-  const decide = decideSettingOf(named);
-  const deciding = await decideRoute(decide ?? 'auto', lookup);
+  const named = config?.decide.provider ?? 'jev';
+  const deciding = await decideRoute(decideProviderOf(named), lookup);
   const decider = DECIDE_VENDORS[deciding.decider];
   const checks: Check[] = [];
   let relayed = false;
@@ -231,17 +232,17 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       checks.push(await localModelCheck(role, config));
       continue;
     }
-    if (role === 'decide' && decide === undefined) {
+    if (role === 'decide' && !isDecideProvider(named)) {
       checks.push({
         group: 'keys',
         name: role,
         status: 'fail',
         detail: `decide.provider ${echo(named)} is not one this version knows, so nothing new is saved`,
-        fix: 'set decide.provider to "auto", "jev" or "drex" in ~/.oort/config.json',
+        fix: `set decide.provider to "jev" or "drex" in ${configFile(env)}`,
       });
       continue;
     }
-    const r = await routeFor(role, lookup, decide ?? 'auto');
+    const r = await routeFor(role, lookup, deciding.decider);
     const where = (source: KeyOrigin, provider: string): string =>
       source === 'explicit'
         ? 'given in code'
@@ -289,7 +290,9 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       detail: `Oort Pro (${where(r.source, 'oort')}), through the relay`,
     });
   }
-  const unused = decide === undefined ? undefined : await unusedNaceKey(deciding, lookup);
+  const unused = isDecideProvider(named)
+    ? await unusedNaceKey(deciding, lookup, configFile(env))
+    : undefined;
   if (unused !== undefined) {
     checks.push({
       group: 'keys',

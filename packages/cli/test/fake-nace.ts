@@ -61,18 +61,19 @@ const writer: MemoryWriter = {
   },
 };
 
+export const CHOSE_DREX = { decide: { provider: 'drex' } };
+
 /**
- * A machine whose only key is Nace.AI's, answered by a fake that throws on a request to any other
- * host. The first label is chosen until `answer` says otherwise.
+ * A machine that chose Drex and whose only key is Nace.AI's, answered by a fake that throws on a
+ * request to any other host. The first label is chosen until `answer` says otherwise.
  */
-export function machine(home?: unknown) {
+export function machine() {
   const root = tmpdir('oort-nace-');
   const cwd = path.join(root, 'project');
   const oortHome = path.join(root, 'oort-home');
   fs.mkdirSync(cwd);
   fs.mkdirSync(oortHome, { mode: 0o700 });
-  if (home !== undefined)
-    fs.writeFileSync(path.join(oortHome, 'config.json'), JSON.stringify(home));
+  fs.writeFileSync(path.join(oortHome, 'config.json'), JSON.stringify(CHOSE_DREX));
   const requests: { url: string; authorization: string | null }[] = [];
   let reply = answering((_id, labels) => labels[0]!);
   const naceOnly = (async (input: string | URL | Request, init?: RequestInit) => {

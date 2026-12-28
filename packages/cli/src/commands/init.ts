@@ -11,7 +11,7 @@ import {
 } from '@oortmem/core';
 import {
   decideRoute,
-  decideSettingIn,
+  decideProviderIn,
   keyLookup,
   unusedNaceKey,
   type AdapterRole,
@@ -81,10 +81,7 @@ export async function initCommand(opts: { project?: boolean }, ctx: Ctx): Promis
   const ui = uiFor(io);
   const show = (p: string): string => tilde(p, io.env['HOME'] ?? '');
   io.out(ui.header('init', show(home)));
-  // Without `decide`: absent, it follows the keys, and an older oort on this machine, which knows
-  // only `jev`, still reads the file.
-  const { decide: _, ...rest } = OortConfig.parse({});
-  const defaults = `${JSON.stringify(rest, null, 2)}\n`;
+  const defaults = `${JSON.stringify(OortConfig.parse({}), null, 2)}\n`;
   const created = createExclusive(file, defaults, 0o600);
   io.out(created ? `Created ${show(file)}\n` : `Kept existing ${show(file)}\n`);
   let project: { path: string; created: boolean } | null = null;
@@ -105,7 +102,7 @@ export async function initCommand(opts: { project?: boolean }, ctx: Ctx): Promis
   // Same order as `wire`: the environment, then the Keychain. Presence only; values are dropped.
   const local = localEmbedAndRerank(io.cwd, io.env);
   const lookup = keyLookup(io.env, ctx.keychain.read);
-  const route = await decideRoute(decideSettingIn(io.env), lookup);
+  const route = await decideRoute(decideProviderIn(io.env), lookup);
   const decider = DECIDE_VENDORS[route.decider];
   const missing: NeededKey[] = [];
   for (const k of keysFor(decider)) {
@@ -146,7 +143,7 @@ export async function initCommand(opts: { project?: boolean }, ctx: Ctx): Promis
       );
     }
   }
-  const unused = await unusedNaceKey(route, lookup);
+  const unused = await unusedNaceKey(route, lookup, show(file));
   if (unused !== undefined) io.out(`${unused}\n`);
   if (jsonMode(ctx)) {
     emit(ctx, {

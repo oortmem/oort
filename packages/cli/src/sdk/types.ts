@@ -14,7 +14,11 @@ export type KeySource = 'explicit' | 'env' | 'keychain';
 export interface OortKeys {
   voyage?: string;
   typesafe?: string;
-  /** Nace.AI's Drex decides with it when no TypeSafe or Oort key does, or with `decide.provider: 'drex'`. */
+  /**
+   * Given here without `typesafe`, it chooses Nace.AI's Drex to decide what is saved, unless
+   * `config.decide.provider` says otherwise. Elsewhere a Nace.AI key is used only when the home
+   * config says `decide.provider: 'drex'`.
+   */
   nace?: string;
   anthropic?: string;
   /** The Oort key: cloud mode, or the Oort Pro relay for a role with no vendor key. */

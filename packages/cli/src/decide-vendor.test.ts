@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { OortConfig, type Observation } from '@oortmem/core';
 import { fakeIo, tmpdir } from '../test/helpers.js';
-import { PROVIDER_ENV, createKeychain, type Provider } from './keychain.js';
+import { credentialsPath } from './credentials-file.js';
+import { PROVIDER_ENV, createKeychain, type KeychainReader, type Provider } from './keychain.js';
 import { runCli } from './program.js';
 import { wire } from './wire.js';
 
@@ -26,10 +27,13 @@ function place(config: { home?: unknown; project?: unknown } = {}) {
   if (config.project !== undefined)
     fs.writeFileSync(path.join(cwd, 'oort.config.json'), JSON.stringify(config.project));
   const sent: { host: string; authorization: string | null }[] = [];
-  const wired = (env: Record<string, string> = {}) =>
+  const wired = (
+    env: Record<string, string> = {},
+    keychain: KeychainReader = async () => undefined,
+  ) =>
     wire(cwd, {
       env: { HOME: root, OORT_HOME: home, OORT_NO_KEYCHAIN: '1', ...env },
-      keychain: async () => undefined,
+      keychain,
       fetch: (async (url: string | URL | Request, init?: RequestInit) => {
         sent.push({
           host: new URL(String(url)).host,
@@ -103,27 +107,70 @@ describe('the decision vendor', () => {
     }
   });
 
-  it('init.writes-every-default-but-the-decision-vendor', async () => {
+  describe('wire.a-nace-key-in-the-environment-never-decides-by-itself', () => {
+    const nace = { NACE_API_KEY: 'fake-nace-key' };
+    const locked = createKeychain({
+      platform: 'darwin',
+      user: 'someone',
+      execFile: async () => {
+        throw Object.assign(new Error('User interaction is not allowed.'), { code: 36 });
+      },
+    }).read;
+
+    it.each<[string, (home: string) => KeychainReader]>([
+      ['no other key', () => async () => undefined],
+      ['a locked Keychain', () => locked],
+      [
+        'a TypeSafe key in a credentials file that others can read',
+        (home) => {
+          const env = { OORT_HOME: home };
+          const file = credentialsPath(env);
+          fs.writeFileSync(
+            file,
+            JSON.stringify({ version: 1, keys: { typesafe: 'fake-typesafe-key' } }),
+          );
+          fs.chmodSync(file, 0o644);
+          return createKeychain({ platform: 'linux', env }).read;
+        },
+      ],
+    ])('%s', async (_name, reader) => {
+      for (const home of [undefined, { decide: { provider: 'jev' } }]) {
+        const p = place({ home });
+        const w = await p.wired(nace, reader(p.home));
+        try {
+          expect(w.routes?.decide).toEqual({ role: 'decide', via: 'none', provider: 'typesafe' });
+          expect(w.decide).toBeUndefined();
+          expect(w.unavailable.decide?.message).toContain('set decide.provider to "drex"');
+          expect(p.sent).toEqual([]);
+        } finally {
+          await w.close();
+        }
+      }
+    });
+  });
+
+  it('init.writes-every-default', async () => {
     const root = tmpdir('oort-init-');
     const home = path.join(root, 'oort-home');
     const io = fakeIo({ cwd: root, env: { HOME: root, OORT_HOME: home } });
     expect(await runCli(['init'], io, wire, createKeychain({ platform: 'none' }))).toBe(0);
     const written = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')) as object;
-    const { decide, ...rest } = OortConfig.parse({});
-    expect(written).toEqual(rest);
-    expect(decide).toEqual({ provider: 'auto' });
+    expect(written).toEqual(OortConfig.parse({}));
+    expect(written).toMatchObject({ decide: { provider: 'jev' } });
   });
 
   it('wire.an-unknown-decision-vendor-turns-off-decide-alone-and-lists-the-ones-there-are', async () => {
     const p = place({ home: { decide: { provider: 'drx' } } });
-    const w = await p.wired(keysFor(['voyage', 'typesafe', 'anthropic', 'nace']));
-    try {
-      expect(w.unavailable.decide?.message).toBe(
-        'decide.provider "drx" is not available; this version supports "auto", "jev", "drex" (@oortmem/decide-jev).',
-      );
-      expect([w.embed, w.rerank, w.write].every((x) => x !== undefined)).toBe(true);
-    } finally {
-      await w.close();
+    for (const deciders of [['typesafe', 'nace'], ['nace']] as const) {
+      const w = await p.wired(keysFor(['voyage', 'anthropic', ...deciders]));
+      try {
+        expect(w.unavailable.decide?.message).toBe(
+          'decide.provider "drx" is not available; this version supports "jev", "drex" (@oortmem/decide-jev).',
+        );
+        expect([w.embed, w.rerank, w.write].every((x) => x !== undefined)).toBe(true);
+      } finally {
+        await w.close();
+      }
     }
   });
 });

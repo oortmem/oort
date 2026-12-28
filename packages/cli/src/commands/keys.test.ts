@@ -76,13 +76,16 @@ describe('oort keys', () => {
   });
 
   describe('keys.set-nace-switches-only-when-nothing-else-can-decide (CON-216)', () => {
-    const CHANGED = /^Changed decide\.provider from "jev" to "drex"/m;
+    const CHANGED =
+      /^Set decide\.provider to "drex" in ~\/oort-home\/config\.json, because no TypeSafe or Oort key was found/m;
+    const HOW =
+      /To decide with Drex, set decide\.provider to "drex" in ~\/oort-home\/config\.json\.$/m;
     it.each<[config: string | undefined, keys: string[], after: string | undefined, said: RegExp]>([
       ['jev', [], 'drex', CHANGED],
-      ['jev', ['typesafe'], 'jev', /not used, because your TypeSafe key comes first/],
-      ['jev', ['oort'], 'jev', /not used, because Oort Pro comes first and decides with Jev/],
-      [undefined, [], undefined, /^Stored nace in the Keychain \(oort\.nace\)\.\n$/],
-      [undefined, ['typesafe'], undefined, /not used, because your TypeSafe key comes first/],
+      ['jev', ['typesafe'], 'jev', /not used: your TypeSafe key decides, with Jev\./],
+      ['jev', ['oort'], 'jev', /not used: Oort Pro decides, with Jev\./],
+      [undefined, [], 'drex', CHANGED],
+      [undefined, ['typesafe'], undefined, HOW],
       ['drex', ['typesafe'], 'drex', /^Stored nace in the Keychain \(oort\.nace\)\.\n$/],
     ])('config %s, keys %j', async (config, keys, after, said) => {
       const h = harness();
@@ -98,6 +101,7 @@ describe('oort keys', () => {
             return 0;
           },
         };
+        fs.rmSync(file, { force: true });
         if (config !== undefined)
           fs.writeFileSync(file, JSON.stringify({ ...others, decide: { provider: config } }));
         const r = await h.run(['keys', 'set', 'nace', ...(json ? ['--json'] : [])], {}, kc);
@@ -106,14 +110,62 @@ describe('oort keys', () => {
           expect(data(r.io.stdout).decideProvider).toBe(CHANGED === said ? 'drex' : undefined);
         else expect(r.io.stdout).toMatch(said);
         expect(r.io.stdout + r.io.stderr).not.toContain('fake-');
-        if (config === undefined) expect(fs.existsSync(file)).toBe(false);
+        if (after === undefined) expect(fs.existsSync(file)).toBe(false);
         else
           expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
-            ...others,
+            ...(config !== undefined && others),
             decide: { provider: after },
           });
       }
     });
+
+    it.each([
+      ['typesafe', 36],
+      ['oort', 36],
+      ['typesafe', 'ETIMEDOUT'],
+    ])('writes nothing when the Keychain will not say about %s (%s)', async (provider, code) => {
+      const h = harness();
+      const kc: Keychain = {
+        ...createKeychain({
+          platform: 'darwin',
+          user: 'alice',
+          execFile: async (_f, args) => {
+            if (args.includes('oort.nace')) return { stdout: 'fake-nace-key\n' };
+            const locked = args.includes(`oort.${provider}`);
+            throw Object.assign(new Error('no'), { code: locked ? code : 44 });
+          },
+          warn: () => {},
+        }),
+        set: async () => 0,
+      };
+      const r = await h.run(['keys', 'set', 'nace'], {}, kc);
+      expect(r.code).toBe(0);
+      expect(r.io.stdout).toMatch(/cannot tell whether you have a TypeSafe or Oort key/);
+      expect(r.io.stdout).toContain(`whether it holds oort.${provider}`);
+      expect(r.io.stdout).toContain(String(code));
+      expect(r.io.stdout).toMatch(HOW);
+      expect(fs.existsSync(path.join(h.home, 'config.json'))).toBe(false);
+      const json = await h.run(['keys', 'set', 'nace', '--json'], {}, kc);
+      expect(data(json.io.stdout)).not.toHaveProperty('decideProvider');
+      expect(json.io.stdout).toContain('nace-key-unused');
+    });
+  });
+
+  it('keys.rm-nace-says-what-becomes-of-a-drex-setting (CON-216)', async () => {
+    const h = harness();
+    const file = path.join(h.home, 'config.json');
+    fs.mkdirSync(h.home, { recursive: true, mode: 0o700 });
+    const rm = async (provider: string, env: Record<string, string> = {}) =>
+      (await h.run(['keys', 'rm', provider], { env }, fakeKeychain({}).kc)).io.stdout;
+    expect(await rm('nace')).toBe('Removed nace from the Keychain.\n');
+    const drex = JSON.stringify({ decide: { provider: 'drex' } });
+    fs.writeFileSync(file, drex);
+    expect(await rm('nace')).toMatch(
+      /still "drex" in ~\/oort-home\/config\.json, so nothing new is saved without a Nace\.AI key/,
+    );
+    expect(await rm('nace', { NACE_API_KEY: 'fake-nace-key' })).toMatch(/so Drex still decides/);
+    expect(await rm('voyage')).toBe('Removed voyage from the Keychain.\n');
+    expect(fs.readFileSync(file, 'utf8')).toBe(drex);
   });
 
   it('keys.set-delegates-to-security-and-rm-deletes', async () => {

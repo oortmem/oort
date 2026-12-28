@@ -69,6 +69,8 @@ export interface Keychain {
   /** The place one key lives, for messages: `Keychain oort.voyage` or the file path. Never a value. */
   where(provider: Provider): string;
   readonly read: KeychainReader;
+  /** Why the store cannot say whether it has the key; undefined when it can. `read` tells neither apart. */
+  unreadable(provider: Provider): Promise<string | undefined>;
   /** `security` prompts for the value itself; resolves its exit code. */
   set(provider: Provider): Promise<number>;
   /**
@@ -136,6 +138,9 @@ const defaultSpawnWithInput: NonNullable<KeychainDeps['spawnWithInput']> = (file
   });
 };
 
+/** What `security` exits with when there is no such item. */
+const NO_SUCH_ITEM = 44;
+
 /** Safe inside double quotes in `security -i`'s command line: no quote, backslash, space or control. */
 const QUOTABLE = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
 
@@ -162,6 +167,10 @@ function createFileStore(deps: KeychainDeps): Keychain {
         return undefined;
       }
       return r.keys[provider];
+    },
+    async unreadable() {
+      const r = readKeys(file);
+      return 'problem' in r ? r.problem : undefined;
     },
     async set(provider) {
       const prompt = deps.promptSecret;
@@ -226,6 +235,24 @@ export function createKeychain(deps: KeychainDeps = {}): Keychain {
   const withInput = deps.spawnWithInput ?? defaultSpawnWithInput;
   const warn = deps.warn ?? (() => {});
   const user = (): string => deps.user ?? os.userInfo().username;
+  /** The key, or the code `security` failed with. */
+  const find = async (provider: Provider): Promise<{ key: string } | { code: unknown }> => {
+    try {
+      const { stdout } = await exec(SECURITY, [
+        'find-generic-password',
+        '-a',
+        user(),
+        '-s',
+        service(provider),
+        '-w',
+      ]);
+      return { key: stdout.replace(/\r?\n$/, '').trim() };
+    } catch (e) {
+      const code = (e as { code?: unknown }).code;
+      if (code === REAL_KEYCHAIN_IN_TEST) throw e;
+      return { code };
+    }
+  };
   return {
     kind: supported ? 'keychain' : 'none',
     label: 'the Keychain',
@@ -233,27 +260,26 @@ export function createKeychain(deps: KeychainDeps = {}): Keychain {
     where: (provider) => `Keychain ${service(provider)}`,
     async read(provider) {
       if (!supported) return undefined;
-      try {
-        const { stdout } = await exec(SECURITY, [
-          'find-generic-password',
-          '-a',
-          user(),
-          '-s',
-          service(provider),
-          '-w',
-        ]);
-        const key = stdout.replace(/\r?\n$/, '').trim();
-        return key === '' ? undefined : key;
-      } catch (e) {
-        const code = (e as { code?: unknown }).code;
-        if (code === REAL_KEYCHAIN_IN_TEST) throw e;
-        // A non-zero exit is "no such item" (44) or a locked/denied keychain: no key either way.
-        if (typeof code !== 'number') {
-          const why = typeof code === 'string' ? code : 'error';
-          warn(`could not read keychain item ${service(provider)} (${why}).`);
-        }
-        return undefined;
+      const found = await find(provider);
+      if ('key' in found) return found.key === '' ? undefined : found.key;
+      // A non-zero exit is "no such item" or a locked/denied keychain: no key either way.
+      if (typeof found.code !== 'number') {
+        const why = typeof found.code === 'string' ? found.code : 'error';
+        warn(`could not read keychain item ${service(provider)} (${why}).`);
       }
+      return undefined;
+    },
+    async unreadable(provider) {
+      if (!supported) return undefined;
+      const found = await find(provider);
+      if ('key' in found || found.code === NO_SUCH_ITEM) return undefined;
+      const why =
+        typeof found.code === 'number'
+          ? `security exited with ${found.code}`
+          : typeof found.code === 'string'
+            ? found.code
+            : 'error';
+      return `The Keychain did not say whether it holds ${service(provider)} (${why}; it may be locked).`;
     },
     async set(provider) {
       if (!supported) return 1;

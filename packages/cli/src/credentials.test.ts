@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import type { DecideProvider } from '@oortmem/core';
 import {
   decideKeyOrder,
   decideRoute,
   routeSummaries,
   shownVendors,
-  type DecideSetting,
   type KeyLookup,
 } from './credentials.js';
 import type { Provider } from './keychain.js';
@@ -25,19 +25,11 @@ function having(keys: readonly Provider[]) {
  * were looked for, in order.
  */
 const TABLE: [
-  setting: DecideSetting,
+  setting: DecideProvider,
   keys: Provider[],
   served: 'jev by typesafe' | 'jev by oort' | 'drex by nace' | 'jev missing' | 'drex missing',
   asked: Provider[],
 ][] = [
-  ['auto', ['typesafe'], 'jev by typesafe', ['typesafe']],
-  ['auto', ['nace'], 'drex by nace', ['typesafe', 'oort', 'nace']],
-  ['auto', ['typesafe', 'nace'], 'jev by typesafe', ['typesafe']],
-  ['auto', ['oort'], 'jev by oort', ['typesafe', 'oort']],
-  ['auto', ['typesafe', 'oort'], 'jev by typesafe', ['typesafe']],
-  ['auto', ['oort', 'nace'], 'jev by oort', ['typesafe', 'oort']],
-  ['auto', [], 'jev missing', ['typesafe', 'oort', 'nace']],
-
   ['jev', ['typesafe'], 'jev by typesafe', ['typesafe']],
   ['jev', ['nace'], 'jev missing', ['typesafe', 'oort']],
   ['jev', ['typesafe', 'nace'], 'jev by typesafe', ['typesafe']],
@@ -63,7 +55,7 @@ describe('credentials.decide-key-order', () => {
   });
 
   it('a key only ever goes with its own vendor', () => {
-    for (const setting of ['auto', 'jev', 'drex'] as const) {
+    for (const setting of ['jev', 'drex'] as const) {
       for (const c of decideKeyOrder(setting)) {
         expect(c.decider === 'drex').toBe(c.provider === 'nace');
       }
@@ -72,14 +64,12 @@ describe('credentials.decide-key-order', () => {
 });
 
 describe('credentials.shown-vendors', () => {
-  it.each<[DecideSetting, Provider[], string[]]>([
-    ['auto', ['typesafe'], ['voyage', 'typesafe', 'anthropic']],
-    ['auto', ['oort'], ['voyage', 'typesafe', 'anthropic']],
-    ['auto', [], ['voyage', 'typesafe', 'anthropic']],
-    ['auto', ['nace'], ['voyage', 'anthropic', 'nace']],
-    ['auto', ['typesafe', 'nace'], ['voyage', 'typesafe', 'anthropic', 'nace']],
-    ['auto', ['oort', 'nace'], ['voyage', 'typesafe', 'anthropic', 'nace']],
+  it.each<[DecideProvider, Provider[], string[]]>([
+    ['jev', ['typesafe'], ['voyage', 'typesafe', 'anthropic']],
+    ['jev', ['oort'], ['voyage', 'typesafe', 'anthropic']],
+    ['jev', [], ['voyage', 'typesafe', 'anthropic']],
     ['jev', ['nace'], ['voyage', 'typesafe', 'anthropic', 'nace']],
+    ['drex', ['nace'], ['voyage', 'anthropic', 'nace']],
     ['drex', [], ['voyage', 'anthropic', 'nace']],
     ['drex', ['typesafe'], ['voyage', 'typesafe', 'anthropic', 'nace']],
   ])('%s with %j lists %j', async (setting, keys, shown) => {

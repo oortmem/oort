@@ -452,7 +452,7 @@ describe('oort setup', () => {
       expect.stringContaining('Voyage AI'),
       expect.stringContaining('Anthropic'),
     ]);
-    expect(p.said).toContain('set decide.provider to "jev" in ~/.oort/config.json');
+    expect(p.said).toContain('set decide.provider to "jev" in ~/oort-home/config.json');
   });
 
   it('setup.choosing-jev-writes-nothing-unless-the-config-said-drex (CON-216)', async () => {
@@ -462,14 +462,13 @@ describe('oort setup', () => {
     expect((await chooseKeys(jev, {}, answers)).written).toEqual(jev);
     // Left as it was, Drex would still be asked and the TypeSafe key never used.
     const { p, written } = await chooseKeys({ decide: { provider: 'drex' } }, {}, answers);
-    expect(written).toEqual({});
+    expect(written).toEqual(jev);
     expect(p.asked.filter((q) => q.startsWith('Store your'))[1]).toContain('TypeSafe');
   });
 
   it('setup.does-not-ask-who-decides-when-a-key-already-does (CON-216)', async () => {
     for (const [config, key] of [
       [undefined, 'typesafe'],
-      [undefined, 'nace'],
       [{ decide: { provider: 'drex' } }, 'nace'],
     ] as const) {
       const { p, written } = await chooseKeys(config, { [`oort.${key}`]: `fake-${key}-key` }, [

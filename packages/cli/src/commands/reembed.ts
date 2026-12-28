@@ -1,7 +1,6 @@
 import * as path from 'node:path';
 import { MissingCredentialError } from '@oortmem/core';
 import { reembedSqliteStore } from '@oortmem/store-sqlite';
-import { decideVendorOf } from '../credentials.js';
 import { LOCAL_PROVIDER } from '../local-models.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
@@ -33,12 +32,8 @@ export async function reembedCommand(opts: ReembedCommandOptions, ctx: Ctx): Pro
     const binding = w.embedder;
     if (embedder === undefined || binding === undefined) {
       const why =
-        adapterProblem(
-          w.unavailable.embed,
-          'embed',
-          w.keyStore !== false,
-          decideVendorOf(w.routes?.decide),
-        ) ?? 'No embedder is configured.';
+        adapterProblem(w.unavailable.embed, 'embed', w.keyStore !== false) ??
+        'No embedder is configured.';
       throw new Refusal(
         `Re-embedding needs the configured embedder. ${why}`,
         w.unavailable.embed instanceof MissingCredentialError

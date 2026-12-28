@@ -5,6 +5,7 @@ import {
   MissingCredentialError,
   OortConfig,
   cachingEmbedder,
+  isDecideProvider,
   layeredEmbeddingCache,
   memoryEmbeddingCache,
   agentHome,
@@ -34,7 +35,8 @@ import {
   ROLE_VENDOR,
   UnusedNaceKeyError,
   decideRoute,
-  decideSettingOf,
+  choosesDrex,
+  decideProviderOf,
   keyLookup,
   routeFor,
   unusedNaceKey,
@@ -61,7 +63,7 @@ import {
   type Provider,
 } from './keychain.js';
 import { RELAY_MODELS, RELAY_PATHS, relayUrl, viaRelay, type OortRelayError } from './relay.js';
-import { Refusal, echo } from './util.js';
+import { Refusal, configFile, echo } from './util.js';
 
 import { cloudUrl, createCloudClient, readCloudSettings, type CloudClient } from './cloud.js';
 export type { AdapterRole } from './credentials.js';
@@ -255,7 +257,7 @@ const RERANK: Spec = {
 const DECIDE: Spec = {
   role: 'decide',
   configKey: 'decide',
-  providers: ['auto', ...Object.keys(DECIDE_VENDORS)],
+  providers: Object.keys(DECIDE_VENDORS),
   pkg: '@oortmem/decide-jev',
 };
 const WRITE: Spec = {
@@ -493,6 +495,16 @@ function prepare(opts: EngineOptions, env: Env): Prepared {
       ...(ignoredProjectKeys !== undefined && { ignoredProjectKeys }),
     };
   }
+  // A Nace.AI key given in code chooses Drex, unless the code names a provider too. The home config
+  // does not count as naming one: `oort init` writes `jev` there for everyone.
+  const inCode = opts.configOverlay?.['decide'] as { provider?: unknown } | undefined;
+  if (inCode?.provider === undefined && choosesDrex(opts.explicitKeys ?? {})) {
+    config = {
+      ...config,
+      decide: { provider: 'drex' },
+      sources: { ...config.sources, decide: 'home' },
+    };
+  }
   // One store serves every project, so its dimension is the home config's: a
   // project config cannot change it (the store would refuse to open, or embed
   // vectors it cannot hold).
@@ -616,19 +628,19 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
   const relayErrors: OortRelayError[] = [];
   const onRelayError = (e: OortRelayError): void => void relayErrors.push(e);
   const routes = {} as Record<AdapterRole, RouteSummary>;
-  // An unknown setting is refused in `load`, whatever its route.
-  const decideSetting = decideSettingOf(config.decide.provider) ?? 'auto';
+  // An unknown provider is refused in `load`, whatever its route.
+  const decider = decideProviderOf(config.decide.provider);
   const noted = <R extends RoleRoute>(r: R): R => {
     routes[r.role] = summary(r);
     return r;
   };
   const routeOf = async (spec: Spec): Promise<RoleRoute> =>
-    noted(await routeFor(spec.role, lookup, decideSetting));
+    noted(await routeFor(spec.role, lookup, decider));
   const fetchOpt = opts.fetch === undefined ? {} : { fetch: opts.fetch };
   const loadDecide = async (): Promise<{ ok: DecisionController } | { error: Error }> => {
-    const route = noted(await decideRoute(decideSetting, lookup));
-    if (route.via === 'none') {
-      const unused = await unusedNaceKey(route, lookup);
+    const route = noted(await decideRoute(decider, lookup));
+    if (route.via === 'none' && isDecideProvider(config.decide.provider)) {
+      const unused = await unusedNaceKey(route, lookup, configFile(env));
       if (unused !== undefined) return { error: new UnusedNaceKeyError(unused) };
     }
     return load(DECIDE, config, route, relay, onRelayError, async (r) => {

@@ -367,7 +367,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
         ...(refused !== undefined
           ? { note: `recall degraded: ${refused.message}` }
           : lexicalOnly && {
-              note: `lexical-only recall: no embed or rerank model or key. ${remedySentence({ roles: ['embed', 'rerank'], keyStore: w.keyStore !== false, decider: decideVendorOf(w.routes?.decide) })}.`,
+              note: `lexical-only recall: no embed or rerank model or key. ${remedySentence({ roles: ['embed', 'rerank'], keyStore: w.keyStore !== false })}.`,
             }),
         // Oort Cloud follows no link (CON-153): said when the config asks for it and nothing more
         // pressing is.

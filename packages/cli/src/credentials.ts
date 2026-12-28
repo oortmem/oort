@@ -26,26 +26,26 @@ export const ROLE_VENDOR: Record<AdapterRole, Vendor> = {
   write: 'anthropic',
 };
 
-/** `decide.provider`: a named vendor, or `auto`, whichever has a key (`decideKeyOrder`). */
-export type DecideSetting = 'auto' | DecideProvider;
+/** `decide.provider` as one this version knows. Wiring refuses any other, and doctor reports it. */
+export const decideProviderOf = (provider: string): DecideProvider =>
+  isDecideProvider(provider) ? provider : 'jev';
 
-/** `decide.provider` as a setting this version knows; undefined for any other value. */
-export const decideSettingOf = (provider: string): DecideSetting | undefined =>
-  provider === 'auto' || isDecideProvider(provider) ? provider : undefined;
-
-/**
- * The setting for a command that only talks about keys and wires nothing. A value or a config file
- * that is not valid counts as `auto` here: wiring refuses the value, and doctor reports both.
- */
-export function decideSettingIn(env: Env): DecideSetting {
+/** Who decides, for a command that only talks about keys and wires nothing. */
+export function decideProviderIn(env: Env): DecideProvider {
   try {
     // The home config only, as everywhere: the working directory plays no part.
-    const { decide } = resolveConfig('/', env, { projectConfig: false });
-    return decideSettingOf(decide.provider) ?? 'auto';
+    return decideProviderOf(resolveConfig('/', env, { projectConfig: false }).decide.provider);
   } catch {
-    return 'auto';
+    return 'jev'; // an invalid config: doctor reports it
   }
 }
+
+/**
+ * Whether keys given in code choose Drex: a Nace.AI key and no TypeSafe key. Only those keys count,
+ * never one that was looked for: a key that cannot be read looks like one that is absent.
+ */
+export const choosesDrex = (given: Partial<Record<Provider, string>>): boolean =>
+  Boolean(given.nace) && !given.typesafe;
 
 /**
  * A key that can serve decisions, with the model it reaches: the two are chosen together, so no
@@ -62,18 +62,13 @@ const DREX_OWN_KEY: DecideCandidate = { decider: 'drex', via: 'vendor', provider
 
 /**
  * The keys that may serve decisions, best first. The first one that exists is used, and with none
- * the first vendor here is the one messages ask for.
- *
- * `auto` puts Nace.AI last on purpose: adding a key never moves a setup that already works to
- * another company. Memory text goes to Nace.AI when nothing else can serve, or when a person
- * chooses Drex.
+ * the first vendor here is the one messages ask for. Neither list names the other company: memory
+ * text goes to Nace.AI only when a person chose Drex.
  */
 export function decideKeyOrder(
-  setting: DecideSetting,
+  provider: DecideProvider,
 ): readonly [DecideCandidate, ...DecideCandidate[]] {
-  switch (setting) {
-    case 'auto':
-      return [JEV_OWN_KEY, JEV_OORT_PRO, DREX_OWN_KEY];
+  switch (provider) {
     case 'jev':
       return [JEV_OWN_KEY, JEV_OORT_PRO];
     case 'drex':
@@ -126,8 +121,11 @@ export function keyLookup(env: Env, reader: KeychainReader): StoredKeyLookup {
 }
 
 /** The first key in `decideKeyOrder` that exists. Later ones are not looked for. */
-export async function decideRoute(setting: DecideSetting, lookup: KeyLookup): Promise<DecideRoute> {
-  const order = decideKeyOrder(setting);
+export async function decideRoute(
+  provider: DecideProvider,
+  lookup: KeyLookup,
+): Promise<DecideRoute> {
+  const order = decideKeyOrder(provider);
   for (const candidate of order) {
     const found = await lookup(candidate.provider);
     if (found !== undefined) return { role: 'decide', ...candidate, ...found };
@@ -139,7 +137,7 @@ export async function decideRoute(setting: DecideSetting, lookup: KeyLookup): Pr
 export async function routeFor(
   role: AdapterRole,
   lookup: KeyLookup,
-  decide: DecideSetting,
+  decide: DecideProvider,
 ): Promise<RoleRoute> {
   if (role === 'decide') return decideRoute(decide, lookup);
   const vendor = ROLE_VENDOR[role];
@@ -168,21 +166,22 @@ export const summary = (r: RoleRoute): RouteSummary =>
 export const decideVendorOf = (r: Pick<RouteSummary, 'provider'> | undefined): DecideVendor =>
   r?.provider === DECIDE_VENDORS.drex.key ? DECIDE_VENDORS.drex : DECIDE_VENDORS.jev;
 
-/** Why a Nace.AI key that is set does not decide, and how to make it; undefined when it does. */
+/**
+ * Why a Nace.AI key that is set does not decide, and how to make it; undefined when it does.
+ * `configFile` is the home config, as shown to people.
+ */
 export async function unusedNaceKey(
   route: DecideRoute,
   lookup: KeyLookup,
+  configFile: string,
 ): Promise<string | undefined> {
   if (route.decider === 'drex' || (await lookup('nace')) === undefined) return undefined;
-  const edit = 'set decide.provider to "drex" in ~/.oort/config.json';
-  switch (route.via) {
-    case 'vendor':
-      return `Your Nace.AI key is not used, because your TypeSafe key comes first. To decide with Drex, ${edit}.`;
-    case 'oort':
-      return `Your Nace.AI key is not used, because Oort Pro comes first and decides with Jev. To decide with Drex, ${edit}.`;
-    case 'none':
-      return `Your Nace.AI key is not used, because decide.provider is "jev". To decide with Drex, run \`oort setup\` and choose it, or ${edit}.`;
-  }
+  const why = {
+    vendor: 'your TypeSafe key decides, with Jev',
+    oort: 'Oort Pro decides, with Jev',
+    none: 'a key alone does not choose who decides',
+  }[route.via];
+  return `Your Nace.AI key is not used: ${why}. To decide with Drex, set decide.provider to "drex" in ${configFile}.`;
 }
 
 /** No key serves the vendor the config names, and a Nace.AI key that could decide is set. */
@@ -196,7 +195,7 @@ export class UnusedNaceKeyError extends MissingCredentialError {
 /** Every role's route, without the keys. */
 export async function routeSummaries(
   lookup: KeyLookup,
-  decide: DecideSetting,
+  decide: DecideProvider,
 ): Promise<Record<AdapterRole, RouteSummary>> {
   const out = {} as Record<AdapterRole, RouteSummary>;
   for (const role of ROLES) out[role] = summary(await routeFor(role, lookup, decide));
@@ -208,7 +207,7 @@ export async function routeSummaries(
  * only when its key is set. So a setup that uses one never reads about the other.
  */
 export async function shownVendors(
-  decide: DecideSetting,
+  decide: DecideProvider,
   lookup: KeyLookup,
 ): Promise<readonly Vendor[]> {
   const inEffect = DECIDE_VENDORS[(await decideRoute(decide, lookup)).decider].key;

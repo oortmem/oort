@@ -1,7 +1,7 @@
 import { resolveHome } from '@oortmem/core';
 import {
   decideRoute,
-  decideSettingIn,
+  decideProviderIn,
   keyLookup,
   shownVendors,
   unusedNaceKey,
@@ -11,7 +11,7 @@ import { editHomeSection } from '../home-config.js';
 import { PROVIDERS, PROVIDER_ENV, isProvider, type Provider } from '../keychain.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
-import { Refusal, echo, shown, type Ctx } from '../util.js';
+import { Refusal, configFile, echo, noteWarning, shown, type Ctx } from '../util.js';
 import { clientFor } from './cloud.js';
 
 function providerArg(arg: string, ctx: Ctx): Provider {
@@ -48,7 +48,7 @@ export async function keysSetCommand(arg: string, ctx: Ctx): Promise<number> {
       ? `Stored ${provider} in ${ctx.keychain.where(provider)} (mode 600).\n`
       : `Stored ${provider} in the Keychain (oort.${provider}).\n`,
   );
-  const switched = provider === 'nace' && (await chooseDrexIfNothingElseDecides(ctx));
+  const switched = provider === 'nace' && (await chooseDrex(ctx));
   if (jsonMode(ctx)) {
     emit(ctx, {
       provider,
@@ -61,23 +61,38 @@ export async function keysSetCommand(arg: string, ctx: Ctx): Promise<number> {
   return 0;
 }
 
+/** Says why a Nace.AI key is not used, to people and in the `--json` warnings. */
+function sayUnused(ctx: Ctx, why: string): void {
+  ctx.io.out(`${why}\n`);
+  noteWarning(ctx, 'nace-key-unused', why);
+}
+
 /**
- * After a Nace.AI key is stored: says when it is not used, and why. A home config that names Jev,
- * as an older `oort init` wrote it for everyone, leaves the key unused; with no key for Jev either,
- * nothing can decide, so the config is changed to Drex. Returns whether it was.
+ * Storing a Nace.AI key chooses Drex when nothing else can decide, and only when that is certain: a
+ * store that cannot be read may hold a TypeSafe or Oort key. Returns whether it did.
  */
-async function chooseDrexIfNothingElseDecides(ctx: Ctx): Promise<boolean> {
+async function chooseDrex(ctx: Ctx): Promise<boolean> {
+  const file = configFile(ctx.io.env);
   const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
-  const route = await decideRoute(decideSettingIn(ctx.io.env), lookup);
-  const unused = await unusedNaceKey(route, lookup);
-  if (unused === undefined) return false;
+  const route = await decideRoute(decideProviderIn(ctx.io.env), lookup);
+  if (route.decider === 'drex') return false;
   if (route.via !== 'none') {
-    ctx.io.out(`${unused}\n`);
+    const unused = await unusedNaceKey(route, lookup, file);
+    if (unused !== undefined) sayUnused(ctx, unused);
+    return false;
+  }
+  const problem =
+    (await ctx.keychain.unreadable('typesafe')) ?? (await ctx.keychain.unreadable('oort'));
+  if (problem !== undefined) {
+    sayUnused(
+      ctx,
+      `Your Nace.AI key is not used yet: Oort cannot tell whether you have a TypeSafe or Oort key. ${problem} To decide with Drex, set decide.provider to "drex" in ${file}.`,
+    );
     return false;
   }
   editHomeSection(resolveHome(ctx.io.env), 'decide', { provider: 'drex' });
   ctx.io.out(
-    'Changed decide.provider from "jev" to "drex" in ~/.oort/config.json, because no TypeSafe or Oort key is set. To undo it, set it back to "jev".\n',
+    `Set decide.provider to "drex" in ${file}, because no TypeSafe or Oort key was found: Nace.AI's Drex now decides what to save. To undo it, set it to "jev".\n`,
   );
   return true;
 }
@@ -91,6 +106,14 @@ export async function keysRmCommand(arg: string, ctx: Ctx): Promise<number> {
     return 1;
   }
   ctx.io.out(`Removed ${provider} from ${ctx.keychain.label}.\n`);
+  if (provider === 'nace' && decideProviderIn(ctx.io.env) === 'drex') {
+    const env = PROVIDER_ENV.nace;
+    ctx.io.out(
+      ctx.io.env[env]
+        ? `decide.provider is still "drex", and ${env} is set here, so Drex still decides.\n`
+        : `decide.provider is still "drex" in ${configFile(ctx.io.env)}, so nothing new is saved without a Nace.AI key. To decide with Jev, set it to "jev".\n`,
+    );
+  }
   if (jsonMode(ctx)) emit(ctx, { provider, removed: true, store: ctx.keychain.kind });
   return 0;
 }
@@ -105,7 +128,8 @@ export const keySource = async (provider: Provider, lookup: StoredKeyLookup): Pr
 export async function keysListCommand(opts: { json?: boolean }, ctx: Ctx): Promise<number> {
   const rows: { provider: Provider; envVar: string; source: KeySource }[] = [];
   const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
-  const vendors = await shownVendors(decideSettingIn(ctx.io.env), lookup);
+  const decider = decideProviderIn(ctx.io.env);
+  const vendors = await shownVendors(decider, lookup);
   for (const provider of [...vendors, 'oort'] as const) {
     rows.push({
       provider,
@@ -113,7 +137,13 @@ export async function keysListCommand(opts: { json?: boolean }, ctx: Ctx): Promi
       source: await keySource(provider, lookup),
     });
   }
+  const unused = await unusedNaceKey(
+    await decideRoute(decider, lookup),
+    lookup,
+    configFile(ctx.io.env),
+  );
   if (jsonMode(ctx)) {
+    if (unused !== undefined) noteWarning(ctx, 'nace-key-unused', unused);
     emit(ctx, { keys: rows });
     return 0;
   }
@@ -130,6 +160,7 @@ export async function keysListCommand(opts: { json?: boolean }, ctx: Ctx): Promi
     (s === 'missing' ? ui.yellow : ui.green)(s.padEnd('keychain'.length));
   ctx.io.out(ui.header('keys list'));
   ctx.io.out(ui.kv(rows.map((r) => [r.provider, `${shown(r.source)}  ${ui.dim(where(r))}`])));
+  if (unused !== undefined) ctx.io.out(`${unused}\n`);
   return 0;
 }
 

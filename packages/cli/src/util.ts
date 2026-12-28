@@ -6,8 +6,10 @@ import {
   DISPLAY_UNSAFE_SOURCE,
   Grant,
   MissingCredentialError,
+  decideVendorByEnv,
   grantWrites,
   localGrant,
+  resolveHome,
   scrub,
   type DecideVendor,
   type DecisionController,
@@ -25,7 +27,7 @@ import {
   decideVendorOf,
   type AdapterRole,
 } from './credentials.js';
-import type { Io } from './io.js';
+import type { Env, Io } from './io.js';
 import { PROVIDER_ENV, type Keychain, type Vendor } from './keychain.js';
 import type { CloudClient } from './cloud.js';
 import type { OutputState } from './output.js';
@@ -262,14 +264,14 @@ export interface RemedyOptions {
  * them when absent, with `<provider>`). For decide and write alone it leaves local models out of
  * the list, since they do neither, and says so. `keyStore: false` (no Keychain or credentials
  * file here) names the environment variables instead of `oort keys set` and `oort login`, which
- * would have nowhere to keep the key. Oort Pro is left out where Drex decides: it does not serve
- * Drex, so signing in would move decisions to Jev, or not help.
+ * would have nowhere to keep the key. Oort Pro serves every role but Drex's decisions.
  */
 export function keyRemedy(opts: RemedyOptions = {}): string {
   const c = (s: string): string => (opts.code === false ? s : `\`${s}\``);
   const roles = opts.roles;
   const decider = opts.decider ?? DECIDE_VENDORS.jev;
-  const pro = decider.provider === 'jev';
+  const drex = decider.provider === 'drex' && roles?.includes('decide') === true;
+  const relayed = drex ? roles.filter((r) => r !== 'decide') : roles;
   const local = roles === undefined || roles.some((r) => r === 'embed' || r === 'rerank');
   const vendors =
     roles === undefined ? undefined : [...new Set(roles.map((r) => vendorFor(r, decider)))];
@@ -280,20 +282,20 @@ export function keyRemedy(opts: RemedyOptions = {}): string {
       : vendors === undefined
         ? c('oort keys set <provider>')
         : and(vendors.map((v) => c(`oort keys set ${v}`))),
-    ...(pro
-      ? [
-          opts.keyStore === false
-            ? 'set OORT_API_KEY from oortcloud.dev/account (Oort Pro)'
-            : `${c('oort login')} (Oort Pro)`,
-        ]
-      : []),
+    ...(relayed?.length === 0
+      ? []
+      : [
+          `${opts.keyStore === false ? 'set OORT_API_KEY from oortcloud.dev/account' : c('oort login')} (Oort Pro${drex ? `, for ${and(relayed ?? [])} only` : ''})`,
+        ]),
   ];
   const list =
     parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')}, or ${parts.at(-1)}`;
   if (local) return list;
   const what = and((roles ?? []).filter((r) => r === 'decide' || r === 'write'));
-  const noPro = !pro && roles?.includes('decide') ? ' and Oort Pro does not serve Drex' : '';
-  return `${list}; no local model does ${what} (${c('oort models pull')} covers embed and rerank only)${noPro}, so saving needs ${pro ? 'one of these' : 'it'}`;
+  const needs = drex
+    ? `and Oort Pro does not serve Drex, so saving needs the ${decider.company} key`
+    : 'so saving needs one of these';
+  return `${list}; no local model does ${what} (${c('oort models pull')} covers embed and rerank only)${drex ? ' ' : ', '}${needs}`;
 }
 
 /** The remedy as a sentence: "Run `oort …`, …" or, when it starts with an instruction to set a variable, "Set …". */
@@ -304,7 +306,7 @@ export function remedySentence(opts: RemedyOptions = {}): string {
 
 /** Saving (observe, import, MCP remember) needs all three; local models serve only the first. */
 export const savingNeeds = (decider: DecideVendor = DECIDE_VENDORS.jev): string =>
-  `Saving new memories needs embed, decide (${decider.company}) and write (Anthropic). Local models (\`oort models pull\`) cover only embed (and rerank); decide and write need your own ${decider.company} and Anthropic keys${decider.provider === 'jev' ? ', or Oort Pro' : ''}.`;
+  `Saving new memories needs embed, decide (${decider.company}) and write (Anthropic). Local models (\`oort models pull\`) cover only embed (and rerank); decide and write need your own ${decider.company} and Anthropic keys${decider.provider === 'jev' ? ', or Oort Pro' : '; Oort Pro serves embed and write, not Drex'}.`;
 
 /**
  * Why an adapter is unavailable, for people: a missing key becomes the shared remedy (never
@@ -314,11 +316,11 @@ export function adapterProblem(
   err: Error | undefined,
   role: AdapterRole,
   keyStore = true,
-  decider?: DecideVendor,
 ): string | undefined {
   if (err === undefined) return undefined;
   if (err instanceof MissingCredentialError && !(err instanceof UnusedNaceKeyError)) {
-    return `No ${role} model or key. ${remedySentence({ roles: [role], keyStore, ...(decider !== undefined && { decider }) })}.`;
+    const decider = decideVendorByEnv(err.envVar);
+    return `No ${role} model or key. ${remedySentence({ roles: [role], keyStore, ...(decider && { decider }) })}.`;
   }
   return err.message;
 }
@@ -340,9 +342,7 @@ export function writePath(
   const missing = (['embed', 'decide', 'write'] as const).filter((r) => w[r] === undefined);
   const reasons = [
     ...new Set(
-      missing.map(
-        (r) => adapterProblem(w.unavailable[r], r, keyStore, decider) ?? `No ${r} adapter.`,
-      ),
+      missing.map((r) => adapterProblem(w.unavailable[r], r, keyStore) ?? `No ${r} adapter.`),
     ),
   ];
   const keyed = missing.every((r) => w.unavailable[r] instanceof MissingCredentialError);
@@ -398,12 +398,7 @@ export function degradedHint(
     (w.embed === undefined || (speed === 'full' && w.rerank === undefined))
   ) {
     const role: AdapterRole = w.unavailable.embed !== undefined ? 'embed' : 'rerank';
-    const why = adapterProblem(
-      w.unavailable[role],
-      role,
-      w.keyStore !== false,
-      decideVendorOf(w.routes?.decide),
-    );
+    const why = adapterProblem(w.unavailable[role], role, w.keyStore !== false);
     warn(ctx, 'lexical-only', `lexical-only recall.${why === undefined ? '' : ` ${why}`}`);
   } else if (reported) {
     warn(ctx, 'recall-degraded', `recall degraded (${degraded.join(', ')}).`);
@@ -416,6 +411,10 @@ export function tilde(p: string, home: string): string {
   if (p === home) return '~';
   return p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p;
 }
+
+/** The home config, as shown to people. */
+export const configFile = (env: Env): string =>
+  tilde(path.join(resolveHome(env), 'config.json'), env['HOME'] ?? '');
 
 /** Compact age: 45s, 12m, 3h, 5d, 7mo, 2y. */
 export function age(iso: string, now: Date): string {

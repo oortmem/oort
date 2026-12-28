@@ -25,18 +25,26 @@ import {
 } from '../connectors.js';
 import {
   decideRoute,
-  decideSettingIn,
+  decideProviderIn,
   keyLookup,
   shownVendors,
   unusedNaceKey,
-  type DecideSetting,
 } from '../credentials.js';
 import { editHomeSection } from '../home-config.js';
 import { PROVIDER_ENV, type Vendor } from '../keychain.js';
 import { rememberFacts } from '../remember.js';
 import { emit, jsonMode, nested } from '../output.js';
 import { uiFor, type Ui } from '../ui.js';
-import { Refusal, echo, noteWarning, remedySentence, tilde, withWired, type Ctx } from '../util.js';
+import {
+  Refusal,
+  configFile,
+  echo,
+  noteWarning,
+  remedySentence,
+  tilde,
+  withWired,
+  type Ctx,
+} from '../util.js';
 import type { Wired } from '../wire.js';
 import { describeChange, hostArgs, hostContext } from './connect.js';
 import { importCommand, parseSince, type ImportOutcome } from './import.js';
@@ -155,51 +163,31 @@ const indent = (text: string): string =>
     .map((l) => (l === '' ? l : `  ${l}`))
     .join('\n');
 
-/**
- * Asks who decides, when no key serves the vendor in effect, and changes the home config where it
- * says otherwise. An unset provider already asks for Jev first, so choosing Jev only takes a
- * `drex` out.
- */
+/** The order setup offers them in. The first is the suggested answer, unless Drex is set already. */
+const DECIDERS_OFFERED: readonly DecideProvider[] = ['jev', 'drex'];
+
+/** Asks who decides, when no key serves the vendor in effect, and keeps the answer in the config. */
 async function chooseDecider(
   p: Prompter,
   ctx: Ctx,
-  setting: DecideSetting,
   inEffect: DecideProvider,
 ): Promise<{ chosen: DecideProvider; change?: { what: string; undo: string } }> {
   const chosen = answered(
     await p.select<DecideProvider>(
       'Which model should decide what to save?',
-      [
-        { value: 'jev', label: 'Jev', hint: 'by TypeSafe' },
-        { value: 'drex', label: 'Drex', hint: 'by Nace.AI' },
-      ],
-      inEffect,
+      DECIDERS_OFFERED.map((value) => ({
+        value,
+        label: DECIDE_VENDORS[value].modelName,
+        hint: `by ${DECIDE_VENDORS[value].company}`,
+      })),
+      inEffect === 'drex' ? inEffect : DECIDERS_OFFERED[0]!,
     ),
   );
   if (chosen === inEffect) return { chosen };
-  const file = '~/.oort/config.json';
-  editHomeSection(resolveHome(ctx.io.env), 'decide', {
-    provider: chosen === 'drex' ? 'drex' : undefined,
-  });
-  if (chosen === 'jev') {
-    return {
-      chosen,
-      change: {
-        what: `removed decide.provider "drex" from ${file}`,
-        undo: `set decide.provider to "drex" in ${file}`,
-      },
-    };
-  }
-  return {
-    chosen,
-    change: {
-      what: `set decide.provider to "drex" in ${file}`,
-      undo:
-        setting === 'jev'
-          ? `set decide.provider to "jev" in ${file}`
-          : `remove decide.provider from ${file}`,
-    },
-  };
+  editHomeSection(resolveHome(ctx.io.env), 'decide', { provider: chosen });
+  const setTo = (v: DecideProvider): string =>
+    `set decide.provider to "${v}" in ${configFile(ctx.io.env)}`;
+  return { chosen, change: { what: setTo(chosen), undo: setTo(inEffect) } };
 }
 
 /** Plain lines on stdout; never asks (every question was answered by a flag). */
@@ -495,9 +483,8 @@ export async function setupCommand(
     p.step(2, 'Choose keys');
     const sources = new Map<Vendor, string>();
     const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
-    const setting = decideSettingIn(ctx.io.env);
-    let deciding = await decideRoute(setting, lookup);
-    let vendors = await shownVendors(setting, lookup);
+    let deciding = await decideRoute(decideProviderIn(ctx.io.env), lookup);
+    let vendors = await shownVendors(deciding.decider, lookup);
     for (const provider of vendors) sources.set(provider, await keySource(provider, lookup));
     const missingOf = (vs: readonly Vendor[]): Vendor[] =>
       vs.filter((k) => (sources.get(k) ?? 'missing') === 'missing');
@@ -590,7 +577,7 @@ export async function setupCommand(
       }
     } else if (keys === 'byo') {
       if (deciding.via === 'none' && interactive) {
-        const { chosen, change } = await chooseDecider(p, ctx, setting, deciding.decider);
+        const { chosen, change } = await chooseDecider(p, ctx, deciding.decider);
         if (change !== undefined) done.push(change);
         deciding = await decideRoute(chosen, lookup);
         vendors = await shownVendors(chosen, lookup);
@@ -648,7 +635,7 @@ export async function setupCommand(
         });
         p.info(
           ui.dim(
-            `Recall now embeds and reranks on this machine. Saving new memories still needs the ${DECIDE_VENDORS[deciding.decider].company} and Anthropic keys${deciding.decider === 'jev' ? ' (or Oort Pro)' : ''}.`,
+            `Recall now embeds and reranks on this machine. Saving new memories still needs ${deciding.decider === 'jev' ? 'the TypeSafe and Anthropic keys (or Oort Pro)' : 'the Nace.AI key, and the Anthropic key or Oort Pro'}.`,
           ),
         );
       } catch (e) {
@@ -659,11 +646,11 @@ export async function setupCommand(
       }
     } else {
       p.info(
-        `Skipped. Recall works lexical-only until keys are set (\`oort keys set <provider>\`${deciding.decider === 'jev' ? ', or `oort login` for Oort Pro' : ''}), or local models are pulled (\`oort models pull\`).`,
+        `Skipped. Recall works lexical-only until keys are set (\`oort keys set <provider>\`, or \`oort login\` for Oort Pro), or local models are pulled (\`oort models pull\`).`,
       );
     }
 
-    const unused = await unusedNaceKey(deciding, lookup);
+    const unused = await unusedNaceKey(deciding, lookup, configFile(ctx.io.env));
     if (unused !== undefined) p.info(deciding.via === 'none' ? ui.warn(unused) : ui.info(unused));
 
     // 3. Connect.

@@ -125,12 +125,7 @@ function recallWarnings(
   if (refused !== undefined) {
     out.push({ code: 'recall-degraded', message: `recall degraded. ${refused.message}` });
   } else if (missing !== undefined) {
-    const why = adapterProblem(
-      e.unavailable[missing],
-      missing,
-      e.keyStore,
-      decideVendorOf(e.routes.decide),
-    );
+    const why = adapterProblem(e.unavailable[missing], missing, e.keyStore);
     out.push({
       code: 'lexical-only',
       message: `lexical-only recall.${why === undefined ? '' : ` ${why}`}`,
