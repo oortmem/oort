@@ -71,7 +71,7 @@ Every command except `oort hook`, `oort mcp` and a foreground `oort serve` takes
 `OORT_OUTPUT=json`) and prints one `oort.v1` envelope on stdout. That is the contract for
 Python today and for any other language. See [cli-and-python.md](cli-and-python.md).
 
-## Not in 0.11.0
+## Not in 0.12.0
 
 - A TypeScript `remote` mode. `oort serve --listen` (service mode) and the Python client's
   `mode="remote"` ship in 0.7.0; the TypeScript SDK has `local` and `cloud` only.
@@ -86,8 +86,8 @@ Python today and for any other language. See [cli-and-python.md](cli-and-python.
   `judge.list` work in both modes from 0.11.0.
 - Judgments in the Python client's cloud mode: it keeps them local only (`local-only`). The
   TypeScript SDK, the CLI and the MCP server send `place`, `near` and `within` to Oort Cloud from
-  0.11.0, and the Python client does from the next release (in 0.11.0 its cloud mode refuses them
-  with `local-only`).
+  0.11.0, and the Python client does from 0.12.0 (before that its cloud mode refuses them with
+  `local-only`).
 - `store.vectorIndex: 'auto'` choosing the RaBitQ index. `rabitq` (0.10.0 or newer) is opt-in;
   `auto` never builds it. Its native engine ships for macOS arm64 and Linux x64 and arm64 (glibc);
   anywhere else the same index runs in TypeScript.

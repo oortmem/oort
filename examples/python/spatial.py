@@ -2,7 +2,7 @@ from oortmem import Oort
 from oortmem.types import NearQuery, Place, Pose
 
 # A robot's memory of a site: each fact is remembered with where it was seen. The same code runs
-# on the local engine (0.9.0 or newer) and, from the next release, on Oort Cloud.
+# on the local engine (0.9.0 or newer) and on Oort Cloud (0.12.0 or newer).
 with Oort() as oort:
     seen = [
         ("The red toolbox is on shelf A1.", Place(node_id="site:hq/room:A/shelf:A1", map_id="hq", pose=Pose(x=1, y=1))),
