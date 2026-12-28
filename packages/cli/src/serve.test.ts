@@ -304,7 +304,7 @@ describe('oort serve', () => {
       expect(lastPrompt(s)).toEqual({ outcome: 'error', daemon: true });
     }
     const line =
-      'Oort memory has not been working: the last 3 prompts got no memories (SyntaxError). To find out why, run: oort doctor';
+      'Oort memory has not been working: the last 3 prompts got no memories because of an error (SyntaxError). To find out why, run: oort doctor';
     expect(told).toEqual(['', '', JSON.stringify({ systemMessage: line }), '']);
     const start = await oort(s, ['hook', 'SessionStart'], {
       input: JSON.stringify({ session_id: 's-next', cwd: s.cwd, source: 'startup' }),
@@ -331,7 +331,7 @@ describe('oort serve', () => {
     expect(r.stdout).toContain('To turn memory back on, run: oort update');
   });
 
-  it('serve.a-stop-that-fails-beside-a-warm-daemon-is-told-at-the-next-start (CON-214)', async () => {
+  it('serve.a-stop-that-fails-beside-a-warm-daemon-is-told-once-in-each-session (CON-214)', async () => {
     const s = sandbox();
     await seed(s, [memory({ embedding: new Int8Array(512).fill(3) })]);
     await startServe(s);
@@ -340,27 +340,54 @@ describe('oort serve', () => {
       db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(version));
       db.close();
     };
-    const start = (session: string) =>
-      oort(s, ['hook', 'SessionStart'], {
-        input: JSON.stringify({ session_id: session, cwd: s.cwd, source: 'startup' }),
+    const run = async (event: string, session: string, more: Record<string, unknown> = {}) => {
+      const r = await oort(s, ['hook', event], {
+        input: JSON.stringify({
+          session_id: session,
+          cwd: s.cwd,
+          transcript_path: '/none',
+          stop_hook_active: false,
+          prompt: 'which port does the auth service use?',
+          ...more,
+        }),
       });
+      expect(r.exitCode).toBe(0);
+      return JSON.parse(r.stdout || '{}') as Record<string, unknown>;
+    };
+    expect(await run('SessionStart', 's-1', { source: 'startup' })).not.toHaveProperty(
+      'systemMessage',
+    );
     schema(SCHEMA_VERSION + 1);
-    // The daemon has the store open and answers; Stop opens it itself, and cannot.
-    const stop = await oort(s, ['hook', 'Stop'], {
-      input: JSON.stringify({ session_id: 's-1', cwd: s.cwd, transcript_path: '/none' }),
-    });
-    expect([stop.exitCode, stop.stdout]).toEqual([0, '']);
-    const told = await start('s-2');
-    const served = fs
+    // The daemon has the store open and answers; Stop opens it itself, and cannot. An open session
+    // hears it from that Stop: only `systemMessage`, since anything more makes Claude go on.
+    const stop = await run('Stop', 's-1');
+    expect(Object.keys(stop)).toEqual(['systemMessage']);
+    expect(stop['systemMessage']).toContain('Oort is not saving new turns: a newer Oort upgraded');
+    expect(stop['systemMessage']).toContain('run: oort update');
+    // Once: not at the session's next prompt, Stop or start.
+    expect(await run('UserPromptSubmit', 's-1')).not.toHaveProperty('systemMessage');
+    expect(await run('Stop', 's-1')).toEqual({});
+    expect(await run('SessionStart', 's-1', { source: 'resume' })).not.toHaveProperty(
+      'systemMessage',
+    );
+    const lines = fs
       .readFileSync(path.join(s.oortHome, 'logs', 'hooks.log'), 'utf8')
+      .trim()
       .split('\n')
-      .find((l) => l.includes('"event":"SessionStart"'));
-    expect(served).toContain('"daemon":1');
-    expect(told.stdout).toContain('Oort is not saving new turns: a newer Oort upgraded');
-    expect(told.stdout).toContain('run: oort update');
+      .map((l) => JSON.parse(l) as { event: string; counts: Record<string, number> });
+    const served = lines.filter((l) => /^(UserPromptSubmit|SessionStart)$/.test(l.event));
+    expect(served.map((l) => l.counts['daemon'])).toEqual([1, 1, 1]);
+
+    // A session that starts now hears it at its start, and not again from its Stop.
+    expect(await run('SessionStart', 's-2', { source: 'startup' })).toMatchObject({
+      systemMessage: stop['systemMessage'],
+    });
+    expect(await run('Stop', 's-2')).toEqual({});
     // The store is readable again: the old failure is not repeated.
     schema(SCHEMA_VERSION);
-    expect((await start('s-3')).stdout).not.toContain('not saving');
+    expect(await run('SessionStart', 's-3', { source: 'startup' })).not.toHaveProperty(
+      'systemMessage',
+    );
   });
 
   it('serve.socket-is-0600-in-a-private-directory-and-never-tcp', async () => {

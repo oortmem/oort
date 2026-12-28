@@ -35,7 +35,8 @@ import {
  * handler resolves `{ stdout, exitCode: 0 }`, catches every error, and writes
  * exactly one line to the hook log. Context reaches Claude through
  * `hookSpecificOutput.additionalContext` on UserPromptSubmit and SessionStart;
- * Stop prints nothing, since any Stop output would make Claude keep going.
+ * Stop returns nothing, since context from a Stop makes Claude keep going (the CLI may add a
+ * `systemMessage` for the person, which does not).
  */
 
 export type HookEvent = 'UserPromptSubmit' | 'Stop' | 'SessionStart' | 'drain';

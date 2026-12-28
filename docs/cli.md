@@ -1562,7 +1562,13 @@ importing runs meanwhile, the import leaves that session's other turns to the
 hook, so none is saved twice, and prints `Left 57 observations to the Stop hook:
 1 session went on while this ran.` (with `--json`: `imported.leftToHook`, `{
 "sessions", "observations" }`). A turn whose save failed waits for the next
-import, not for the hook.
+import, not for the hook. Run only one import at a time: two at once can save
+the same turns twice.
+
+It is refused (`refused`, exit 2) before it saves anything when the Claude Code
+hooks run Oort 0.11.0 or older, or a version it cannot read: turns of an open
+session could be lost. The message names the command that updates the hooks.
+`--estimate-only` still works.
 
 The first Ctrl-C while it observes stops after the observation in progress
 (`Stopping after the observation in progress …`): each session's cursor is

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { ACCOUNT_URL } from './relay.js';
 import { sessionSource, withSystemMessage } from './update-check.js';
 
 /**
@@ -8,7 +9,7 @@ import { sessionSource, withSystemMessage } from './update-check.js';
  * `systemMessage` line, which Claude Code shows to the person and keeps out of the model's context.
  *
  * The hook log is the only state: which session was told, and whether a failure repeats. Neither
- * needs the store. Imports Node built-ins only until there is something to tell, since the hook
+ * needs the store. Imports next to nothing until there is something to tell, since the hook
  * client (`main.ts`) loads it after an answer from `oort serve`.
  */
 
@@ -24,6 +25,36 @@ const RECENT_MS = 24 * 60 * 60_000;
 const TAIL_BYTES = 64 * 1024;
 
 const FIND_OUT = 'To find out why, run: oort doctor';
+const FIND_MORE = 'To find out more, run: oort doctor';
+const SIGN_IN = 'To sign in, run: oort login';
+const CHECK_PLAN = `To check your plan, go to: ${ACCOUNT_URL}`;
+
+/** Why a run failed, for the person: words that follow "because", and the next step that fits. */
+interface Reason {
+  because: string;
+  next: string;
+}
+
+/** By the code a hook log line carries (`errorCode`), or by its outcome when it has none. */
+const REASONS: readonly (readonly [code: RegExp, because: string, next: string])[] = [
+  [/^CLOUD_NOT_SET_UP$/, 'this machine is not signed in to Oort Cloud', SIGN_IN],
+  [/^OortCloudError:unauthorized\b/, 'you are signed out of Oort Cloud', SIGN_IN],
+  [
+    /^OortCloudError:(payment-required|not-enabled)\b/,
+    'your Oort Cloud plan is not active',
+    CHECK_PLAN,
+  ],
+  [/^OortCloudError:rate-limit\b/, 'your Oort Cloud plan has reached a limit', CHECK_PLAN],
+  [/^(OortCloudError:(network|busy)\b|cloud$)/, 'Oort Cloud did not answer', FIND_MORE],
+  [/^degraded:busy$/, 'the store was locked', FIND_MORE],
+  [/^deadline$/, 'they took too long', FIND_MORE],
+];
+
+function reasonFor(code: string): Reason {
+  const known = REASONS.find(([pattern]) => pattern.test(code));
+  if (known === undefined) return { because: `of an error (${code})`, next: FIND_OUT };
+  return { because: known[1], next: known[2] };
+}
 
 /** `saves`: only saving fails, while an `oort serve` that has the store open still recalls. */
 function wireFailureText(f: WireFailure, current: string, saves: boolean): string {
@@ -129,17 +160,18 @@ function verdict(l: LogLine): 'failed' | 'ok' | 'neutral' {
   return 'ok';
 }
 
-export interface RepeatedFailure {
-  event: string;
-  /** What failed, for the person: one sentence without its full stop. */
+interface RepeatedFailure {
+  /** What failed and why, for the person: one sentence without its full stop. */
   text: string;
+  /** The whole line for the person, with the next step. */
+  message: string;
 }
 
-const LOST: Record<string, (why: string) => string> = {
-  UserPromptSubmit: (why) => `the last ${REPEATED} prompts got no memories (${why})`,
-  Stop: (why) => `the last ${REPEATED} saves failed (${why}), so new turns are not saved yet`,
-  drain: (why) => `the last ${REPEATED} saves failed (${why}), so new turns are not saved yet`,
-  SessionStart: (why) => `the last ${REPEATED} sessions started without memories (${why})`,
+const LOST: Record<string, string> = {
+  UserPromptSubmit: `the last ${REPEATED} prompts got no memories`,
+  Stop: `the last ${REPEATED} saves failed`,
+  drain: `the last ${REPEATED} saves failed`,
+  SessionStart: `the last ${REPEATED} sessions started without memories`,
 };
 
 /** The events that save turns; each opens the store itself, whatever `oort serve` has open. */
@@ -155,7 +187,7 @@ const isFailedStart = (l: LogLine): boolean => l.outcome === 'cli-error' && l.er
  */
 function repeatedFailure(home: string, all: LogLine[], now: number): RepeatedFailure | undefined {
   const lines = all.filter((l) => now - l.ts <= RECENT_MS);
-  for (const [event, text] of Object.entries(LOST)) {
+  for (const [event, lost] of Object.entries(LOST)) {
     let failed = 0;
     let newest: LogLine | undefined;
     for (const l of lines) {
@@ -166,49 +198,49 @@ function repeatedFailure(home: string, all: LogLine[], now: number): RepeatedFai
       if (NOT_OPENED.test(l.outcome) && !(SAVES.includes(event) && isFailedStart(l))) break;
       newest ??= l;
       if (++failed < REPEATED) continue;
-      const why =
-        newest.error ??
-        (isCloudFailure(newest)
-          ? 'Oort Cloud did not answer in time'
-          : newest.outcome === 'degraded:busy'
-            ? 'the store was locked'
-            : newest.outcome);
-      return { event, text: text(why) };
+      const code = newest.error ?? (isCloudFailure(newest) ? 'cloud' : newest.outcome);
+      const { because, next } = reasonFor(code);
+      const text = `${lost} because ${because}`;
+      return { text, message: `Oort memory has not been working: ${text}. ${next}` };
     }
   }
-  const why = heldTooLong(home, lines, now);
-  if (why === undefined) return undefined;
-  return {
-    event: 'drain',
-    text: `Oort Cloud has not taken new turns for over a day (${why}); they wait on this machine until it does`,
-  };
+  const held = heldQueue(home, lines);
+  if (held === undefined || now - held.since.getTime() <= RECENT_MS) return undefined;
+  const text = `Oort has not saved new turns for over a day because ${held.because}`;
+  return { text, message: `${text}. They wait on this machine. ${held.next}` };
 }
 
-/** Why Oort Cloud holds the queue (`OortCloudError` kinds), once its oldest turn has waited a day. */
-function heldTooLong(home: string, lines: LogLine[], now: number): string | undefined {
+/** Turns that wait because nothing can be saved right now (`holdQueue`), as the last drain found. */
+export interface HeldQueue extends Reason {
+  /** When the oldest of them was queued. */
+  since: Date;
+  /** The code the drain logged, such as `OortCloudError:unauthorized:401`. */
+  error?: string;
+}
+
+export function heldQueue(home: string, lines = newestLines(home)): HeldQueue | undefined {
   const l = lines.find(
     (l) => l.event === 'drain' && (l.outcome === 'held' || verdict(l) !== 'neutral'),
   );
   if (l?.outcome !== 'held') return undefined;
+  let oldest = '';
   try {
     const dir = path.join(home, 'queue');
-    const old = fs.readdirSync(dir).some((name) => {
-      if (!name.endsWith('.jsonl')) return false;
-      const [first = ''] = fs.readFileSync(path.join(dir, name), 'utf8').split('\n', 1);
-      const { queuedAt } = JSON.parse(first) as { queuedAt?: string };
-      return now - Date.parse(queuedAt ?? '') > RECENT_MS;
-    });
-    if (!old) return undefined;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.jsonl')) continue;
+      // A quote inside a turn's text is escaped, so this only matches the line's own key.
+      const text = fs.readFileSync(path.join(dir, name), 'utf8');
+      for (const [, at = ''] of text.matchAll(/"queuedAt":"([^"\\]{1,40})"/g)) {
+        if (oldest === '' || at < oldest) oldest = at;
+      }
+    }
   } catch {
-    return undefined; // The queue was drained or replaced meanwhile.
+    // The queue was drained or replaced meanwhile.
   }
-  const why: [RegExp, string][] = [
-    [/^CLOUD_NOT_SET_UP$/, 'it is not set up on this machine'],
-    [/:unauthorized/, 'you are signed out'],
-    [/:(payment-required|not-enabled|rate-limit)/, 'your plan or its limit'],
-    [/:(network|busy)/, 'it did not answer'],
-  ];
-  return why.find(([kind]) => kind.test(l.error ?? ''))?.[1] ?? 'its last save failed';
+  const since = new Date(oldest);
+  if (Number.isNaN(since.getTime())) return undefined;
+  const { error } = l;
+  return { since, ...(error !== undefined && { error }), ...reasonFor(error ?? 'held') };
 }
 
 /** The newest Stop or drain, when it could not open memory. */
@@ -321,25 +353,30 @@ export function inputSession(stdin: string | undefined): string | undefined {
 /** The log event that records that a session was told. */
 const NOTICE = 'notice';
 
-function wasTold(home: string, session: string): boolean {
-  return [logFile(home), `${logFile(home)}.1`].some((file) => {
+/** What `session` was told so far: the outcomes of its notice lines, `told:<what>`. */
+function toldSoFar(home: string, session: string): string[] {
+  return [logFile(home), `${logFile(home)}.1`].flatMap((file) => {
     try {
       return fs
         .readFileSync(file, 'utf8')
         .split('\n')
-        .some((l) => l.includes(`"event":"${NOTICE}"`) && l.includes(`"session":"${session}"`));
+        .filter((l) => l.includes(`"event":"${NOTICE}"`) && l.includes(`"session":"${session}"`))
+        .map((l) => parseLine(l)?.outcome ?? 'told');
     } catch {
-      return false;
+      return [];
     }
   });
 }
 
 /**
  * `stdout` with the line for the person added when memory is not working, else `stdout` as is.
- * SessionStart always says that memory is off, or that saving is (never on `compact`, which goes on
- * with the same session). A failure that repeats, and any failure at a prompt, is told once per
- * session, which the log alone shows. Call it for every SessionStart, and for a prompt only when
- * its run failed: a prompt that worked reads nothing. Never throws.
+ * Call it for every SessionStart and Stop, and for a prompt only when its run failed: a prompt that
+ * worked reads nothing. A session is told once, which the log alone shows. The one exception is
+ * memory being off: every SessionStart says so (never on `compact`, which goes on with the same
+ * session), unless a save already named that cause. Never throws.
+ *
+ * A Stop speaks for a session that stays open: `oort serve` can answer its prompts from the store
+ * it has open while nothing is saved. `systemMessage` alone does not make Claude go on.
  */
 export async function failureNotice(
   stdout: string,
@@ -354,22 +391,27 @@ export async function failureNotice(
 ): Promise<string> {
   try {
     const start = run.event === 'SessionStart';
-    if (!start && run.event !== 'UserPromptSubmit') return stdout;
+    if (!start && !['UserPromptSubmit', 'Stop'].includes(run.event)) return stdout;
     if (start && sessionSource(run.stdin) === 'compact') return stdout;
     const now = run.now ?? Date.now();
-    const lines = run.failure === undefined ? newestLines(run.home) : [];
-    const saves = run.failure === undefined ? await saveFailure(run.home, lines, now) : undefined;
-    const failure = run.failure ?? saves;
+    // A Stop only saves: its own failure is the newest line of the log, which it reads.
+    const off = run.event === 'Stop' ? undefined : run.failure;
+    const lines = off === undefined ? newestLines(run.home) : [];
+    const saves = off === undefined ? await saveFailure(run.home, lines, now) : undefined;
+    const failure = off ?? saves;
     const repeated = failure === undefined ? repeatedFailure(run.home, lines, now) : undefined;
-    let message: string;
-    if (failure !== undefined) {
-      message = wireFailureText(failure, run.current, saves !== undefined);
-    } else if (repeated !== undefined) {
-      message = `Oort memory has not been working: ${repeated.text}. ${FIND_OUT}`;
-    } else return stdout;
+    const message =
+      failure === undefined
+        ? repeated?.message
+        : wireFailureText(failure, run.current, saves !== undefined);
+    if (message === undefined) return stdout;
     const session = inputSession(run.stdin);
-    if (session === undefined ? !start : !(start && failure) && wasTold(run.home, session)) {
-      return stdout;
+    if (session === undefined) {
+      if (!start) return stdout;
+    } else {
+      const before = toldSoFar(run.home, session);
+      const again = start && off !== undefined && !before.includes(`told:saves:${off.reason}`);
+      if (before.length > 0 && !again) return stdout;
     }
     const told = withSystemMessage(stdout, message);
     if (told === undefined) return stdout;
@@ -379,12 +421,12 @@ export async function failureNotice(
         event: NOTICE,
         session,
         project: null,
-        outcome: `told:${failure?.reason ?? 'repeated'}`,
+        outcome: `told:${saves === undefined ? '' : 'saves:'}${failure?.reason ?? 'repeated'}`,
         counts: {},
         timings: {},
       });
-      // With no log to write to, every prompt would say it again: say nothing instead.
-      if (!start && !wasTold(run.home, session)) return stdout;
+      // With no log to write to, every prompt and Stop would say it again: say nothing instead.
+      if (!start && toldSoFar(run.home, session).length === 0) return stdout;
     }
     return told;
   } catch {

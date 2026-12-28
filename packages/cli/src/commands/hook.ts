@@ -289,8 +289,8 @@ export interface HookRunOptions {
  * the hook log and swallowed. A store locked by another writer (a drain) makes
  * the open or a write fail after 250 ms: stdout is then empty and the log
  * records `degraded:busy`. A deadline exits 0 with empty stdout should
- * anything hang. When memory cannot be opened, or keeps failing, SessionStart
- * and the next prompt tell the person so (`failureNotice`).
+ * anything hang. When memory cannot be opened, or keeps failing, SessionStart,
+ * Stop and the next prompt tell the person so (`failureNotice`).
  */
 export async function hookCommand(
   event: string,
@@ -394,7 +394,7 @@ export async function hookCommand(
       log(ctx, w, event, 'cli-error', { session, error });
     }
   }
-  if (event === 'SessionStart' || (event === 'UserPromptSubmit' && failed)) {
+  if (event === 'SessionStart' || event === 'Stop' || (event === 'UserPromptSubmit' && failed)) {
     stdout = await failureNotice(stdout, {
       event,
       stdin: input,

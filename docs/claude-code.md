@@ -58,21 +58,21 @@ See `docs/cli.md` for `oort cloud import`, which uploads the memories you alread
 
 A hook never blocks Claude Code: whatever goes wrong, it exits 0. So that an outage does not go
 unnoticed, you get one line in the session (`systemMessage`: Claude Code shows it to you and keeps
-it out of the model's context). SessionStart shows it, or the next prompt when it starts during a
-session. A session's prompts show it at most once. A session you resume says again that memory is
-off, but not that hooks keep failing.
+it out of the model's context). SessionStart shows it, or the next hook that fails when it starts
+during a session. Each session is told once. Only when memory is off altogether does a session you
+resume say so again.
 
-`oort serve` can go on answering prompts from the store it has open while saving fails. The line
-then says that Oort is not saving new turns, at the next session start after one such Stop, once the
-store itself confirms the cause.
+`oort serve` can go on answering prompts from the store it has open while saving fails. An open
+session then hears from its Stop hook that Oort is not saving new turns, and a new one at its start.
+One failed Stop is enough when the store itself confirms the cause. The line from a Stop does not
+make Claude continue.
 
 | What happened | The line says to run |
 | --- | --- |
 | A newer Oort upgraded your memory store, and the Oort your hooks run cannot read it | `oort update` |
 | The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
 | The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
-| The last three prompts, session starts or saves all failed, within a day | `oort doctor` |
-| Oort Cloud has not taken new turns for over a day (no Oort key here, signed out, your plan or its limit, or no answer) | `oort doctor` |
+| The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, else `oort doctor` |
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
 `outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code
@@ -91,7 +91,13 @@ or class name. It never holds an error's message.
 - Oort 0.11.0 and older kept no record of the turns a Stop left, so the import skips those.
 
 You can go on working while an import runs. When a session's Stop hook runs meanwhile, the import
-leaves that session's other turns to the hook, says how many, and nothing is saved twice.
+leaves that session's other turns to the hook, says how many, and nothing is saved twice. Run only
+one import at a time: two at once can save the same turns twice.
+
+The import stops before it saves anything when your hooks run Oort 0.11.0 or older, because turns of
+an open session could then be lost, and names the command that updates them. It does the same when it
+cannot read which version they run. `--estimate-only` still works. It looks at the hooks in your
+user settings and at the Oort plugin, not at hooks in a project's own `.claude/settings.json`.
 
 Claude Code deletes transcripts after 30 days unless you change its `cleanupPeriodDays`, so import
 soon after a long outage.
