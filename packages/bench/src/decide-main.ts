@@ -84,8 +84,11 @@ export async function decisionsMain(argv: string[]): Promise<number> {
     model,
     fetch: meteredFetch(),
   });
-  // One unscored call first: it opens the connection, and a refused key stops here.
-  await askRows(controller, rows.slice(0, 1), { run: 0, concurrency: 1 });
+  // One unscored call first: it opens the connection, and what would void the run stops here.
+  const first = await askRows(controller, rows.slice(0, 1), { run: 0, concurrency: 1 });
+  const refused = first.answers[0]?.error;
+  if (refused !== undefined) throw new Error(`the first call failed (${refused})`);
+  if (first.info.models.length === 0) throw new Error('the first answer does not name its model');
   const answers: RowAnswer[] = [];
   const infos: RunInfo[] = [];
   for (let run = 1; run <= runs; run++) {

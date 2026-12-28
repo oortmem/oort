@@ -8,7 +8,7 @@ How often the decision model Oort uses today ends or overwrites a memory that is
 | ------------- | ------------------------------------------------------------------------------------------- |
 | Model         | `jev-latest`, which answered as `jev-1.14.0`                                                |
 | Client        | `@oortmem/decide-jev` 0.11.0, `@typesafe-ai/sdk` 0.7.0 with its default timeout and retries |
-| Runs          | 5 runs of 466 rows, 6 calls at a time, 13 to 16 seconds a run, no failed or repeated call   |
+| Runs          | 5 runs of 466 rows, 6 calls at a time, no failed or repeated call                           |
 | Input tokens  | 364,467 a run: 651 per turn, 811 per reconcile call, on average                             |
 | Latency       | Not measured. The machine's load average was 209 to 237 on 10 cores. Rerun when it is idle  |
 | Saved answers | `../eval/decisions/results/jev-1.14.0.jsonl`                                                |

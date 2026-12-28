@@ -116,10 +116,11 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
     const of = (m: string): number[] =>
       scored.flatMap((x) => (x.row.kind === kind ? (x.metrics[m] ?? []) : []));
     const ms = of('ms');
+    const tokens = of('inputTokens');
     return [
       kind,
-      String(of('inputTokens').length),
-      mean(of('inputTokens')).toFixed(0),
+      String(scored.filter((x) => x.row.kind === kind).length),
+      tokens.length === 0 ? '-' : mean(tokens).toFixed(0),
       ...(h.latencyNotMeasured === undefined
         ? [50, 95, 100].map((p) => percentile(ms, p).toFixed(0))
         : ['-', '-', '-']),

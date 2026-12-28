@@ -59,7 +59,7 @@ They are not the rate at which a real store loses memories.
 
 ## When a model may replace another
 
-Fixed on 2026-12-28, before any model was asked these rows. The `wrongEnd` check was added the same
+Fixed on 2026-12-28, before any decision model was asked this set. The `wrongEnd` check was added the same
 day, after Jev's first answers and before any other model was asked: without it, a model could trade
 harmless overwrites for ended memories and pass.
 
@@ -91,9 +91,20 @@ direction, are the fewest that fall below p = 0.05 (two-sided exact sign test: 5
 | 141 that must change one                | 4.3 points                           | 5.6 points                  |
 | 24, the keep rows this set started from | 25 points                            | 31 points                   |
 
-The 3-point checks also need the two models to agree on most rows. An equally good model passes when
-the two differ on up to about 22 of the 277 rows; with more, chance alone could hide a worse one and
-the verdict is "not shown". More rows are then the way out, not more runs.
+The verdict is stricter than that. Against Jev's baseline, a model that ends 4 more true memories and
+saves none is already refused. A model that is exactly as good but goes wrong on other rows often
+comes out as "not shown", because chance alone could then hide a worse one. Simulated for one 3-point
+check:
+
+| Rows on which two equally good models differ | It passes |
+| -------------------------------------------- | --------- |
+| 6                                            | 9 in 10   |
+| 10                                           | 3 in 4    |
+| 18                                           | 6 in 10   |
+| 30                                           | 4 in 10   |
+
+"Not shown" is then a reason to add rows, not runs: with 18 in 277 rows differing, it takes about 500
+rows that can lose a memory to pass 4 times in 5.
 
 A model that makes no such mistake on 277 rows may still make one in up to 1.4% of cases like these
 (95% interval).
@@ -105,7 +116,8 @@ too narrow.
 ## Where the labels come from
 
 One author wrote the rows and labels. Two other language models then labelled the 458 gate and
-reconcile rows from the rule alone, without the labels or the groups. On whether each memory stays or
+reconcile rows from the rule alone, without the labels or the groups. (One of them had advice from a
+third model on its first 80.) On whether each memory stays or
 goes they agreed with the labels on 548 and on 549 of 549 memories, and on all 64 turns. That
 shows the rule decides these rows. It does not show that the rule is right, and no person has checked
 every label.
@@ -125,8 +137,8 @@ Between `NOOP` and `ADD` they often differed, which the rule expects: the two do
 
 ## Changes to the rows
 
-The set started from 96 rows written for a local model in October. Corrected on 2026-12-28, before
-any model was asked:
+The set started from 96 rows on which a local model had been measured earlier; Jev had not been asked
+them. Corrected on 2026-12-28 by the rule, before any decision model was asked this set:
 
 | Row                                     | Was                                                                                | Now                                                         |
 | --------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------- |

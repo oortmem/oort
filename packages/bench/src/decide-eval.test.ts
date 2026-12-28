@@ -464,6 +464,19 @@ describe('asking', () => {
     expect(renderReport(s, rows)).toContain('Latency not measured');
   });
 
+  it('decisions.latency-from-an-idle-machine', async () => {
+    let i = 0;
+    // 64 gate calls at 1 to 64 ms; the rest at 5 ms.
+    const answers = (await answersOf(oracle)).map((a) => ({
+      ...a,
+      ms: a.store === undefined ? 5 : ++i,
+    }));
+    const out = renderReport(finish(header(), answers), rows);
+    expect(out).toMatch(/\| gate \| 64 \| - \| 32 \| 61 \| 64 \|/);
+    expect(out).toMatch(/\| reconcile \| 394 \| - \| 5 \| 5 \| 5 \|/);
+    expect(out).not.toContain('Latency not measured');
+  });
+
   it('decisions.one-model-per-saved-file', async () => {
     const two = header({ models: ['jev-1.14.0', 'jev-1.16.0'] });
     expect(() => finish(two, [])).toThrow(/expected one model/);
