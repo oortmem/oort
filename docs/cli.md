@@ -2852,6 +2852,9 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    memories meanwhile. One command rewrites at most 64 later memories; any later still that holds
    a value is named.
 
+A later memory is one written after the forgotten one. A turn saved late can have put it in front
+in the chain, as history; it is checked in the same way.
+
 What turns saved late said about those later memories (`late-text` in their decisions) is dropped
 with no model call, whether or not it holds a value. When another write changes such a memory
 meanwhile it is dropped again, and a memory that keeps changing is named.

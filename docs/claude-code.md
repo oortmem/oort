@@ -293,10 +293,12 @@ fact was never right) and add. The call count does not change: one reconcile cal
 A turn can still arrive late (an import, a save tried again, a queued drain). A memory keeps the
 text of the newest turn, by when each turn was said:
 
-- An older turn that changed the fact is kept as history, in front of the newer one.
+- An older turn that changed the fact is kept as history, in front of the newer one. It is written
+  without the newer one, and the version before it ends where it starts.
 - An older turn that refines or corrects the memory leaves it as it is. What the turn said goes in
   the memory's decisions (`late-text`, under `refine` or `correct`): the last 8, with
-  `late-dropped` counting the rest. The outcome is `skipped`, with the reason `late`.
+  `late-dropped` counting the rest. The outcome is `skipped`, with the reason `late`. If other
+  writes keep changing the memory meanwhile, the save fails and the turn is saved again later.
 
 When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
 already says it. It is never later than the save, so a clock that runs ahead does not hold back the

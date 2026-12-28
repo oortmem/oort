@@ -329,6 +329,10 @@ async function withoutLateTexts(
  * can say it in words that name no value. When such a memory changes meanwhile they are dropped
  * again from what it is then; one that keeps changing is reported as `changed`.
  *
+ * A later memory can also be in front of the forgotten one: a turn saved late, kept as history. An
+ * earlier version of Oort gave the writer the forgotten one as its prior. It is checked, rewritten
+ * or named in the same way.
+ *
  * Before anything changes, feedback about the memory is removed at every address
  * (`purgeFeedbackFor`; `FeedbackPurgeError` when a row could not be), and predictions that
  * cite a forgotten judgment are purged.
