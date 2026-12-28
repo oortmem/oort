@@ -1273,7 +1273,8 @@ optional: without it, the hooks work exactly as before.
   version needs a schema migration, `oort serve --detach` and
   `oort serve status` say so and point to `oort doctor`, which migrates the
   store and lets the hooks try the daemon again straight away. When a newer
-  Oort upgraded the store, the daemon does not start and names `oort update`.
+  Oort upgraded the store, the daemon does not start: `oort serve` names
+  `oort update`, and with `--detach` that line is in `serve.log`.
 - **Same answer.** The daemon runs the same handlers, so it injects the same
   `<oort-memory>` block with the same scrubbing, and it writes the same hook
   log lines, with `"daemon": 1` in `counts`. Like the in-process hook, it does
