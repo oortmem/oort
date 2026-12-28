@@ -20,6 +20,7 @@
   "dependencies": {
     "@huggingface/tokenizers": "0.2.0",
     "@oortmem/core": "workspace:*",
+    "@oortmem/decide-jev": "workspace:*",
     "@oortmem/embed-voyage": "workspace:*",
     "@oortmem/local-models": "workspace:*",
     "@oortmem/rerank-voyage": "workspace:*",
