@@ -1,8 +1,9 @@
+import * as path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import type { MemoryWriter } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
-import { fakeIo, harness, writeTranscript, type Harness } from '../test/helpers.js';
+import { data, fakeIo, harness, writeTranscript, type Harness } from '../test/helpers.js';
 import { INTERRUPTED_EXIT, importCommand } from './commands/import.js';
 import {
   NO_PROGRESS,
@@ -220,5 +221,44 @@ describe('oort import claude-code: progress and Ctrl-C', () => {
     const again = await h.run([...args, '--yes'], { tty: true });
     expect(again.code, again.io.stderr).toBe(0);
     expect(again.io.stdout).toContain('Imported 4 observations: added 4.');
+  });
+
+  it('import.says-what-it-left-to-the-hook-of-a-session-that-went-on (CON-214)', async () => {
+    for (const json of [false, true]) {
+      const h = harness();
+      const args = withTranscript(h);
+      const base = h.wire;
+      let writes = 0;
+      h.wire = async (dir, o) => {
+        const w = await base(dir, o);
+        const write: MemoryWriter = {
+          async write(...a) {
+            // The session's Stop hook runs meanwhile and queues what comes next.
+            if (++writes === 2) {
+              const key = `claude-code:${path.basename(writeTranscript(args[3]!, h.cwd), '.jsonl')}`;
+              expect(await w.store.getCursor(TG, key)).not.toBeNull();
+              await w.store.setCursor(TG, key, 'moved-by-the-hook');
+            }
+            return w.write!.write(...a);
+          },
+        };
+        return { ...w, write };
+      };
+      const r = await h.run([...args, '--yes', ...(json ? ['--json'] : [])]);
+      expect(r.code, r.io.stderr).toBe(0);
+      if (json) {
+        const { outcome, imported } = data(r.io.stdout, 'import') as Record<string, unknown>;
+        expect(outcome).toBe('imported');
+        expect(imported).toMatchObject({
+          observations: 5,
+          leftToHook: { sessions: 1, observations: 3 },
+        });
+      } else {
+        expect(r.io.stdout).toContain('Imported 2 of 5 observations: added 2.');
+        expect(r.io.stdout).toContain(
+          'Left 3 observations to the Stop hook: 1 session went on while this ran. Run the same command again later for any the hook leaves.',
+        );
+      }
+    }
   });
 });
