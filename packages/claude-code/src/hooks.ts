@@ -314,11 +314,13 @@ export async function handleStop(
     const continued = cursor !== null && sel.cursorFound;
     const max = continued ? STOP_MAX_CATCH_UP : STOP_MAX_OBSERVATIONS;
     if (fresh.length > max) {
-      const last = fresh.at(-max - 1)?.turnRef;
+      const [first, last] = [fresh[0], fresh.at(-max - 1)];
       entry.counts[continued ? 'left' : 'capped'] = fresh.length - max;
       fresh = fresh.slice(-max);
       // Never saved, so an import may still take them (those after a lost cursor may be saved).
-      if (sel.cursorFound && last !== undefined) gaps.push({ after: cursor, last });
+      if (sel.cursorFound && first !== undefined && last?.turnRef !== undefined) {
+        gaps.push({ after: cursor, last: last.turnRef, from: first.at, to: last.at });
+      }
     }
     if (fresh.length > STOP_MAX_BACKLOG) {
       entry.counts['backlog'] = fresh.length - STOP_MAX_BACKLOG;

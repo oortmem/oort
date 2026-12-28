@@ -266,6 +266,38 @@ describe('importTranscripts', () => {
     expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
   });
 
+  it('import.takes-what-a-rewritten-transcript-still-has-of-a-gap (CON-214)', async () => {
+    type Pairs = (from: number, count: number) => string;
+    // a0..a29 are behind the cursor, and only a5..a14 were never saved; then the file is rewritten.
+    const cases: [why: string, kept: (p: Pairs) => string, saved: string[]][] = [
+      ['its start is gone', (p) => p(8, 22), range(8, 7)],
+      ['its end is gone', (p) => p(0, 12) + p(17, 13), range(5, 7)],
+      ['all of it is gone', (p) => p(20, 10), []],
+      // The turns before the gap are saved ones, although the one it came after is gone.
+      ['only the turn before it is gone', (p) => p(0, 4) + p(5, 25), range(5, 10)],
+    ];
+    const at = (i: number): string => new Date(Date.UTC(2026, 9, 1, 9, 0, i)).toISOString();
+    for (const [why, kept, saved] of cases) {
+      const { t, dir, pairs, transcript } = growing(30);
+      const calls = newCalls();
+      const deps = makeDeps(t, { calls });
+      const gap = { after: 'a4', last: 'a14', from: at(5), to: at(14) };
+      await deps.store.setCursor(TG, `claude-code-gap:${SESSION}`, JSON.stringify([gap]));
+      await deps.store.setCursor(TG, `claude-code:${SESSION}`, 'a29');
+      fs.writeFileSync(transcript, kept(pairs));
+
+      const opts = { projectsDir: dir, estimateOnly: false };
+      const { observations } = await importTranscripts(opts, deps);
+      expect([observations, ...calls.written.map((o) => o.turnRef)], why).toEqual([
+        saved.length,
+        ...saved,
+      ]);
+      // Nothing more can be done for it: it does not stay for good.
+      expect(await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`), why).toBe('[]');
+      expect(await importTranscripts(opts, deps), why).toMatchObject({ observations: 0 });
+    }
+  });
+
   it('import.takes-a-session-with-a-gap-and-no-cursor-once (CON-214)', async () => {
     const t = tempHome();
     const calls = newCalls();
@@ -587,7 +619,12 @@ describe('importTranscripts', () => {
     // The cursor never moves back: the failed turn waits in the session's gap for a later import.
     expect(await deps.store.getCursor(TG, `claude-code:${OTHER}`)).toBe('o-a-0002');
     expect(JSON.parse((await deps.store.getCursor(TG, `claude-code-gap:${OTHER}`)) ?? '')).toEqual([
-      { after: 'o-a-0001c', last: 'o-a-0002' },
+      {
+        after: 'o-a-0001c',
+        last: 'o-a-0002',
+        from: '2026-09-01T09:01:02.000Z',
+        to: '2026-09-01T09:01:02.000Z',
+      },
     ]);
     expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a-0015');
 

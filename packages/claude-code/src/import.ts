@@ -6,6 +6,7 @@ import {
   observe,
   resolveProjectId,
   scrubObservation,
+  type Grant,
   type Observation,
   type ObserveResult,
   type Scope,
@@ -146,16 +147,21 @@ interface Item {
   scope: Scope;
   /** Set for a turn behind the session's cursor: `last` of the gap it is in. */
   gap?: string;
+  /** The last turn the transcript still has of that gap: the gap is closed with it. */
+  closes?: true;
 }
 
 /** Where an import is in one session. */
 interface Place {
+  grant: Grant;
   /** The cursor as this import read or left it: another value means a Stop hook moved it. */
   cursor: string | null;
   /** The turn before the next one, for that one's gap; null when none is known. */
   after: string | null;
   /** `last` of the saved gaps whose turns come after the cursor here: dropped, or they come twice. */
   stale: string[];
+  /** `last` of the saved gaps the transcript has no turn of any more: nothing is left to import. */
+  gone: string[];
 }
 
 /**
@@ -268,16 +274,28 @@ export async function importTranscripts(
     ]);
     const { fresh, cursorFound } = selectAfterCursor(detailed, cursor);
     const mine: Item[] = [];
-    const add = (raw: Observation, gap?: string): void => {
+    const add = (raw: Observation, gap?: string): Item | undefined => {
       const s = scrubObservation(raw);
-      if (!s.dropped) mine.push({ session, obs: s.obs, scope, ...(gap !== undefined && { gap }) });
+      if (s.dropped) return undefined;
+      const item: Item = { session, obs: s.obs, scope, ...(gap !== undefined && { gap }) };
+      mine.push(item);
+      return item;
     };
-    const place: Place = { cursor, after: cursorFound ? cursor : null, stale: [] };
+    const after = cursorFound ? cursor : null;
+    const place: Place = { grant, cursor, after, stale: [], gone: [] };
     const taken = new Set(fresh.map((o) => o.turnRef));
-    for (const { after, last } of parseGaps(savedGaps)) {
-      const turns = selectGap(detailed, { after, last });
-      if (turns.some((o) => taken.has(o.turnRef))) place.stale.push(last);
-      for (const o of turns) if (!taken.has(o.turnRef)) add(o, last);
+    for (const gap of parseGaps(savedGaps)) {
+      const turns = selectGap(detailed, gap);
+      const again = turns.some((o) => taken.has(o.turnRef));
+      if (again) place.stale.push(gap.last);
+      let closing: Item | undefined;
+      for (const o of turns) {
+        if (taken.has(o.turnRef)) continue;
+        taken.add(o.turnRef);
+        closing = add(o, gap.last) ?? closing;
+      }
+      if (closing !== undefined) closing.closes = true;
+      else if (!again) place.gone.push(gap.last);
     }
     for (const o of fresh) add(o);
     places.set(session, place);
@@ -322,6 +340,14 @@ export async function importTranscripts(
   }
   items.sort((a, b) => (key.get(a) ?? 0) - (key.get(b) ?? 0));
 
+  const gapsOf = async (grant: Grant, session: string): Promise<TurnGap[]> =>
+    parseGaps(await deps.store.getCursor(grant, gapKey(session)));
+  for (const [session, { grant, gone }] of places) {
+    if (gone.length === 0) continue;
+    const kept = (await gapsOf(grant, session)).filter((g) => !gone.includes(g.last));
+    await deps.store.setCursor(grant, gapKey(session), JSON.stringify(kept));
+  }
+
   const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
   const evalFile = path.join(deps.config.home, 'eval', `import-${day}.jsonl`);
   const results: ObserveResult[] = [];
@@ -336,28 +362,28 @@ export async function importTranscripts(
    * or is cut off waits for a later import. False, with nothing changed, when the hook has moved
    * the cursor: the session's other turns are the hook's.
    */
-  const claim = async ({ session, obs: { turnRef }, scope, gap }: Item): Promise<boolean> => {
+  const claim = async ({ session, obs: { turnRef, at }, gap }: Item): Promise<boolean> => {
     const place = places.get(session);
     if (place === undefined || gap !== undefined || turnRef === undefined) return true;
-    const grant = grantFor(scope);
-    if ((await deps.store.getCursor(grant, cursorKey(session))) !== place.cursor) return false;
-    const gaps = parseGaps(await deps.store.getCursor(grant, gapKey(session)));
-    const kept: TurnGap[] = gaps.filter((g) => !place.stale.includes(g.last));
-    kept.push({ after: place.after, last: turnRef });
+    const { grant, cursor, after, stale } = place;
+    if ((await deps.store.getCursor(grant, cursorKey(session))) !== cursor) return false;
+    const kept = (await gapsOf(grant, session)).filter((g) => !stale.includes(g.last));
+    kept.push({ after, last: turnRef, from: at, to: at });
     await deps.store.setCursor(grant, gapKey(session), JSON.stringify(kept));
     await deps.store.setCursor(grant, cursorKey(session), turnRef);
-    places.set(session, { cursor: turnRef, after: turnRef, stale: [] });
+    places.set(session, { grant, cursor: turnRef, after: turnRef, stale: [], gone: [] });
     return true;
   };
   /** After a turn is finished with: takes it out of its gap. */
-  const settle = async ({ session, obs: { turnRef }, scope, gap }: Item): Promise<void> => {
+  const settle = async (item: Item): Promise<void> => {
+    const { turnRef, at } = item.obs;
     if (turnRef === undefined) return;
-    const grant = grantFor(scope);
-    const gaps = parseGaps(await deps.store.getCursor(grant, gapKey(session))).flatMap((g) => {
-      if (g.last !== (gap ?? turnRef)) return [g];
-      return g.last === turnRef ? [] : [{ ...g, after: turnRef }];
+    const grant = grantFor(item.scope);
+    const gaps = (await gapsOf(grant, item.session)).flatMap((g) => {
+      if (g.last !== (item.gap ?? turnRef)) return [g];
+      return item.closes === true || g.last === turnRef ? [] : [{ ...g, after: turnRef, from: at }];
     });
-    await deps.store.setCursor(grant, gapKey(session), JSON.stringify(gaps));
+    await deps.store.setCursor(grant, gapKey(item.session), JSON.stringify(gaps));
   };
   let finished = 0;
   let kept = 0;

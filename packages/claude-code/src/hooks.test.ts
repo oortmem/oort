@@ -750,7 +750,9 @@ describe('Stop', () => {
     // The first Stop leaves a gap of its own: a0..a9.
     const transcript = manyPairs(t, 30);
     await handleStop(stopInput(t, transcript), deps);
-    expect(await gaps()).toEqual([{ after: null, last: 'a9' }]);
+    const at = (i: number): string => new Date(Date.UTC(2026, 9, 1, 12, 0, 0, i)).toISOString();
+    const left = [{ after: null, last: 'a9', from: at(0), to: at(9) }];
+    expect(await gaps()).toEqual(left);
     // 350 missed turns: the oldest 50 are left, the other 300 queued over three Stops.
     fs.appendFileSync(transcript, pairRows(t, 30, 350));
     await handleStop(stopInput(t, transcript), deps);
@@ -761,10 +763,7 @@ describe('Stop', () => {
       queued: 100,
     });
     for (let i = 0; i < 3; i++) await handleStop(stopInput(t, transcript), deps);
-    const both = [
-      { after: null, last: 'a9' },
-      { after: 'a29', last: 'a79' },
-    ];
+    const both = [...left, { after: 'a29', last: 'a79', from: at(30), to: at(79) }];
     expect(await gaps()).toEqual(both);
     expect(refs(t)).toEqual([
       ...Array.from({ length: 20 }, (_, i) => `a${10 + i}`),

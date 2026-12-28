@@ -493,6 +493,9 @@ export function selectAfterCursor(
 export interface TurnGap {
   after: string | null;
   last: string;
+  /** When its first and last turns were (ISO): what tells them apart once `after` or `last` is gone. */
+  from?: string;
+  to?: string;
 }
 
 /** A session's gaps as `gapKey` keeps them, oldest first; a damaged value says nothing is missing. */
@@ -508,10 +511,24 @@ export function parseGaps(raw: string | null): TurnGap[] {
   }
 }
 
-/** The observations in `gap`, oldest first; none when the transcript no longer has its ends. */
+/**
+ * The observations in `gap` that the transcript still has, oldest first. A rewrite (compaction) can
+ * remove `after` or `last`: the turns are then placed by time, and one that cannot be is left out,
+ * since it may be saved already.
+ */
 export function selectGap(detailed: DetailedTurn[], gap: TurnGap): Observation[] {
   const { fresh, cursorFound } = selectAfterCursor(detailed, gap.after);
-  return cursorFound ? fresh.slice(0, fresh.findIndex((o) => o.turnRef === gap.last) + 1) : [];
+  const time = (at: string | undefined): number => Date.parse(at ?? '');
+  const start =
+    cursorFound || gap.from === undefined
+      ? 0
+      : fresh.findIndex((o) => time(o.at) >= time(gap.from));
+  if (start < 0) return [];
+  const rest = fresh.slice(start);
+  const last = rest.findIndex((o) => o.turnRef === gap.last);
+  if (last >= 0) return rest.slice(0, last + 1);
+  const beyond = rest.findIndex((o) => !(time(o.at) < time(gap.to)));
+  return beyond < 0 ? rest : rest.slice(0, beyond);
 }
 
 /** What `readTranscriptFrom` read. */
