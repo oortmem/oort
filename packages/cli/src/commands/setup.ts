@@ -30,7 +30,7 @@ import {
   shownVendors,
   unusedNaceKey,
 } from '../credentials.js';
-import { editHomeSection } from '../home-config.js';
+import { MCP_KEEPS_ITS_CHOICE, editHomeSection } from '../home-config.js';
 import { PROVIDER_ENV, type Vendor } from '../keychain.js';
 import { rememberFacts } from '../remember.js';
 import { emit, jsonMode, nested } from '../output.js';
@@ -578,7 +578,10 @@ export async function setupCommand(
     } else if (keys === 'byo') {
       if (deciding.via === 'none' && interactive) {
         const { chosen, change } = await chooseDecider(p, ctx, deciding.decider);
-        if (change !== undefined) done.push(change);
+        if (change !== undefined) {
+          done.push(change);
+          p.info(MCP_KEEPS_ITS_CHOICE);
+        }
         deciding = await decideRoute(chosen, lookup);
         vendors = await shownVendors(chosen, lookup);
         for (const provider of vendors) sources.set(provider, await keySource(provider, lookup));

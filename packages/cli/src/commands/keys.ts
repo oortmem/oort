@@ -7,7 +7,7 @@ import {
   unusedNaceKey,
   type StoredKeyLookup,
 } from '../credentials.js';
-import { assertHomeConfig, editHomeSection } from '../home-config.js';
+import { MCP_KEEPS_ITS_CHOICE, assertHomeConfig, editHomeSection } from '../home-config.js';
 import { PROVIDERS, PROVIDER_ENV, isProvider, type Provider } from '../keychain.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
@@ -93,7 +93,7 @@ async function chooseDrex(ctx: Ctx): Promise<boolean> {
   }
   editHomeSection(resolveHome(ctx.io.env), 'decide', { provider: 'drex' });
   ctx.io.out(
-    `Set decide.provider to "drex" in ${file}, because no TypeSafe or Oort key was found: Nace.AI's Drex now decides what to save. To undo it, set it to "jev".\n`,
+    `Set decide.provider to "drex" in ${file}, because no TypeSafe or Oort key was found: Nace.AI's Drex now decides what to save. To undo it, set it to "jev". ${MCP_KEEPS_ITS_CHOICE}\n`,
   );
   return true;
 }

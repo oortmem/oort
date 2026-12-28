@@ -2576,7 +2576,8 @@ which company receives your text (a `decide` section there is ignored, with a wa
   writing. `oort keys rm nace` leaves the setting as it is, and says that nothing new is saved
   without the key.
 - **A running `oort mcp` keeps the company it started with.** After a change, restart the program
-  that started it (Claude Desktop, Codex, and so on). Claude Code's hooks read the setting each time.
+  that started it (Claude Desktop, Codex, and so on). `oort serve` needs no restart: it uses the new
+  company within 60 seconds. Claude Code's hooks read the setting each time.
 - **When Drex cannot answer,** a turn waits in the queue: the account is out of credit, the key is
   refused, or Nace.AI is busy, unreachable or does not answer within 30 seconds. The next Claude Code
   turn tries again, and `oort doctor` shows since when turns wait and why. A turn that fails three

@@ -453,6 +453,7 @@ describe('oort setup', () => {
       expect.stringContaining('Anthropic'),
     ]);
     expect(p.said).toContain('set decide.provider to "jev" in ~/oort-home/config.json');
+    expect(p.said).toMatch(/running `oort mcp` keeps/);
   });
 
   it('setup.choosing-jev-writes-nothing-unless-the-config-said-drex (CON-216)', async () => {

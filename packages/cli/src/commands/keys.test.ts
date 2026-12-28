@@ -108,7 +108,11 @@ describe('oort keys', () => {
         expect(r.code).toBe(0);
         if (json)
           expect(data(r.io.stdout).decideProvider).toBe(CHANGED === said ? 'drex' : undefined);
-        else expect(r.io.stdout).toMatch(said);
+        else {
+          expect(r.io.stdout).toMatch(said);
+          // Only a switch leaves a running server behind.
+          expect(/running `oort mcp` keeps/.test(r.io.stdout)).toBe(said === CHANGED);
+        }
         expect(r.io.stdout + r.io.stderr).not.toContain('fake-');
         if (after === undefined) expect(fs.existsSync(file)).toBe(false);
         else

@@ -3,6 +3,10 @@ import * as path from 'node:path';
 import { OortConfig, writePrivateFile } from '@oortmem/core';
 import { Refusal, scrubArg, shown } from './util.js';
 
+/** Said after a change of `decide.provider`: only `oort mcp` reads it once, when it starts. */
+export const MCP_KEEPS_ITS_CHOICE =
+  'A running `oort mcp` keeps the old choice until you restart its agent.';
+
 export function readHomeConfig(home: string): Record<string, unknown> {
   const file = path.join(home, 'config.json');
   if (!fs.existsSync(file)) return {};
