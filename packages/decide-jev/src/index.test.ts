@@ -488,12 +488,16 @@ describe('request size caps', () => {
     expect(state.user).not.toContain('\uFFFD');
   });
 
-  it('keeps a reconcile request under 56 KB with five 20 KB candidates', async () => {
+  it('keeps a reconcile request under 56 KB with the seven candidates a turn has at most', async () => {
     const { client, calls } = stub((req) =>
       Object.fromEntries(Object.keys(req.questions).map((k) => [k, choiceA('NOOP', { NOOP: 1 })])),
     );
-    const cands = Array.from({ length: 5 }, (_, i) => mem(`m${i}`, big.slice(0, 20_000)));
-    await jevDecider({ client }).reconcile({ ...obs, userText: big, assistantText: big }, cands);
+    const cands = Array.from({ length: 7 }, (_, i) => mem(`m${i}`, big.slice(0, 20_000)));
+    const toolSummaries = Array.from({ length: 20 }, () => big.slice(0, 1_000));
+    await jevDecider({ client }).reconcile(
+      { ...obs, userText: big, assistantText: big, toolSummaries },
+      cands,
+    );
     expect(bytes(calls[0])).toBeLessThan(56 * 1024);
     const state = calls[0]!.state as { candidates: { text: string }[] };
     for (const c of state.candidates) {
