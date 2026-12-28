@@ -117,6 +117,20 @@ describe('oort login', () => {
     expect(r.sleeps).toEqual([2000, 2000]);
   });
 
+  it('login.says-when-signing-in-moves-decisions-from-drex-to-jev (CON-216)', async () => {
+    const env = { NACE_API_KEY: 'fake-nace-key' };
+    const r = await login(await site({ approveAtPoll: 1 }), { keychain: memoryKeychain().kc, env });
+    expect(r.code).toBe(0);
+    expect(r.io.stdout).toContain(
+      'Your Nace.AI key is not used, because Oort Pro comes first and decides with Jev. To decide with Drex, set decide.provider to "drex" in ~/.oort/config.json.',
+    );
+    expect(r.io.stdout).not.toContain('fake-nace-key');
+    const without = await login(await site({ approveAtPoll: 1 }), {
+      keychain: memoryKeychain().kc,
+    });
+    expect(without.io.stdout).not.toMatch(/nace|drex/i);
+  });
+
   it('login.the-secret-never-leaves-in-a-url-or-on-screen-and-only-its-hash-starts-the-session', async () => {
     const s = await site({ approveAtPoll: 1 });
     const r = await login(s, { keychain: memoryKeychain().kc });

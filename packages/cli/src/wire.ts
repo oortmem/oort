@@ -32,10 +32,12 @@ import { createHookLogger, type HookLogger } from '@oortmem/claude-code';
 import type { Env } from './io.js';
 import {
   ROLE_VENDOR,
+  UnusedNaceKeyError,
   decideRoute,
   decideSettingOf,
   keyLookup,
   routeFor,
+  unusedNaceKey,
   type KeyLookup,
   summary,
   ROLES,
@@ -625,6 +627,10 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
   const fetchOpt = opts.fetch === undefined ? {} : { fetch: opts.fetch };
   const loadDecide = async (): Promise<{ ok: DecisionController } | { error: Error }> => {
     const route = noted(await decideRoute(decideSetting, lookup));
+    if (route.via === 'none') {
+      const unused = await unusedNaceKey(route, lookup);
+      if (unused !== undefined) return { error: new UnusedNaceKeyError(unused) };
+    }
     return load(DECIDE, config, route, relay, onRelayError, async (r) => {
       const { drexDecider, jevDecider } = await import('@oortmem/decide-jev');
       // By the route, never the config: it holds the key and the vendor that key belongs to.

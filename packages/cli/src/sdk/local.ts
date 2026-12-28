@@ -20,6 +20,7 @@ import {
   viewIgnoredWarning,
 } from '../engine/recall.js';
 import { rememberFacts } from '../remember.js';
+import { UnusedNaceKeyError, decideVendorOf } from '../credentials.js';
 import { adapterProblem, shapeLinks } from '../util.js';
 import { LOCAL_PROVIDER } from '../local-models.js';
 import { storeOf, target, viewOf, type Ctx } from './context.js';
@@ -94,7 +95,9 @@ function writePathOf(ctx: Ctx, what: string) {
   for (const role of ['embed', 'decide', 'write'] as const) {
     if (e[role] !== undefined) continue;
     const why = e.unavailable[role];
-    if (why === undefined || why instanceof MissingCredentialError) throw needsKey(role, what);
+    if (why instanceof UnusedNaceKeyError) throw why;
+    if (why === undefined || why instanceof MissingCredentialError)
+      throw needsKey(role, what, decideVendorOf(e.routes.decide));
     // Present but unusable (an unsupported provider, an embedder the store is not bound to).
     throw why;
   }
@@ -122,7 +125,12 @@ function recallWarnings(
   if (refused !== undefined) {
     out.push({ code: 'recall-degraded', message: `recall degraded. ${refused.message}` });
   } else if (missing !== undefined) {
-    const why = adapterProblem(e.unavailable[missing], missing, e.keyStore);
+    const why = adapterProblem(
+      e.unavailable[missing],
+      missing,
+      e.keyStore,
+      decideVendorOf(e.routes.decide),
+    );
     out.push({
       code: 'lexical-only',
       message: `lexical-only recall.${why === undefined ? '' : ` ${why}`}`,

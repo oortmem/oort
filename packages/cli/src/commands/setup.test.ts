@@ -415,12 +415,72 @@ describe('oort setup', () => {
         return 0;
       },
     });
-    // agents: none; keys: byo; then yes, no, yes for voyage, typesafe, anthropic; demo: no.
-    const p = scripted([[], 'byo', true, false, true, false]);
+    // agents: none; keys: byo; Jev decides; then yes, no, yes for voyage, typesafe, anthropic;
+    // demo: no.
+    const p = scripted([[], 'byo', 'jev', true, false, true, false]);
     const r = await run({ import: 'skip' }, { tty: true, stdoutTTY: true }, p, kc);
     expect(r.code).toBe(0);
     expect(stored).toEqual(['oort.voyage', 'oort.anthropic']);
     expect(p.said).toContain('oort keys rm voyage');
+  });
+
+  /** The Keychain `items`, a home config, and one interactive run answering `answers`. */
+  async function chooseKeys(config: unknown, items: Record<string, string>, answers: unknown[]) {
+    const { h, run } = setupHarness();
+    const file = path.join(h.home, 'config.json');
+    fs.mkdirSync(h.home, { recursive: true });
+    if (config !== undefined) fs.writeFileSync(file, JSON.stringify(config));
+    const p = scripted(answers);
+    const { kc } = memoryKeychain(items);
+    const r = await run({ import: 'skip', demo: false }, { tty: true, stdoutTTY: true }, p, kc);
+    expect(r.code, r.io.stderr).toBe(0);
+    const written = fs.existsSync(file)
+      ? (JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>)
+      : undefined;
+    return { p, written };
+  }
+
+  it('setup.choosing-drex-replaces-an-init-written-jev (CON-216)', async () => {
+    const { p, written } = await chooseKeys(
+      { decide: { provider: 'jev' }, recall: { budgetChars: 1234 } },
+      { 'oort.nace': 'fake-nace-key' },
+      [[], 'byo', 'drex', false, false],
+    );
+    expect(written).toEqual({ decide: { provider: 'drex' }, recall: { budgetChars: 1234 } });
+    // The Nace.AI key is there already: only Voyage and Anthropic are asked for.
+    expect(p.asked.filter((q) => q.startsWith('Store your'))).toEqual([
+      expect.stringContaining('Voyage AI'),
+      expect.stringContaining('Anthropic'),
+    ]);
+    expect(p.said).toContain('set decide.provider to "jev" in ~/.oort/config.json');
+  });
+
+  it('setup.choosing-jev-writes-nothing-unless-the-config-said-drex (CON-216)', async () => {
+    const answers = [[], 'byo', 'jev', false, false, false];
+    expect((await chooseKeys(undefined, {}, answers)).written).toBeUndefined();
+    const jev = { decide: { provider: 'jev' } };
+    expect((await chooseKeys(jev, {}, answers)).written).toEqual(jev);
+    // Left as it was, Drex would still be asked and the TypeSafe key never used.
+    const { p, written } = await chooseKeys({ decide: { provider: 'drex' } }, {}, answers);
+    expect(written).toEqual({});
+    expect(p.asked.filter((q) => q.startsWith('Store your'))[1]).toContain('TypeSafe');
+  });
+
+  it('setup.does-not-ask-who-decides-when-a-key-already-does (CON-216)', async () => {
+    for (const [config, key] of [
+      [undefined, 'typesafe'],
+      [undefined, 'nace'],
+      [{ decide: { provider: 'drex' } }, 'nace'],
+    ] as const) {
+      const { p, written } = await chooseKeys(config, { [`oort.${key}`]: `fake-${key}-key` }, [
+        [],
+        'byo',
+        false,
+        false,
+      ]);
+      expect(p.asked).not.toContain('Which model should decide what to save?');
+      expect(written).toEqual(config);
+    }
   });
 
   /**

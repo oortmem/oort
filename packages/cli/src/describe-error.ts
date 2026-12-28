@@ -1,5 +1,6 @@
 import { MissingCredentialError } from '@oortmem/core';
 import { OortCloudError, type CloudErrorKind } from './cloud.js';
+import { UnusedNaceKeyError } from './credentials.js';
 import { OortRelayError } from './relay.js';
 import { PROVIDER_ENV, type Provider } from './keychain.js';
 import { Refusal, shown, type ErrorCode } from './util.js';
@@ -145,11 +146,13 @@ export function describeError(e: unknown, rerun: (flag: string) => string): Erro
     return make(
       'needs-key',
       err.message,
-      provider === 'voyage'
-        ? 'oort models pull'
-        : provider !== undefined
-          ? `oort keys set ${provider}`
-          : undefined,
+      err instanceof UnusedNaceKeyError
+        ? 'oort setup'
+        : provider === 'voyage'
+          ? 'oort models pull'
+          : provider !== undefined
+            ? `oort keys set ${provider}`
+            : undefined,
     );
   }
   if (USAGE_ERRORS.has(err.name)) return make('usage', err.message);

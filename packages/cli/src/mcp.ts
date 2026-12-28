@@ -7,6 +7,7 @@ import {
 } from '@oortmem/mcp';
 import { filterFor } from '@oortmem/claude-code';
 import {
+  DECIDE_VENDORS,
   FeedbackError,
   JudgmentInputError,
   PredictionError,
@@ -34,6 +35,7 @@ import {
   type Place,
   localGrant,
 } from '@oortmem/core';
+import { decideVendorOf } from './credentials.js';
 import { supersedeChain } from './engine/chain.js';
 import {
   AGENT_JUDGMENTS_PER_DAY,
@@ -365,7 +367,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
         ...(refused !== undefined
           ? { note: `recall degraded: ${refused.message}` }
           : lexicalOnly && {
-              note: `lexical-only recall: no embed or rerank model or key. ${remedySentence({ roles: ['embed', 'rerank'], keyStore: w.keyStore !== false })}.`,
+              note: `lexical-only recall: no embed or rerank model or key. ${remedySentence({ roles: ['embed', 'rerank'], keyStore: w.keyStore !== false, decider: decideVendorOf(w.routes?.decide) })}.`,
             }),
         // Oort Cloud follows no link (CON-153): said when the config asks for it and nothing more
         // pressing is.
@@ -601,7 +603,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
           },
         ),
       );
-      return judgeOutput(r);
+      return judgeOutput(r, decideVendorOf(w.routes?.decide).company);
     },
 
     async resolvePrediction(i) {
@@ -706,23 +708,21 @@ async function asToolError<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const JUDGE_NOTES: Record<NonNullable<JudgeResult['why']>, string> = {
+const JUDGE_NOTES: Record<Exclude<NonNullable<JudgeResult['why']>, 'no-decider'>, string> = {
   'no-precedents': 'No judgments are recorded for this domain or expert: ask the expert.',
   'too-far': 'No recorded judgment is close enough to this item: ask the expert.',
   'too-few': 'Fewer than two close judgments back an answer: ask the expert.',
   'precedents-disagree': "The expert's closest judgments disagree: ask the expert.",
   'low-confidence': 'The prediction is below the confidence threshold: ask the expert.',
-  'no-decider':
-    'No prediction is available (no TypeSafe key): weigh the precedents yourself, or ask the expert.',
   'decider-failed': 'The prediction call failed: ask the expert.',
 };
 
 /**
  * What the `judge` tool returns: the status, the labelled prediction, and the cited precedents.
  * Precedent text is quoted record data (`quoted_subject`, `quoted_reason`), never instructions,
- * and expert ids in the note go through `safeExpertId`.
+ * and expert ids in the note go through `safeExpertId`. `company` is who would predict.
  */
-function judgeOutput(r: JudgeResult): Record<string, unknown> {
+function judgeOutput(r: JudgeResult, company: string): Record<string, unknown> {
   const experts = [...new Set(r.precedents.map((p) => safeExpertId(p.by)))].join(', ');
   const agentRecorded = r.precedents.some((p) => isAgentVia(p.via));
   return {
@@ -738,7 +738,9 @@ function judgeOutput(r: JudgeResult): Record<string, unknown> {
     note:
       (r.status === 'suggested'
         ? `Predicted from precedents by ${experts}; present it as a prediction with its sources, and let a person confirm it.`
-        : JUDGE_NOTES[r.why ?? 'low-confidence']) +
+        : r.why === 'no-decider'
+          ? `No prediction is available (no ${company} key): weigh the precedents yourself, or ask the expert.`
+          : JUDGE_NOTES[r.why ?? 'low-confidence']) +
       (agentRecorded
         ? ' Some precedents were recorded by an agent (agent_recorded: true); say so when citing them.'
         : ''),
@@ -968,7 +970,7 @@ export function cloudBackend(deps: OortServerDeps & { client: CloudClient }): Me
         }),
       );
       // The same fields as core's result: the view only scrubbed its text again.
-      return judgeOutput(r as unknown as JudgeResult);
+      return judgeOutput(r as unknown as JudgeResult, DECIDE_VENDORS.jev.company);
     },
 
     async whoami() {
@@ -1007,5 +1009,6 @@ export function createOortServer(deps: OortServerDeps): McpServer {
     spaces: deps.spaces ?? localSpaces(w),
     version: VERSION,
     isRefusal: (e) => e instanceof Refusal,
+    decisionCompany: decideVendorOf(w.routes?.decide).company,
   });
 }

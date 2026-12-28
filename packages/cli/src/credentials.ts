@@ -1,8 +1,10 @@
 import {
   DECIDE_VENDORS,
+  MissingCredentialError,
   isDecideProvider,
   resolveConfig,
   type DecideProvider,
+  type DecideVendor,
 } from '@oortmem/core';
 import type { Env } from './io.js';
 import {
@@ -161,6 +163,35 @@ export const summary = (r: RoleRoute): RouteSummary =>
   r.via === 'none'
     ? { role: r.role, via: r.via, provider: r.provider }
     : { role: r.role, via: r.via, provider: r.provider, source: r.source };
+
+/** The vendor that decides, or whose key is missing. Jev where nothing says: Oort Pro serves Jev. */
+export const decideVendorOf = (r: Pick<RouteSummary, 'provider'> | undefined): DecideVendor =>
+  r?.provider === DECIDE_VENDORS.drex.key ? DECIDE_VENDORS.drex : DECIDE_VENDORS.jev;
+
+/** Why a Nace.AI key that is set does not decide, and how to make it; undefined when it does. */
+export async function unusedNaceKey(
+  route: DecideRoute,
+  lookup: KeyLookup,
+): Promise<string | undefined> {
+  if (route.decider === 'drex' || (await lookup('nace')) === undefined) return undefined;
+  const edit = 'set decide.provider to "drex" in ~/.oort/config.json';
+  switch (route.via) {
+    case 'vendor':
+      return `Your Nace.AI key is not used, because your TypeSafe key comes first. To decide with Drex, ${edit}.`;
+    case 'oort':
+      return `Your Nace.AI key is not used, because Oort Pro comes first and decides with Jev. To decide with Drex, ${edit}.`;
+    case 'none':
+      return `Your Nace.AI key is not used, because decide.provider is "jev". To decide with Drex, run \`oort setup\` and choose it, or ${edit}.`;
+  }
+}
+
+/** No key serves the vendor the config names, and a Nace.AI key that could decide is set. */
+export class UnusedNaceKeyError extends MissingCredentialError {
+  constructor(message: string) {
+    super(DECIDE_VENDORS.jev.envVar, 'decide.apiKey');
+    this.message = message;
+  }
+}
 
 /** Every role's route, without the keys. */
 export async function routeSummaries(

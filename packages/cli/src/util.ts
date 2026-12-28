@@ -2,12 +2,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   CONTRADICTS,
+  DECIDE_VENDORS,
   DISPLAY_UNSAFE_SOURCE,
   Grant,
   MissingCredentialError,
   grantWrites,
   localGrant,
   scrub,
+  type DecideVendor,
   type DecisionController,
   type Embedder,
   type Memory,
@@ -17,9 +19,14 @@ import {
 } from '@oortmem/core';
 import type { LoginDeps } from './commands/login.js';
 import type { OpenDeps } from './commands/open.js';
-import { ROLE_VENDOR, type AdapterRole } from './credentials.js';
+import {
+  ROLE_VENDOR,
+  UnusedNaceKeyError,
+  decideVendorOf,
+  type AdapterRole,
+} from './credentials.js';
 import type { Io } from './io.js';
-import { PROVIDER_ENV, type Keychain } from './keychain.js';
+import { PROVIDER_ENV, type Keychain, type Vendor } from './keychain.js';
 import type { CloudClient } from './cloud.js';
 import type { OutputState } from './output.js';
 import type { WireFn, Wired } from './wire.js';
@@ -231,6 +238,23 @@ export async function withWired<T>(
   }
 }
 
+/** The vendor whose key serves `role`, with `decider` for decisions. */
+const vendorFor = (role: AdapterRole, decider: DecideVendor): Vendor =>
+  role === 'decide' ? decider.key : ROLE_VENDOR[role];
+
+const and = (xs: readonly string[]): string =>
+  xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`;
+
+export interface RemedyOptions {
+  /** The roles that lack a key; all of them when absent. */
+  roles?: readonly AdapterRole[];
+  /** false: no Keychain or credentials file here. */
+  keyStore?: boolean;
+  code?: boolean;
+  /** Who decides, or would with a key (`decideVendorOf`). Default Jev. */
+  decider?: DecideVendor;
+}
+
 /**
  * What to run when a key is missing, in the order to try: free local models (`oort models pull`,
  * embed and rerank only), your own vendor key, or Oort Pro. Every missing-key message (recall,
@@ -238,45 +262,49 @@ export async function withWired<T>(
  * them when absent, with `<provider>`). For decide and write alone it leaves local models out of
  * the list, since they do neither, and says so. `keyStore: false` (no Keychain or credentials
  * file here) names the environment variables instead of `oort keys set` and `oort login`, which
- * would have nowhere to keep the key.
+ * would have nowhere to keep the key. Oort Pro is left out where Drex decides: it does not serve
+ * Drex, so signing in would move decisions to Jev, or not help.
  */
-export function keyRemedy(
-  opts: { roles?: readonly AdapterRole[]; keyStore?: boolean; code?: boolean } = {},
-): string {
+export function keyRemedy(opts: RemedyOptions = {}): string {
   const c = (s: string): string => (opts.code === false ? s : `\`${s}\``);
   const roles = opts.roles;
+  const decider = opts.decider ?? DECIDE_VENDORS.jev;
+  const pro = decider.provider === 'jev';
   const local = roles === undefined || roles.some((r) => r === 'embed' || r === 'rerank');
-  const vendors = roles === undefined ? undefined : [...new Set(roles.map((r) => ROLE_VENDOR[r]))];
-  const and = (xs: string[]): string =>
-    xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`;
+  const vendors =
+    roles === undefined ? undefined : [...new Set(roles.map((r) => vendorFor(r, decider)))];
   const parts = [
     ...(local ? [`${c('oort models pull')} (free local embed and rerank, no keys)`] : []),
     opts.keyStore === false
-      ? `set ${vendors === undefined ? 'the key variable (VOYAGE_API_KEY, TYPESAFE_API_KEY or ANTHROPIC_API_KEY)' : and(vendors.map((v) => PROVIDER_ENV[v]))} in the environment your agent starts with`
+      ? `set ${vendors === undefined ? `the key variable (VOYAGE_API_KEY, ${decider.envVar} or ANTHROPIC_API_KEY)` : and(vendors.map((v) => PROVIDER_ENV[v]))} in the environment your agent starts with`
       : vendors === undefined
         ? c('oort keys set <provider>')
         : and(vendors.map((v) => c(`oort keys set ${v}`))),
-    opts.keyStore === false
-      ? 'set OORT_API_KEY from oortcloud.dev/account (Oort Pro)'
-      : `${c('oort login')} (Oort Pro)`,
+    ...(pro
+      ? [
+          opts.keyStore === false
+            ? 'set OORT_API_KEY from oortcloud.dev/account (Oort Pro)'
+            : `${c('oort login')} (Oort Pro)`,
+        ]
+      : []),
   ];
-  const list = `${parts.slice(0, -1).join(', ')}, or ${parts.at(-1)}`;
+  const list =
+    parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')}, or ${parts.at(-1)}`;
   if (local) return list;
   const what = and((roles ?? []).filter((r) => r === 'decide' || r === 'write'));
-  return `${list}; no local model does ${what} (${c('oort models pull')} covers embed and rerank only), so saving needs one of these`;
+  const noPro = !pro && roles?.includes('decide') ? ' and Oort Pro does not serve Drex' : '';
+  return `${list}; no local model does ${what} (${c('oort models pull')} covers embed and rerank only)${noPro}, so saving needs ${pro ? 'one of these' : 'it'}`;
 }
 
 /** The remedy as a sentence: "Run `oort …`, …" or, when it starts with an instruction to set a variable, "Set …". */
-export function remedySentence(
-  opts: { roles?: readonly AdapterRole[]; keyStore?: boolean; code?: boolean } = {},
-): string {
+export function remedySentence(opts: RemedyOptions = {}): string {
   const r = keyRemedy(opts);
   return r.startsWith('set ') ? `S${r.slice(1)}` : `Run ${r}`;
 }
 
 /** Saving (observe, import, MCP remember) needs all three; local models serve only the first. */
-export const SAVING_NEEDS =
-  'Saving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.';
+export const savingNeeds = (decider: DecideVendor = DECIDE_VENDORS.jev): string =>
+  `Saving new memories needs embed, decide (${decider.company}) and write (Anthropic). Local models (\`oort models pull\`) cover only embed (and rerank); decide and write need your own ${decider.company} and Anthropic keys${decider.provider === 'jev' ? ', or Oort Pro' : ''}.`;
 
 /**
  * Why an adapter is unavailable, for people: a missing key becomes the shared remedy (never
@@ -286,10 +314,11 @@ export function adapterProblem(
   err: Error | undefined,
   role: AdapterRole,
   keyStore = true,
+  decider?: DecideVendor,
 ): string | undefined {
   if (err === undefined) return undefined;
-  if (err instanceof MissingCredentialError) {
-    return `No ${role} model or key. ${remedySentence({ roles: [role], keyStore })}.`;
+  if (err instanceof MissingCredentialError && !(err instanceof UnusedNaceKeyError)) {
+    return `No ${role} model or key. ${remedySentence({ roles: [role], keyStore, ...(decider !== undefined && { decider }) })}.`;
   }
   return err.message;
 }
@@ -299,25 +328,31 @@ export function adapterProblem(
  * with each missing adapter's reason and the shared remedy for a missing key.
  */
 export function writePath(
-  w: Pick<Wired, 'embed' | 'decide' | 'write' | 'unavailable' | 'keyStore'>,
+  w: Pick<Wired, 'embed' | 'decide' | 'write' | 'unavailable' | 'keyStore' | 'routes'>,
   what: string,
 ): { embed: Embedder; decide: DecisionController; write: MemoryWriter } {
   const { embed, decide, write } = w;
   if (embed !== undefined && decide !== undefined && write !== undefined) {
     return { embed, decide, write };
   }
+  const decider = decideVendorOf(w.routes?.decide);
+  const keyStore = w.keyStore !== false;
   const missing = (['embed', 'decide', 'write'] as const).filter((r) => w[r] === undefined);
   const reasons = [
     ...new Set(
       missing.map(
-        (r) => adapterProblem(w.unavailable[r], r, w.keyStore !== false) ?? `No ${r} adapter.`,
+        (r) => adapterProblem(w.unavailable[r], r, keyStore, decider) ?? `No ${r} adapter.`,
       ),
     ),
   ];
   const keyed = missing.every((r) => w.unavailable[r] instanceof MissingCredentialError);
+  const fix =
+    missing[0] === 'decide' && w.unavailable.decide instanceof UnusedNaceKeyError
+      ? 'oort setup'
+      : fixForRoles(missing, keyStore, decider);
   throw new Refusal(
-    `Saving needs the ${missing.join(', ')} adapter(s), so ${what} saved nothing.\n${reasons.join('\n')}\n${SAVING_NEEDS}`,
-    keyed ? { code: 'needs-key', fix: fixForRoles(missing, w.keyStore !== false) } : {},
+    `Saving needs the ${missing.join(', ')} adapter(s), so ${what} saved nothing.\n${reasons.join('\n')}\n${savingNeeds(decider)}`,
+    keyed ? { code: 'needs-key', fix } : {},
   );
 }
 
@@ -326,11 +361,15 @@ export function writePath(
  * and rerank, else `oort keys set <vendor>`; undefined where no key can be stored (the fix is an
  * environment variable, not a command).
  */
-export function fixForRoles(roles: readonly AdapterRole[], keyStore = true): string | undefined {
+export function fixForRoles(
+  roles: readonly AdapterRole[],
+  keyStore = true,
+  decider: DecideVendor = DECIDE_VENDORS.jev,
+): string | undefined {
   if (roles.some((r) => r === 'embed' || r === 'rerank')) return 'oort models pull';
   const first = roles[0];
   if (first === undefined || !keyStore) return undefined;
-  return `oort keys set ${ROLE_VENDOR[first]}`;
+  return `oort keys set ${vendorFor(first, decider)}`;
 }
 
 /**
@@ -359,7 +398,12 @@ export function degradedHint(
     (w.embed === undefined || (speed === 'full' && w.rerank === undefined))
   ) {
     const role: AdapterRole = w.unavailable.embed !== undefined ? 'embed' : 'rerank';
-    const why = adapterProblem(w.unavailable[role], role, w.keyStore !== false);
+    const why = adapterProblem(
+      w.unavailable[role],
+      role,
+      w.keyStore !== false,
+      decideVendorOf(w.routes?.decide),
+    );
     warn(ctx, 'lexical-only', `lexical-only recall.${why === undefined ? '' : ` ${why}`}`);
   } else if (reported) {
     warn(ctx, 'recall-degraded', `recall degraded (${degraded.join(', ')}).`);

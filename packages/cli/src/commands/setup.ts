@@ -9,6 +9,7 @@ import {
   recall,
   resolveHome,
   VERSION,
+  type DecideProvider,
   type Memory,
   type Scope,
   type ScopeFilter,
@@ -22,12 +23,20 @@ import {
   hostConfigPath,
   type Host,
 } from '../connectors.js';
-import { decideSettingIn, keyLookup, shownVendors } from '../credentials.js';
+import {
+  decideRoute,
+  decideSettingIn,
+  keyLookup,
+  shownVendors,
+  unusedNaceKey,
+  type DecideSetting,
+} from '../credentials.js';
+import { editHomeSection } from '../home-config.js';
 import { PROVIDER_ENV, type Vendor } from '../keychain.js';
 import { rememberFacts } from '../remember.js';
 import { emit, jsonMode, nested } from '../output.js';
 import { uiFor, type Ui } from '../ui.js';
-import { Refusal, echo, noteWarning, tilde, withWired, type Ctx } from '../util.js';
+import { Refusal, echo, noteWarning, remedySentence, tilde, withWired, type Ctx } from '../util.js';
 import type { Wired } from '../wire.js';
 import { describeChange, hostArgs, hostContext } from './connect.js';
 import { importCommand, parseSince, type ImportOutcome } from './import.js';
@@ -145,6 +154,53 @@ const indent = (text: string): string =>
     .split('\n')
     .map((l) => (l === '' ? l : `  ${l}`))
     .join('\n');
+
+/**
+ * Asks who decides, when no key serves the vendor in effect, and changes the home config where it
+ * says otherwise. An unset provider already asks for Jev first, so choosing Jev only takes a
+ * `drex` out.
+ */
+async function chooseDecider(
+  p: Prompter,
+  ctx: Ctx,
+  setting: DecideSetting,
+  inEffect: DecideProvider,
+): Promise<{ chosen: DecideProvider; change?: { what: string; undo: string } }> {
+  const chosen = answered(
+    await p.select<DecideProvider>(
+      'Which model should decide what to save?',
+      [
+        { value: 'jev', label: 'Jev', hint: 'by TypeSafe' },
+        { value: 'drex', label: 'Drex', hint: 'by Nace.AI' },
+      ],
+      inEffect,
+    ),
+  );
+  if (chosen === inEffect) return { chosen };
+  const file = '~/.oort/config.json';
+  editHomeSection(resolveHome(ctx.io.env), 'decide', {
+    provider: chosen === 'drex' ? 'drex' : undefined,
+  });
+  if (chosen === 'jev') {
+    return {
+      chosen,
+      change: {
+        what: `removed decide.provider "drex" from ${file}`,
+        undo: `set decide.provider to "drex" in ${file}`,
+      },
+    };
+  }
+  return {
+    chosen,
+    change: {
+      what: `set decide.provider to "drex" in ${file}`,
+      undo:
+        setting === 'jev'
+          ? `set decide.provider to "jev" in ${file}`
+          : `remove decide.provider from ${file}`,
+    },
+  };
+}
 
 /** Plain lines on stdout; never asks (every question was answered by a flag). */
 function plainPrompter(ctx: Ctx, ui: Ui): Prompter {
@@ -439,9 +495,13 @@ export async function setupCommand(
     p.step(2, 'Choose keys');
     const sources = new Map<Vendor, string>();
     const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
-    const vendors = await shownVendors(decideSettingIn(ctx.io.env), lookup);
+    const setting = decideSettingIn(ctx.io.env);
+    let deciding = await decideRoute(setting, lookup);
+    let vendors = await shownVendors(setting, lookup);
     for (const provider of vendors) sources.set(provider, await keySource(provider, lookup));
-    const missing = vendors.filter((k) => sources.get(k) === 'missing');
+    const missingOf = (vs: readonly Vendor[]): Vendor[] =>
+      vs.filter((k) => (sources.get(k) ?? 'missing') === 'missing');
+    let missing = missingOf(vendors);
     const oortSource = await keySource('oort', lookup);
     p.info(
       ui.kv([
@@ -469,7 +529,11 @@ export async function setupCommand(
                   label: 'Oort Pro',
                   hint: 'no keys, $19/month; signs in at oortcloud.dev (oort login)',
                 },
-                { value: 'byo', label: 'Bring my own keys', hint: 'Voyage, TypeSafe, Anthropic' },
+                {
+                  value: 'byo',
+                  label: 'Bring my own keys',
+                  hint: `Voyage, ${DECIDE_VENDORS[deciding.decider].company}, Anthropic`,
+                },
                 {
                   value: 'local',
                   label: 'Local models',
@@ -481,15 +545,25 @@ export async function setupCommand(
             ),
           ));
     if (keys === 'have-pro') {
+      // Oort Pro serves every vendor but Nace.AI.
+      const relayed = missing.filter((k) => k !== 'nace');
       p.info(
         ui.ok(
           `Oort Pro key found (${oortSource === 'env' ? 'OORT_API_KEY' : ctx.keychain.where('oort')}): ${
-            missing.length === 0
+            relayed.length === 0
               ? 'your own keys still win for every role.'
-              : `${missing.join(', ')} go${missing.length === 1 ? 'es' : ''} through the Oort Pro relay; your own keys win where set.`
+              : `${relayed.join(', ')} go${relayed.length === 1 ? 'es' : ''} through the Oort Pro relay; your own keys win where set.`
           }`,
         ),
       );
+      if (missing.includes('nace')) {
+        const remedy = remedySentence({
+          roles: ['decide'],
+          keyStore: ctx.keychain.supported,
+          decider: DECIDE_VENDORS.drex,
+        });
+        p.info(ui.warn(`Your config chooses Drex, and its key is missing. ${remedy}.`));
+      }
     } else if (keys === 'pro') {
       const blocker = keychainBlocker(ctx);
       if (blocker !== undefined) {
@@ -515,7 +589,17 @@ export async function setupCommand(
         }
       }
     } else if (keys === 'byo') {
-      if (missing.length === 0) p.info(ui.ok('All three keys are set.'));
+      if (deciding.via === 'none' && interactive) {
+        const { chosen, change } = await chooseDecider(p, ctx, setting, deciding.decider);
+        if (change !== undefined) done.push(change);
+        deciding = await decideRoute(chosen, lookup);
+        vendors = await shownVendors(chosen, lookup);
+        for (const provider of vendors) sources.set(provider, await keySource(provider, lookup));
+        missing = missingOf(vendors);
+      }
+      if (missing.length === 0) {
+        p.info(ui.ok(`All ${vendors.length === 3 ? 'three' : 'four'} keys are set.`));
+      }
       for (const k of missing) {
         const help = KEY_HELP[k];
         p.info(`${ui.bold(help.label)} for ${help.needs}: get a key at ${help.url}`);
@@ -564,7 +648,7 @@ export async function setupCommand(
         });
         p.info(
           ui.dim(
-            'Recall now embeds and reranks on this machine. Saving new memories still needs the TypeSafe and Anthropic keys (or Oort Pro).',
+            `Recall now embeds and reranks on this machine. Saving new memories still needs the ${DECIDE_VENDORS[deciding.decider].company} and Anthropic keys${deciding.decider === 'jev' ? ' (or Oort Pro)' : ''}.`,
           ),
         );
       } catch (e) {
@@ -575,9 +659,12 @@ export async function setupCommand(
       }
     } else {
       p.info(
-        'Skipped. Recall works lexical-only until keys are set (`oort keys set <provider>`, or `oort login` for Oort Pro), or local models are pulled (`oort models pull`).',
+        `Skipped. Recall works lexical-only until keys are set (\`oort keys set <provider>\`${deciding.decider === 'jev' ? ', or `oort login` for Oort Pro' : ''}), or local models are pulled (\`oort models pull\`).`,
       );
     }
+
+    const unused = await unusedNaceKey(deciding, lookup);
+    if (unused !== undefined) p.info(deciding.via === 'none' ? ui.warn(unused) : ui.info(unused));
 
     // 3. Connect.
     p.step(3, 'Connect');

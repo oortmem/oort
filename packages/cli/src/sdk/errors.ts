@@ -1,6 +1,12 @@
-import { MissingCredentialError } from '@oortmem/core';
+import {
+  DECIDE_VENDORS,
+  MissingCredentialError,
+  decideVendorByEnv,
+  type DecideVendor,
+} from '@oortmem/core';
 import { OortCloudError } from '../cloud.js';
 import { describeError } from '../describe-error.js';
+import { ROLE_VENDOR, UnusedNaceKeyError } from '../credentials.js';
 import { PROVIDER_ENV } from '../keychain.js';
 import { OortRelayError } from '../relay.js';
 import { Refusal } from '../util.js';
@@ -122,12 +128,9 @@ export class OortInternalError extends OortError {
   }
 }
 
-const ROLE_ENV: Record<ModelRole, string> = {
-  embed: PROVIDER_ENV.voyage,
-  rerank: PROVIDER_ENV.voyage,
-  decide: PROVIDER_ENV.typesafe,
-  write: PROVIDER_ENV.anthropic,
-};
+/** The key variable for a role; `decider` is who decides (`decideVendorOf`). */
+const roleEnv = (role: ModelRole, decider: DecideVendor = DECIDE_VENDORS.jev): string =>
+  role === 'decide' ? decider.envVar : PROVIDER_ENV[ROLE_VENDOR[role]];
 
 /** The role a `MissingCredentialError` is for, from its config key (`writer.apiKey` is `write`). */
 function roleOf(configKey: string): ModelRole {
@@ -137,17 +140,17 @@ function roleOf(configKey: string): ModelRole {
 }
 
 /** The fix a role's missing key takes: free local models for embed and rerank, else a vendor key. */
-export function keyFix(role: ModelRole): string {
+export function keyFix(role: ModelRole, decider: DecideVendor = DECIDE_VENDORS.jev): string {
   if (role === 'embed' || role === 'rerank') return 'oort models pull';
-  return `oort keys set ${role === 'decide' ? 'typesafe' : 'anthropic'}`;
+  return `oort keys set ${role === 'decide' ? decider.key : ROLE_VENDOR[role]}`;
 }
 
-export function needsKey(role: ModelRole, what: string): OortNeedsKeyError {
+export function needsKey(role: ModelRole, what: string, decider?: DecideVendor): OortNeedsKeyError {
   return new OortNeedsKeyError(
     `${what} needs the ${role} model, and no key or local model serves it.`,
     role,
-    ROLE_ENV[role],
-    { fix: keyFix(role) },
+    roleEnv(role, decider),
+    { fix: keyFix(role, decider) },
   );
 }
 
@@ -294,7 +297,11 @@ export function toOortError(e: unknown): OortError {
   const err = e instanceof Error ? e : new Error('non-error thrown');
   if (err instanceof MissingCredentialError) {
     const role = roleOf(err.configKey);
-    return new OortNeedsKeyError(err.message, role, err.envVar, { fix: keyFix(role) });
+    const fix =
+      err instanceof UnusedNaceKeyError
+        ? 'oort setup'
+        : keyFix(role, decideVendorByEnv(err.envVar));
+    return new OortNeedsKeyError(err.message, role, err.envVar, { fix });
   }
   if (err.name === 'StoreMigrationRequiredError') {
     return new OortRefusedError(
@@ -407,7 +414,7 @@ export function toOortError(e: unknown): OortError {
       case 'refused':
         return new OortRefusedError(err.message, opts);
       case 'needs-key':
-        return new OortNeedsKeyError(err.message, 'write', ROLE_ENV.write, opts);
+        return new OortNeedsKeyError(err.message, 'write', roleEnv('write'), opts);
       case 'internal':
         return new OortInternalError(err.message, opts);
     }

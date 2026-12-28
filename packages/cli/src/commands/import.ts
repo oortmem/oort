@@ -21,6 +21,7 @@ import {
 } from '@oortmem/core';
 import { importTranscripts } from '@oortmem/claude-code';
 import { importProgressFor } from '../import-progress.js';
+import { decideVendorOf } from '../credentials.js';
 import { LOCAL_PROVIDER } from '../local-models.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
@@ -626,8 +627,12 @@ export async function importFileCommand(
     const embed = w.embed;
     if (embed === undefined) {
       const why =
-        adapterProblem(w.unavailable.embed, 'embed', w.keyStore !== false) ??
-        'No embedder is configured.';
+        adapterProblem(
+          w.unavailable.embed,
+          'embed',
+          w.keyStore !== false,
+          decideVendorOf(w.routes?.decide),
+        ) ?? 'No embedder is configured.';
       throw new Refusal(`Importing embeds each memory with this store's embedder. ${why}`);
     }
     const what = [

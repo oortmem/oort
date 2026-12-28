@@ -14,6 +14,7 @@ import {
   localGrant,
   principalGrant,
   readAgents,
+  DECIDE_VENDORS,
   resolveConfig,
   resolveHome,
 } from '@oortmem/core';
@@ -31,9 +32,11 @@ import { HOSTS, HOST_LABEL, detectHosts, inspectHost, type HostStatus } from '..
 import {
   ROLES,
   ROLE_VENDOR,
+  decideRoute,
   decideSettingOf,
   keyLookup,
   routeFor,
+  unusedNaceKey,
   type AdapterRole,
   type KeyOrigin,
 } from '../credentials.js';
@@ -216,7 +219,10 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
   } catch {
     config = undefined; // the store check reports an invalid config
   }
-  const decide = decideSettingOf(config?.decide.provider ?? 'auto') ?? 'auto';
+  const named = config?.decide.provider ?? 'auto';
+  const decide = decideSettingOf(named);
+  const deciding = await decideRoute(decide ?? 'auto', lookup);
+  const decider = DECIDE_VENDORS[deciding.decider];
   const checks: Check[] = [];
   let relayed = false;
   for (const role of ROLES) {
@@ -224,7 +230,17 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       checks.push(await localModelCheck(role, config));
       continue;
     }
-    const r = await routeFor(role, lookup, decide);
+    if (role === 'decide' && decide === undefined) {
+      checks.push({
+        group: 'keys',
+        name: role,
+        status: 'fail',
+        detail: `decide.provider ${echo(named)} is not one this version knows, so nothing new is saved`,
+        fix: 'set decide.provider to "auto", "jev" or "drex" in ~/.oort/config.json',
+      });
+      continue;
+    }
+    const r = await routeFor(role, lookup, decide ?? 'auto');
     const where = (source: KeyOrigin, provider: string): string =>
       source === 'explicit'
         ? 'given in code'
@@ -245,10 +261,10 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
         group: 'keys',
         name: role,
         status: 'warn',
-        detail: `no ${r.provider} key and no Oort key, so ${ROLE_NEED[role]}`,
+        detail: `no ${r.provider} key${r.provider === 'nace' ? '' : ' and no Oort key'}, so ${ROLE_NEED[role]}`,
         // The shared remedy: local models first (embed and rerank), never `export KEY=...`.
-        fix: keyRemedy({ roles: [role], keyStore: ctx.keychain.supported, code: false }),
-        ...withCommand(fixForRoles([role], ctx.keychain.supported)),
+        fix: keyRemedy({ roles: [role], keyStore: ctx.keychain.supported, code: false, decider }),
+        ...withCommand(fixForRoles([role], ctx.keychain.supported, decider)),
       });
       continue;
     }
@@ -270,6 +286,15 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       name: role,
       status: 'ok',
       detail: `Oort Pro (${where(r.source, 'oort')}), through the relay`,
+    });
+  }
+  const unused = decide === undefined ? undefined : await unusedNaceKey(deciding, lookup);
+  if (unused !== undefined) {
+    checks.push({
+      group: 'keys',
+      name: 'nace',
+      status: deciding.via === 'none' ? 'warn' : 'info',
+      detail: unused,
     });
   }
   if (ctx.keychain.kind === 'file') {

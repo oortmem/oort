@@ -1,28 +1,45 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  DECIDE_VENDORS,
   OortConfig,
   ensurePrivateDir,
   findGitRoot,
   resolveConfig,
   resolveHome,
+  type DecideVendor,
 } from '@oortmem/core';
+import {
+  decideRoute,
+  decideSettingIn,
+  keyLookup,
+  unusedNaceKey,
+  type AdapterRole,
+} from '../credentials.js';
+import type { Vendor } from '../keychain.js';
 import { LOCAL_PROVIDER } from '../local-models.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
-import { Refusal, SAVING_NEEDS, remedySentence, tilde, type Ctx } from '../util.js';
+import { Refusal, remedySentence, savingNeeds, tilde, type Ctx } from '../util.js';
+
+interface NeededKey {
+  provider: Vendor;
+  envVar: string;
+  needs: string;
+  roles: readonly AdapterRole[];
+}
 
 /** Each key and what needs it. */
-const KEYS = [
+const keysFor = (decider: DecideVendor): readonly NeededKey[] => [
   {
     provider: 'voyage',
     envVar: 'VOYAGE_API_KEY',
     needs: 'embed and rerank (dense recall; saving)',
     roles: ['embed', 'rerank'],
   },
-  { provider: 'typesafe', envVar: 'TYPESAFE_API_KEY', needs: 'decide (saving)', roles: ['decide'] },
+  { provider: decider.key, envVar: decider.envVar, needs: 'decide (saving)', roles: ['decide'] },
   { provider: 'anthropic', envVar: 'ANTHROPIC_API_KEY', needs: 'write (saving)', roles: ['write'] },
-] as const;
+];
 
 /** True when the config serves embed and rerank with local models, so no Voyage key is needed. */
 function localEmbedAndRerank(cwd: string, env: Record<string, string | undefined>): boolean {
@@ -87,40 +104,50 @@ export async function initCommand(opts: { project?: boolean }, ctx: Ctx): Promis
 
   // Same order as `wire`: the environment, then the Keychain. Presence only; values are dropped.
   const local = localEmbedAndRerank(io.cwd, io.env);
-  const missing: (typeof KEYS)[number][] = [];
-  for (const k of KEYS) {
+  const lookup = keyLookup(io.env, ctx.keychain.read);
+  const route = await decideRoute(decideSettingIn(io.env), lookup);
+  const decider = DECIDE_VENDORS[route.decider];
+  const missing: NeededKey[] = [];
+  for (const k of keysFor(decider)) {
     if (k.provider === 'voyage' && local) continue;
-    if (io.env[k.envVar]) continue;
-    if ((await ctx.keychain.read(k.provider)) === undefined) missing.push(k);
+    if ((await lookup(k.provider)) === undefined) missing.push(k);
   }
   const oort =
-    Boolean(io.env['OORT_API_KEY']) ||
-    (missing.length > 0 && (await ctx.keychain.read('oort')) !== undefined);
-  if (missing.length === 0) {
-    io.out('All keys are set.\n');
-  } else if (oort) {
+    Boolean(io.env['OORT_API_KEY']) || (missing.length > 0 && (await lookup('oort')) !== undefined);
+  // Oort Pro serves every vendor but Nace.AI.
+  const relayed = oort ? missing.filter((k) => k.provider !== 'nace') : [];
+  const needed = missing.filter((k) => !relayed.includes(k));
+  if (missing.length === 0) io.out('All keys are set.\n');
+  if (relayed.length > 0) {
     io.out(
-      `Oort Pro key found: ${missing.map((k) => k.provider).join(', ')} go through the Oort Pro relay; your own keys win where set.\n`,
+      `Oort Pro key found: ${relayed.map((k) => k.provider).join(', ')} go through the Oort Pro relay; your own keys win where set.\n`,
     );
-  } else {
-    io.out('Missing keys (recall works lexical-only without them):\n');
+  }
+  if (needed.length > 0) {
+    io.out(
+      needed.every((k) => k.provider === 'nace')
+        ? 'Missing key (nothing new is saved without it):\n'
+        : 'Missing keys (recall works lexical-only without them):\n',
+    );
     io.out(
       ui.kv(
-        missing.map((k) => [k.envVar, `for ${k.needs}`]),
+        needed.map((k) => [k.envVar, `for ${k.needs}`]),
         { indent: 2 },
       ),
     );
-    const roles = missing.flatMap((k) => k.roles);
-    io.out(`${remedySentence({ roles, keyStore: ctx.keychain.supported })}.\n`);
+    const roles = needed.flatMap((k) => k.roles);
+    io.out(`${remedySentence({ roles, keyStore: ctx.keychain.supported, decider })}.\n`);
     // With Voyage missing too, the list leads with local models: say what they do not cover.
-    const saving = missing.some((k) => k.provider !== 'voyage');
-    if (saving && missing.some((k) => k.provider === 'voyage')) io.out(`${SAVING_NEEDS}\n`);
-    if (missing.some((k) => k.provider === 'anthropic')) {
+    const saving = needed.some((k) => k.provider !== 'voyage');
+    if (saving && needed.some((k) => k.provider === 'voyage')) io.out(`${savingNeeds(decider)}\n`);
+    if (needed.some((k) => k.provider === 'anthropic')) {
       io.out(
         'Do not set ANTHROPIC_API_KEY globally if you also use Claude Code on a subscription: it would bill the API instead.\n',
       );
     }
   }
+  const unused = await unusedNaceKey(route, lookup);
+  if (unused !== undefined) io.out(`${unused}\n`);
   if (jsonMode(ctx)) {
     emit(ctx, {
       home,

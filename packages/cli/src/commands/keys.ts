@@ -1,4 +1,13 @@
-import { decideSettingIn, keyLookup, shownVendors, type StoredKeyLookup } from '../credentials.js';
+import { resolveHome } from '@oortmem/core';
+import {
+  decideRoute,
+  decideSettingIn,
+  keyLookup,
+  shownVendors,
+  unusedNaceKey,
+  type StoredKeyLookup,
+} from '../credentials.js';
+import { editHomeSection } from '../home-config.js';
 import { PROVIDERS, PROVIDER_ENV, isProvider, type Provider } from '../keychain.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
@@ -39,8 +48,38 @@ export async function keysSetCommand(arg: string, ctx: Ctx): Promise<number> {
       ? `Stored ${provider} in ${ctx.keychain.where(provider)} (mode 600).\n`
       : `Stored ${provider} in the Keychain (oort.${provider}).\n`,
   );
-  if (jsonMode(ctx)) emit(ctx, { provider, stored: true, store: ctx.keychain.kind, where });
+  const switched = provider === 'nace' && (await chooseDrexIfNothingElseDecides(ctx));
+  if (jsonMode(ctx)) {
+    emit(ctx, {
+      provider,
+      stored: true,
+      store: ctx.keychain.kind,
+      where,
+      ...(switched && { decideProvider: 'drex' }),
+    });
+  }
   return 0;
+}
+
+/**
+ * After a Nace.AI key is stored: says when it is not used, and why. A home config that names Jev,
+ * as an older `oort init` wrote it for everyone, leaves the key unused; with no key for Jev either,
+ * nothing can decide, so the config is changed to Drex. Returns whether it was.
+ */
+async function chooseDrexIfNothingElseDecides(ctx: Ctx): Promise<boolean> {
+  const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
+  const route = await decideRoute(decideSettingIn(ctx.io.env), lookup);
+  const unused = await unusedNaceKey(route, lookup);
+  if (unused === undefined) return false;
+  if (route.via !== 'none') {
+    ctx.io.out(`${unused}\n`);
+    return false;
+  }
+  editHomeSection(resolveHome(ctx.io.env), 'decide', { provider: 'drex' });
+  ctx.io.out(
+    'Changed decide.provider from "jev" to "drex" in ~/.oort/config.json, because no TypeSafe or Oort key is set. To undo it, set it back to "jev".\n',
+  );
+  return true;
 }
 
 /** `oort keys rm <provider>`. */

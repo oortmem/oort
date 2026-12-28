@@ -1,6 +1,8 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { harness, data } from '../../test/helpers.js';
-import { createKeychain } from '../keychain.js';
+import { createKeychain, type Keychain } from '../keychain.js';
 
 const planted = (): string => ['sk', 'test', String(Date.now())].join('-');
 
@@ -71,6 +73,47 @@ describe('oort keys', () => {
       source: 'env',
     });
     expect(env.io.stdout).not.toContain(key);
+  });
+
+  describe('keys.set-nace-switches-only-when-nothing-else-can-decide (CON-216)', () => {
+    const CHANGED = /^Changed decide\.provider from "jev" to "drex"/m;
+    it.each<[config: string | undefined, keys: string[], after: string | undefined, said: RegExp]>([
+      ['jev', [], 'drex', CHANGED],
+      ['jev', ['typesafe'], 'jev', /not used, because your TypeSafe key comes first/],
+      ['jev', ['oort'], 'jev', /not used, because Oort Pro comes first and decides with Jev/],
+      [undefined, [], undefined, /^Stored nace in the Keychain \(oort\.nace\)\.\n$/],
+      [undefined, ['typesafe'], undefined, /not used, because your TypeSafe key comes first/],
+      ['drex', ['typesafe'], 'drex', /^Stored nace in the Keychain \(oort\.nace\)\.\n$/],
+    ])('config %s, keys %j', async (config, keys, after, said) => {
+      const h = harness();
+      const file = path.join(h.home, 'config.json');
+      const others = { recall: { budgetChars: 1234 } };
+      fs.mkdirSync(h.home, { recursive: true, mode: 0o700 });
+      for (const json of [false, true]) {
+        const items = Object.fromEntries(keys.map((k) => [`oort.${k}`, `fake-${k}-key`]));
+        const kc: Keychain = {
+          ...fakeKeychain(items).kc,
+          set: async (p) => {
+            items[`oort.${p}`] = `fake-${p}-key`;
+            return 0;
+          },
+        };
+        if (config !== undefined)
+          fs.writeFileSync(file, JSON.stringify({ ...others, decide: { provider: config } }));
+        const r = await h.run(['keys', 'set', 'nace', ...(json ? ['--json'] : [])], {}, kc);
+        expect(r.code).toBe(0);
+        if (json)
+          expect(data(r.io.stdout).decideProvider).toBe(CHANGED === said ? 'drex' : undefined);
+        else expect(r.io.stdout).toMatch(said);
+        expect(r.io.stdout + r.io.stderr).not.toContain('fake-');
+        if (config === undefined) expect(fs.existsSync(file)).toBe(false);
+        else
+          expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+            ...others,
+            decide: { provider: after },
+          });
+      }
+    });
   });
 
   it('keys.set-delegates-to-security-and-rm-deletes', async () => {

@@ -1120,12 +1120,12 @@ export function program(ctx: Ctx, setCode: (code: number) => void): Command {
   const keys = p
     .command('keys')
     .description(
-      'provider keys in the macOS Keychain, or credentials.json elsewhere (voyage, typesafe, anthropic, oort)',
+      'provider keys in the macOS Keychain, or credentials.json elsewhere (voyage, typesafe, anthropic, nace, oort)',
     );
   keys
     .command('set')
     .description('store a key; it is prompted for with the input hidden (never in argv or history)')
-    .argument('<provider>', 'voyage, typesafe, anthropic or oort')
+    .argument('<provider>', 'voyage, typesafe, anthropic, nace or oort')
     .option('--json', 'print oort.v1 JSON')
     .action(run((provider: string) => keysSetCommand(provider, ctx)));
   keys
@@ -1148,7 +1148,7 @@ export function program(ctx: Ctx, setCode: (code: number) => void): Command {
     .command('rm')
     .alias('remove')
     .description('delete a stored key')
-    .argument('<provider>', 'voyage, typesafe, anthropic or oort')
+    .argument('<provider>', 'voyage, typesafe, anthropic, nace or oort')
     .option('--json', 'print oort.v1 JSON')
     .action(run((provider: string) => keysRmCommand(provider, ctx)));
 

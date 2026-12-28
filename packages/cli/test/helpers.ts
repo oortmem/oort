@@ -298,7 +298,11 @@ export function harness(
     },
     async run(args, ioOpts = {}, keychain = createKeychain({ platform: 'none' }), deps = {}) {
       // HOME is the temp root too, so nothing can reach the real ~/.claude or ~/.oort.
-      const io = fakeIo({ cwd, env: { HOME: root, OORT_HOME: home }, ...ioOpts });
+      const io = fakeIo({
+        cwd,
+        ...ioOpts,
+        env: { HOME: root, OORT_HOME: home, ...ioOpts.env },
+      });
       const code = await runCli(args, io, h.wire, keychain, deps);
       return { code, io };
     },
