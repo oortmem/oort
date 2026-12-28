@@ -322,10 +322,10 @@ Each memory is then handled on its own:
    turn is stored, so two facts from one turn never replace each other.
    They are the five nearest current ones. A nearer one that has ended leads to
    the current memory that replaced it, which is looked at too (up to seven in
-   all), so a fact that has changed many times is still found.
+   all), so a fact that has changed many times is normally still found.
 3. Jev judges each memory against its own related memories. Through the Jev
    adapter this is one call for the whole turn (`reconcileMany`), split only if
-   the request would pass one of the relay's limits: 56 KB or 32 questions.
+   the request would pass 48 KB or the 32 questions the relay takes.
 4. A memory whose related memories are all unrelated is added as new. A prior
    memory is ended by at most one memory of the turn.
 

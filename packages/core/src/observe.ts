@@ -211,7 +211,7 @@ async function candidatesFor(
  *
  * The newest is followed first: it is the nearest to its current memory, and an older version of
  * the same fact then stops where that walk began. So `CHAIN_READS` is enough for a chain far longer
- * than itself, unless every match is among its oldest versions.
+ * than itself, unless every match is among its oldest versions. The chains of one lookup share it.
  */
 async function currentOf(
   store: MemoryStore,
