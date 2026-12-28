@@ -37,6 +37,7 @@ import {
   withWired,
   type Ctx,
 } from '../util.js';
+import { olderStopHook } from './update.js';
 
 export interface ImportCommandOptions {
   since?: string;
@@ -170,6 +171,8 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
         if (json) emit(ctx, { outcome: 'nothing', estimate, imported: null });
         return 0;
       }
+      const older = olderStopHook(ctx);
+      if (older !== undefined) throw new Refusal(older, { code: 'refused' });
       writePath(w, 'oort import claude-code');
       const go =
         opts.confirmWith !== undefined

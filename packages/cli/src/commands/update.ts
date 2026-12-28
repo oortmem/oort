@@ -871,23 +871,80 @@ async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migr
 const storeNewerText = (version: string): string =>
   `store: a newer Oort than ${version} upgraded it, such as a build from source or a pre-release, so ${version} cannot open it. Your memories are safe. To turn memory back on in Claude Code, run \`oort install claude-code --this-copy\` from that Oort (for a pre-release from npm, \`oort update --version <its version>\`), or \`oort update\` once its version is released`;
 
+/**
+ * The command that makes the Claude Code hooks, which run oort `version`, follow the running copy:
+ * by pointing them at it (`here`), or by updating theirs.
+ */
+function hooksFollow(
+  running: Copy | undefined,
+  version: string | undefined,
+  userHome: string,
+): { command: string; here?: true } {
+  const at = (p: string): string => sh(shown(tilde(p, userHome)));
+  if (running?.kind === 'managed' && running.prefix !== undefined) {
+    return { command: `${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code` };
+  }
+  const main = running === undefined ? 'oort' : `node ${at(running.realpath ?? running.path)}`;
+  if (running?.kind !== 'source') {
+    // From npm, such as a pre-release: `--this-copy` is refused for a temporary copy.
+    if (version === undefined) return { command: `${main} install claude-code` };
+    if (isNewerVersion(VERSION, version)) return { command: `oort update --version ${VERSION}` };
+  }
+  // A build: `--version` finds nothing to do when it has the number of the hooks' release.
+  return { command: `${main} install claude-code --this-copy`, here: true };
+}
+
 /** The same, told by a copy that can open it (`running`): the one that upgraded it, most often. */
 function hooksBehindText(b: HooksBehind, running: Copy | undefined, userHome: string): string {
-  const at = (p: string): string => sh(shown(tilde(p, userHome)));
-  let way: string;
-  if (running?.kind === 'managed' && running.prefix !== undefined) {
-    way = `\`${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code\``;
-  } else if (
-    running === undefined ||
-    (running.kind !== 'source' && b.version !== undefined && isNewerVersion(VERSION, b.version))
-  ) {
-    // From npm, such as a pre-release: `--this-copy` is refused for a temporary copy.
-    way = `\`oort update --version ${VERSION}\``;
-  } else {
-    // A build: `--version` finds nothing to do when it has the number of the hooks' release.
-    way = `\`node ${at(running.realpath ?? running.path)} install claude-code --this-copy\`, or \`oort update\` once a release can open it`;
+  const { command, here } = hooksFollow(running, b.version, userHome);
+  return `store: this Oort (${VERSION}) can open it, but oort ${shown(b.version ?? '?')}, which your Claude Code hooks run, ${b.certain ? 'cannot' : 'may not be able to'} open your memory store, and no newer release is out. Your memories are safe. To turn memory back on in Claude Code, run \`${command}\`${here === true ? ', or `oort update` once a release can open it' : ''}`;
+}
+
+/** The last release whose Stop hook keeps no record of the turns it leaves out (`gapKey`). */
+const LAST_WITHOUT_GAPS = '0.11.0';
+
+/**
+ * Why an import could lose turns now, and what to run first. A Stop hook of `LAST_WITHOUT_GAPS` or
+ * older that runs meanwhile moves its session's cursor past turns it does not queue, records none,
+ * and the import leaves the session to it. One whose version cannot be read counts as that old.
+ * Undefined when no such hook runs here: the user settings and the plugin are looked at, a
+ * project's own settings are not.
+ */
+export function olderStopHook(ctx: Ctx): string | undefined {
+  const copies = discoverCopies(ctx, { ...defaultUpdateDeps(ctx), ...ctx.updateDeps });
+  const running = copies.find((c) => c.roles.includes('running'));
+  let settings = '';
+  try {
+    settings = fs.readFileSync(settingsFile(false, ctx), 'utf8');
+  } catch {
+    // No settings, so no hooks.
   }
-  return `store: this Oort (${VERSION}) can open it, but oort ${shown(b.version ?? '?')}, which your Claude Code hooks run, ${b.certain ? 'cannot' : 'may not be able to'} open your memory store, and no newer release is out. Your memories are safe. To turn memory back on in Claude Code, run ${way}`;
+  const stops: { copy: Copy | undefined; plugin?: true }[] = [];
+  const own = copies.find((c) => c.roles.includes('hooks'));
+  if (own === undefined) {
+    // Someone's own wrapper, a file that is not valid JSON, or an `oort` that is not on this PATH.
+    if (/oort(?:\\.|[^"\\])* hook Stop\b/.test(settings)) stops.push({ copy: undefined });
+  } else if (own.realpath !== undefined) stops.push({ copy: own });
+  // The plugin's hooks run the first `oort` on PATH.
+  if (/"oort@[^"]*"\s*:\s*true/.test(settings)) {
+    stops.push({ copy: copies.find((c) => c.firstOnPath === true), plugin: true });
+  }
+  const old = stops.find(
+    ({ copy }) =>
+      copy === undefined ||
+      (copy !== running &&
+        (copy.version === undefined || !isNewerVersion(copy.version, LAST_WITHOUT_GAPS))),
+  );
+  if (old === undefined) return undefined;
+  const version = old.copy?.version;
+  const userHome = ctx.io.env['HOME'] || os.homedir();
+  const command =
+    old.plugin === true ? 'oort update' : hooksFollow(running, version, userHome).command;
+  const why =
+    version === undefined
+      ? `the version of Oort your Claude Code hooks run cannot be read. If it is ${LAST_WITHOUT_GAPS} or older`
+      : `your Claude Code hooks run oort ${shown(version)}. With ${LAST_WITHOUT_GAPS} or older`;
+  return `Nothing was imported: ${why}, turns of a session that is open during an import can be lost. Run \`${command}\` first, then this import again.`;
 }
 
 /** Turns the hooks could not save while memory was off, and how to save them. */
