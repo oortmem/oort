@@ -57,7 +57,7 @@ export interface MemoryOutcome {
   outcome: MemoryOutcomeKind;
   memoryId?: string;
   /**
-   * Why nothing was written: `secret`, `no-facts`, or `late`. A late turn refines or corrects a
+   * Why it was skipped: `secret`, `no-facts`, or `late`. A late turn refines or corrects a
    * memory (`memoryId`) whose text a newer turn wrote: that text stays, and the memory's decisions
    * keep what the late turn said (`refine` or `correct` / `late-text`).
    */
