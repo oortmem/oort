@@ -1,5 +1,8 @@
 # Eval file format
 
+This page is about recall. How the decision model is measured (what it stores, rewrites and ends) is
+in `decisions/README.md`.
+
 An eval file is JSONL: one JSON object per line, blank lines ignored. Each row is
 one question with the memory ids that should (and should not) come back.
 
