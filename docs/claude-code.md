@@ -72,7 +72,7 @@ store itself confirms the cause.
 | The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
 | The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
 | The last three prompts, session starts or saves all failed, within a day | `oort doctor` |
-| Oort Cloud has not taken new turns for over a day (you are signed out, your plan or its limit, or no answer) | `oort doctor` |
+| Oort Cloud has not taken new turns for over a day (no Oort key here, signed out, your plan or its limit, or no answer) | `oort doctor` |
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
 `outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code

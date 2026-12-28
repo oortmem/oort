@@ -8,7 +8,8 @@ import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { execa } from 'execa';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { VERSION } from '@oortmem/core';
+import { enqueueObservations } from '@oortmem/claude-code';
+import { VERSION, localScope } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
 import {
   SCHEMA_VERSION,
@@ -405,10 +406,42 @@ describe('saves that fail while prompts still work', () => {
     expect(hookTrouble(s.oortHome, NOW)?.text).toContain('for over a day');
     write(s, held('OortCloudError:payment-required:402'), ok);
     expect(await start(s, 's-3')).toBe(text('your plan or its limit'));
-    write(s, held(), ok);
+    write(s, held('OortCloudError:network:0'), ok);
     expect(await start(s, 's-4')).toBe(text('it did not answer'));
-    write(s, held(), line('drain', 'ok', {}, 0.6), ok);
-    expect(await start(s, 's-5')).toBe('');
+    write(s, held('Error'), ok);
+    expect(await start(s, 's-5')).toBe(text('its last save failed'));
+    write(s, held('Error'), line('drain', 'ok', {}, 0.6), ok);
+    expect(await start(s, 's-6')).toBe('');
+
+    // No Oort key at all, as a real drain logs it.
+    fs.writeFileSync(path.join(s.oortHome, 'cloud.json'), '{"store":"cloud"}');
+    fs.rmSync(path.join(s.oortHome, 'logs', 'hooks.log'));
+    fs.rmSync(path.join(queue, 'one.jsonl'));
+    const at = new Date(NOW - 30 * HOUR);
+    enqueueObservations(
+      s.oortHome,
+      'old',
+      localScope(),
+      [
+        {
+          userText: 'We use pnpm in this repository.',
+          assistantText: 'Noted.',
+          toolSummaries: [],
+          at: at.toISOString(),
+        },
+      ],
+      at,
+    );
+    await oort(s, ['hook', 'drain']);
+    const log = fs.readFileSync(path.join(s.oortHome, 'logs', 'hooks.log'), 'utf8');
+    const { outcome, error } = log
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { outcome: string; error?: string })
+      .find((l) => l.outcome === 'held') ?? { outcome: log };
+    expect([outcome, error]).toEqual(['held', 'CLOUD_NOT_SET_UP']);
+    write(s, held(error), ok);
+    expect(await start(s, 's-7')).toBe(text('it is not set up on this machine'));
   });
 
   it('hook-failure.free-text-in-the-log-never-reaches-the-person', async () => {

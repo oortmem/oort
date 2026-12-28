@@ -202,11 +202,13 @@ function heldTooLong(home: string, lines: LogLine[], now: number): string | unde
   } catch {
     return undefined; // The queue was drained or replaced meanwhile.
   }
-  if (l.error?.includes(':unauthorized')) return 'you are signed out';
-  if (/:(payment-required|not-enabled|rate-limit)/.test(l.error ?? '')) {
-    return 'your plan or its limit';
-  }
-  return 'it did not answer';
+  const why: [RegExp, string][] = [
+    [/^CLOUD_NOT_SET_UP$/, 'it is not set up on this machine'],
+    [/:unauthorized/, 'you are signed out'],
+    [/:(payment-required|not-enabled|rate-limit)/, 'your plan or its limit'],
+    [/:(network|busy)/, 'it did not answer'],
+  ];
+  return why.find(([kind]) => kind.test(l.error ?? ''))?.[1] ?? 'its last save failed';
 }
 
 /** The newest Stop or drain, when it could not open memory. */
@@ -334,11 +336,10 @@ function wasTold(home: string, session: string): boolean {
 
 /**
  * `stdout` with the line for the person added when memory is not working, else `stdout` as is.
- * SessionStart always says that memory is off, or that saving is (never on `compact`, which goes on with the same
- * session). A failure that repeats, and any failure at a prompt, is told once per session, which
- * the log alone shows. Call it for every
- * SessionStart, and for a prompt only when its run failed: a prompt that worked reads nothing.
- * Never throws.
+ * SessionStart always says that memory is off, or that saving is (never on `compact`, which goes on
+ * with the same session). A failure that repeats, and any failure at a prompt, is told once per
+ * session, which the log alone shows. Call it for every SessionStart, and for a prompt only when
+ * its run failed: a prompt that worked reads nothing. Never throws.
  */
 export async function failureNotice(
   stdout: string,
