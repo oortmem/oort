@@ -25,4 +25,5 @@ const fakes = fakeAdapters();
 export const voyageEmbedder = () => fakes.embed;
 export const voyageReranker = () => fakes.rerank;
 export const jevDecider = () => fakes.decide;
+export const drexDecider = () => fakes.decide;
 export const anthropicWriter = () => fakes.write;

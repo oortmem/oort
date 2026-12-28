@@ -44,7 +44,7 @@ Download `oort-darwin-arm64.mcpb` (Apple silicon) or `oort-darwin-x64.mcpb` (Int
 GitHub release, then open it, or drag it into Claude Desktop under Settings → Extensions. Claude
 Desktop runs it with the Node.js it ships with. In its settings you can set the memory folder
 (default `~/.oort`, shared with the command line) and either an Oort Pro key or your own Voyage,
-TypeSafe and Anthropic keys. Claude Desktop keeps those keys in the system keychain.
+Anthropic and TypeSafe or Nace.AI keys. Claude Desktop keeps those keys in the system keychain.
 
 Build it yourself: `pnpm build && pnpm bundle:mcpb` writes `dist/oort-<platform>-<arch>.mcpb`.
 It contains native modules (SQLite), so build it on the platform it is for. Source:

@@ -33,6 +33,7 @@ const require = createRequire(import.meta.url);
 const NETWORK_ENV = [
   'VOYAGE_API_KEY',
   'TYPESAFE_API_KEY',
+  'NACE_API_KEY',
   'ANTHROPIC_API_KEY',
   'OORT_API_KEY',
   'OORT_RELAY_URL',

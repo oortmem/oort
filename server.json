@@ -52,7 +52,13 @@
         },
         {
           "name": "TYPESAFE_API_KEY",
-          "description": "TypeSafe key, for deciding what to keep when saving. Leave empty to use Oort Pro.",
+          "description": "TypeSafe key, for deciding what to keep when saving. Leave empty to use Oort Pro or a Nace.AI key.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "NACE_API_KEY",
+          "description": "Nace.AI key, for deciding what to keep with Drex instead of TypeSafe. Used when no TypeSafe or Oort Pro key is set.",
           "isRequired": false,
           "isSecret": true
         },
