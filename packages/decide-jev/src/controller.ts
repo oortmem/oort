@@ -1,8 +1,10 @@
 import {
+  DECIDE_VENDORS,
   TOOL_SUMMARIES_MAX,
   TOOL_SUMMARY_MAX_BYTES,
   capUtf8,
   truncateUtf8,
+  type DecideVendor,
   type Decision,
   type DecisionController,
   type GateDecision,
@@ -36,47 +38,77 @@ import {
 } from './questions.js';
 
 export type DecideErrorKind =
-  'auth' | 'rate-limit' | 'server' | 'network' | 'timeout' | 'bad-response';
+  'auth' | 'no-credit' | 'rate-limit' | 'server' | 'network' | 'timeout' | 'bad-response';
 
-/** A failed Jev call. The message never includes state, observation text, candidate text or the key. */
+/** What a vendor other than Jev adds to its errors. */
+export interface DecideErrorDetail {
+  /** Whose call failed (default: Jev). */
+  vendor?: DecideVendor;
+  /** The failure is the account's or the vendor's, never the turn's: see `holdQueue`. */
+  hold?: boolean;
+  /** A sentence that says what to do about it. */
+  fix?: string;
+}
+
+/** A failed decision call. The message never includes state, observation text, candidate text or the key. */
 export class DecideError extends Error {
   readonly kind: DecideErrorKind;
   readonly status: number | undefined;
   /** The Oort Pro relay's own message for a refusal (relay mode only); never a vendor body. */
   readonly relayMessage: string | undefined;
+  /**
+   * True when no turn could be saved right now (a rejected key, no credit, an outage): the hook
+   * queue then keeps its turns as they are. False when this turn may be the cause, so a turn that
+   * always fails is counted and set aside, and cannot block the ones behind it.
+   */
+  readonly holdQueue: boolean;
 
-  constructor(kind: DecideErrorKind, status?: number, relayMessage?: string) {
+  constructor(
+    kind: DecideErrorKind,
+    status?: number,
+    relayMessage?: string,
+    detail: DecideErrorDetail = {},
+  ) {
+    const { modelName } = detail.vendor ?? DECIDE_VENDORS.jev;
     super(
       relayMessage ??
-        `Jev decision call failed (${kind}${status === undefined ? '' : `, HTTP ${status}`})`,
+        `${modelName} decision call failed (${kind}${status === undefined ? '' : `, HTTP ${status}`})${detail.fix === undefined ? '' : `. ${detail.fix}`}`,
     );
     this.name = 'DecideError';
     this.kind = kind;
     this.status = status;
     this.relayMessage = relayMessage;
+    this.holdQueue = detail.hold === true;
   }
 }
 
-export const bad = (): DecideError => new DecideError('bad-response');
+/** Answers by question id, and who gave them, so a malformed one names the right vendor. */
+interface Answers {
+  vendor: DecideVendor;
+  byId: Record<string, unknown>;
+}
+
+const bad = (vendor: DecideVendor): DecideError =>
+  new DecideError('bad-response', undefined, undefined, { vendor });
 
 export function isObj(x: unknown): x is Record<string, unknown> {
   return typeof x === 'object' && x !== null;
 }
 const isProb = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
-function noulOf(answers: Record<string, unknown>, id: string): number {
-  const a = answers[id];
-  if (!isObj(a) || a['type'] !== 'noul' || !isProb(a['noul'])) throw bad();
+function noulOf(answers: Answers, id: string): number {
+  const a = answers.byId[id];
+  if (!isObj(a) || a['type'] !== 'noul' || !isProb(a['noul'])) throw bad(answers.vendor);
   return a['noul'];
 }
 
 function scoreOf(
-  answers: Record<string, unknown>,
+  answers: Answers,
   id: string,
 ): { score: number; probabilities: Record<string, unknown> } {
-  const a = answers[id];
+  const a = answers.byId[id];
   if (!isObj(a) || a['type'] !== 'score' || !isProb(a['score']) || !isObj(a['probabilities'])) {
-    throw bad();
+    throw bad(answers.vendor);
   }
   return { score: a['score'], probabilities: a['probabilities'] };
 }
@@ -92,35 +124,32 @@ const ACTIONS = new Set<string>([
   'UPDATE',
 ]);
 
-function choiceOf(
-  answers: Record<string, unknown>,
-  id: string,
-): { action: ReconcileAction; probability: number } {
-  const a = answers[id];
-  if (!isObj(a) || a['type'] !== 'choice' || !isObj(a['probabilities'])) throw bad();
+function choiceOf(answers: Answers, id: string): { action: ReconcileAction; probability: number } {
+  const a = answers.byId[id];
+  if (!isObj(a) || a['type'] !== 'choice' || !isObj(a['probabilities'])) throw bad(answers.vendor);
   const c = a['choice'];
-  if (typeof c !== 'string' || !ACTIONS.has(c)) throw bad();
+  if (typeof c !== 'string' || !ACTIONS.has(c)) throw bad(answers.vendor);
   const p = a['probabilities'][c];
-  if (!isProb(p)) throw bad();
+  if (!isProb(p)) throw bad(answers.vendor);
   return { action: c as ReconcileAction, probability: p };
 }
 
 /** A choice answer over `labels`: the chosen label and every label's probability. */
 function labelChoiceOf(
-  answers: Record<string, unknown>,
+  answers: Answers,
   id: string,
   labels: readonly string[],
 ): { label: string; probability: number; probabilities: Record<string, number> } {
-  const a = answers[id];
-  if (!isObj(a) || a['type'] !== 'choice' || !isObj(a['probabilities'])) throw bad();
+  const a = answers.byId[id];
+  if (!isObj(a) || a['type'] !== 'choice' || !isObj(a['probabilities'])) throw bad(answers.vendor);
   const c = a['choice'];
-  if (typeof c !== 'string' || !labels.includes(c)) throw bad();
+  if (typeof c !== 'string' || !labels.includes(c)) throw bad(answers.vendor);
   const probabilities: Record<string, number> = {};
   const probs = a['probabilities'];
   for (const l of labels) {
     // Own properties only: a label such as `constructor` must not read Object's.
     const p = Object.hasOwn(probs, l) ? probs[l] : undefined;
-    if (!isProb(p)) throw bad();
+    if (!isProb(p)) throw bad(answers.vendor);
     probabilities[l] = p;
   }
   return { label: c, probability: probabilities[c]!, probabilities };
@@ -197,8 +226,13 @@ const choice = (instructions: string, criteria: Readonly<Record<string, string>>
   criteria,
 });
 
-/** Oort's decisions over any vendor that speaks System One: one `ask` per stage. */
-export function systemOneController(ask: Ask): DecisionController {
+/** Oort's decisions over any vendor that speaks System One: one `send` per stage. */
+export function systemOneController(vendor: DecideVendor, send: Ask): DecisionController {
+  const ask = async (state: unknown, questions: Record<string, unknown>): Promise<Answers> => ({
+    vendor,
+    byId: await send(state, questions),
+  });
+
   return {
     async gate(obs: Observation): Promise<GateDecision> {
       const questions: Record<string, unknown> = {
@@ -225,7 +259,7 @@ export function systemOneController(ask: Ask): DecisionController {
       const s = clamp(sal.score, 0, 3);
       const level = Math.round(s);
       const lp = sal.probabilities[String(level)];
-      if (!isProb(lp)) throw bad();
+      if (!isProb(lp)) throw bad(answers.vendor);
       decisions.push({
         stage: 'gate',
         question: 'salience',
@@ -241,7 +275,7 @@ export function systemOneController(ask: Ask): DecisionController {
       }
       // Recorded on the memory: recall marks a volatile fact that has not been confirmed lately.
       // A hint, not a requirement: an answer without it (an older relay) still gates.
-      if (answers['volatile'] === undefined) {
+      if (answers.byId['volatile'] === undefined) {
         return { shouldStore, salience: 0.1 + 0.3 * s, types, decisions };
       }
       const volatile = noulOf(answers, 'volatile');
@@ -292,7 +326,7 @@ export function systemOneController(ask: Ask): DecisionController {
      */
     async judge(req: JudgeRequest): Promise<JudgeChoice> {
       const verdicts = [...new Set(req.verdicts)];
-      if (verdicts.length < 2 || req.precedents.length === 0) throw bad();
+      if (verdicts.length < 2 || req.precedents.length === 0) throw bad(vendor);
       const criteria = Object.fromEntries(verdicts.map((v) => [v, verdictCriterion(v)]));
       const answers = await ask(judgeState(req), {
         verdict: choice(JUDGE_INSTRUCTIONS, criteria),

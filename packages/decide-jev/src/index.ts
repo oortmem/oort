@@ -7,10 +7,11 @@ import {
   RateLimitError,
   TypeSafeClient,
 } from '@typesafe-ai/sdk';
-import { MissingCredentialError, type DecisionController } from '@oortmem/core';
-import { DecideError, bad, isObj, systemOneController, type Ask } from './controller.js';
+import { DECIDE_VENDORS, MissingCredentialError, type DecisionController } from '@oortmem/core';
+import { DecideError, isObj, systemOneController, type Ask } from './controller.js';
 
-export { DecideError, type DecideErrorKind } from './controller.js';
+export { DecideError, type DecideErrorDetail, type DecideErrorKind } from './controller.js';
+export { drexDecider, type DrexDeciderOptions } from './nace.js';
 
 /** The slice of the TypeSafe client this adapter uses; inject a stub in tests. */
 export interface SystemOneClient {
@@ -127,12 +128,12 @@ export function jevDecider(opts: JevDeciderOptions = {}): DecisionController {
         await new Promise((r) => setTimeout(r, Math.min(wait, MAX_RETRY_AFTER_MS)));
         res = await c.systemOne(req);
       }
-      if (!isObj(res) || !isObj(res.answers)) throw bad();
+      if (!isObj(res) || !isObj(res.answers)) throw new DecideError('bad-response');
       return res.answers as Record<string, unknown>;
     } catch (e) {
       throw wrap(e, opts.relay === true);
     }
   };
 
-  return systemOneController(ask);
+  return systemOneController(DECIDE_VENDORS.jev, ask);
 }
