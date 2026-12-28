@@ -1731,6 +1731,9 @@ A fact can end in two ways, and Oort records which:
 
 A fact that only gains detail is **refined** in place. Its earlier wording stays in its decisions.
 
+A turn saved late never replaces the words of a newer one. It is kept as history or in the memory's
+decisions (see [Facts that change over time](claude-code.md#facts-that-change-over-time-con-34-con-49)).
+
 A recall reads one slice of these times, called its mode:
 
 | Mode | Flag | What it returns |
@@ -2885,6 +2888,13 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
 4. The chain is re-linked over the gap, and the rewrites land only if no other write changed those
    memories meanwhile. One command rewrites at most 64 later memories; any later still that holds
    a value is named.
+
+A later memory is one written after the forgotten one. A turn saved late can have put it in front
+in the chain, as history; it is checked in the same way.
+
+What turns saved late said about those later memories (`late-text` in their decisions) is dropped
+with no model call, whether or not it holds a value. When another write changes such a memory
+meanwhile it is dropped again, and a memory that keeps changing is named.
 
 A judgment is never rewritten, embedded again or ended by a forget: it is the expert's own words,
 and only `oort judge withdraw`, `confirm` and `purge` change it. A supersede link between a

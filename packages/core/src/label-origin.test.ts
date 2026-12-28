@@ -440,11 +440,11 @@ describe('label origin', () => {
   });
 
   it('label.retire-and-dismiss-record-how-the-resolve-arrived', async () => {
-    // The memories are current now (their validFrom is the real clock).
+    // The memories start at the real clock: the time is taken after them, so they are current.
+    const memories = [makeMemory({ id: 'm1' }), makeMemory({ id: 'm2' })];
     const at = new Date();
     const store = createMemoryStore({ now: () => at });
-    await store.upsert(TG, makeMemory({ id: 'm1' }));
-    await store.upsert(TG, makeMemory({ id: 'm2' }));
+    for (const m of memories) await store.upsert(TG, m);
     const deps = { store, grant: TG, scope: SCOPE, now: at };
     const give = async (memoryId: string) => {
       const r = await recordFeedback(

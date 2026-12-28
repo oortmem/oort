@@ -30,7 +30,7 @@ import { localGrant, principalGrant } from './grant.js';
 import { createMemoryStore } from './memory-store.js';
 import { isCurrent, type Scope } from './model.js';
 import { formatForInjection, recall } from './recall.js';
-import { makeMemory, TG } from './store-conformance.js';
+import { makeMemory, seedCold, TG, vec } from './store-conformance.js';
 
 const NOW = new Date('2026-11-16T12:00:00.000Z');
 const LATER = new Date('2026-11-16T13:00:00.000Z');
@@ -249,6 +249,39 @@ describe('feedback: corrections', () => {
       endReason: 'expired',
       validTo: LATER.toISOString(),
     });
+  });
+
+  it('feedback.ending-a-cold-memory-keeps-what-changed-while-it-was-cold (CON-229)', async () => {
+    const end = {
+      retire: (store: MemoryStore, id: string) => retireFeedback(id, as(store, LATER)),
+      supersede: (store: MemoryStore, id: string) =>
+        supersedeFeedback(id, 'The auth service listens on port 4000', {
+          ...as(store, LATER),
+          harness: 'cli',
+        }),
+    };
+    for (const [how, run] of Object.entries(end)) {
+      const store = await setup();
+      await seedCold(store, { ...PORT, embedding: vec(1, 2, 3, 4) });
+      const cold = (await store.get(TG, 'port'))!;
+      const late = {
+        stage: 'refine',
+        question: 'late-text',
+        answer: 'auth on 2000',
+        probability: 0.9,
+      };
+      await store.upsert(TG, {
+        ...cold,
+        supersedes: 'older',
+        source: { ...cold.source, decisions: [late] },
+      });
+      const f = await kept(recordFeedback(give({}), person(store)));
+      await run(store, f.id);
+      const m = (await store.get(TG, 'port'))!;
+      expect([how, m.source.decisions[0], m.supersedes]).toEqual([how, late, 'older']);
+      // Its words and vector still come from the cold copy, which alone has the vector.
+      expect(m).toMatchObject({ text: PORT.text, embedding: vec(1, 2, 3, 4) });
+    }
   });
 
   it('feedback.supersede-stores-the-right-fact-and-ends-the-old-one', async () => {
