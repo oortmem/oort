@@ -301,9 +301,10 @@ text of the newest turn, by when each turn was said:
 When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
 already says it. It is never later than the save, so a clock that runs ahead does not hold back the
 turns after it. Turns said at the same time apply in the order they are saved, and a turn with no
-usable time counts as said when it is saved. A memory that an earlier version of Oort refined or
-corrected has no such decision. Its last change stands in for it, so a turn said before that change
-is kept in the decisions and not applied.
+usable time counts as said when it is saved. A memory from an earlier version of Oort has no such
+decision. If it was refined or corrected, its text stated its dates, a forget rewrote it, or it was
+imported without its decisions, its last change stands in. A turn said before that change is then
+kept in the decisions and not applied.
 
 Dates are resolved in code, never by the writer model. "Until Friday", "starting next week" and
 "since last Monday" in a written fact set its `validFrom` and `validTo`, read against the turn's

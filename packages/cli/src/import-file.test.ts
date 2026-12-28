@@ -829,6 +829,33 @@ describe('oort import <file> (CON-137)', () => {
     expect(by.has('bad-entities')).toBe(false);
   });
 
+  it('cli.import-file-keeps-what-turns-saved-late-said (CON-229)', async () => {
+    const h = await onSqlite();
+    const d = (stage: string, question: string, answer: string) => ({
+      stage,
+      question,
+      answer,
+      probability: 1,
+    });
+    // The most a memory keeps: 8 texts, each cut to 4,000 bytes, and a count of the rest.
+    const half = 'x'.repeat(1_985);
+    const decisions = [
+      d('write', 'action', 'REFINE'),
+      d('temporal', 'said-at', '2026-01-02T00:00:00.000Z'),
+      ...Array.from({ length: 8 }, () =>
+        d('refine', 'late-text', `${half}\n[… 123 bytes omitted …]\n${half}`),
+      ),
+      d('temporal', 'late-dropped', '192'),
+    ];
+    const f = craftedFile(h, 'late.jsonl', [
+      craftedLine('late', { source: { harness: 'claude-code', decisions } }),
+    ]);
+    const r = await h.run(['import', f, '--yes', '--json']);
+    expect(r.code, r.io.stderr).toBe(0);
+    const [m] = await all(h.sqlite);
+    expect(m?.source.decisions).toEqual(decisions);
+  });
+
   it('cli.import-file-an-inactive-judgment-copy-keeps-no-pack-out', async () => {
     // End to end: an imported copy that has ended is no evidence.
     const now = new Date('2026-11-11T12:00:00.000Z');
