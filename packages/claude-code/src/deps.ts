@@ -50,6 +50,6 @@ export interface HookDeps {
   spawnDrain?: () => void;
   /** Oort Cloud mode: recall and save remotely (see `RemoteMemory`). */
   remote?: RemoteMemory;
-  /** How transcripts are read (default `READ_LIMITS`); tests lower it. */
+  /** How transcripts are read, if not by `STOP_LIMITS` or, for an import, `READ_LIMITS`. */
   readLimits?: ReadLimits;
 }

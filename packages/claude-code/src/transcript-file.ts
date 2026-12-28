@@ -26,10 +26,11 @@ export interface ReadLimits {
   window: number;
   /** After this many milliseconds a Stop makes do with the turns it has. */
   ms: number;
-  /** A row of more bytes than this cannot be decoded, and is left out like a damaged one. */
+  /** A row of more bytes than this is not decoded, and is left out like a damaged one. */
   row: number;
 }
 
+/** For an import: it leaves out only what Node cannot decode. */
 export const READ_LIMITS: ReadLimits = {
   chunk: 4 * 1024 * 1024,
   window: 16 * 1024 * 1024,
@@ -38,7 +39,14 @@ export const READ_LIMITS: ReadLimits = {
   row: constants.MAX_STRING_LENGTH,
 };
 
+/** For a Stop: one row must not take its time. Decoding costs 10 to 20 ms per MB. */
+export const STOP_LIMITS: ReadLimits = { ...READ_LIMITS, row: 32 * 1024 * 1024 };
+
 const NEWLINE = 0x0a;
+/** What comes before the value of a `uuid` key. Inside a string its quotes would be escaped. */
+const UUID_KEY = /"uuid"\s*:\s*"$/;
+/** More bytes than `UUID_KEY` needs. */
+const KEY_BYTES = 32;
 
 /** A Stop's time was up before it had one whole turn, or knew where the last saved one is. */
 export class TranscriptTooSlowError extends Error {
@@ -124,11 +132,22 @@ class Reader {
     return lower;
   }
 
+  /** Where the row that holds byte `at` ends: at its newline, or at `size`. */
+  rowEnd(at: number, size: number): number {
+    const buf = Buffer.allocUnsafe(Math.min(64 * 1024, this.limits.chunk));
+    for (let from = at; from < size; from += buf.length) {
+      const chunk = this.fill(buf.subarray(0, Math.min(buf.length, size - from)), from);
+      const e = chunk.indexOf(NEWLINE);
+      if (e >= 0) return from + e;
+    }
+    return size;
+  }
+
   /**
-   * The last assistant row with this `uuid`, from byte `lower` on. The bytes are searched
-   * without parsing, which is many times faster; a hit counts once its row says so, since the next
-   * row's `parentUuid` has the same bytes. Not found and no time to look on are not the same: the
-   * second throws.
+   * The last assistant row with this `uuid`, from byte `lower` on. The bytes are searched without
+   * parsing, which is many times faster. Thousands of rows can name the uuid (`parentUuid`, a tool
+   * result that quotes it), so only a hit that is the value of a `uuid` key is parsed, and no row
+   * twice. Not found and no time to look on are not the same: the second throws.
    */
   findAssistant(
     uuid: string,
@@ -138,34 +157,30 @@ class Reader {
   ): MessageRow | undefined {
     const needle = Buffer.from(uuid);
     if (needle.length === 0) return undefined;
-    const buf = Buffer.allocUnsafe(this.limits.chunk + needle.length);
+    const buf = Buffer.allocUnsafe(KEY_BYTES + this.limits.chunk + needle.length);
+    const checkTime = (): void => {
+      if (performance.now() > deadline) throw new TranscriptTooSlowError();
+    };
+    /** Where the last row parsed starts: nothing from there on can match. */
+    let parsed = size;
     for (let end = size; end > lower; end -= this.limits.chunk) {
-      if (end < size && performance.now() > deadline) throw new TranscriptTooSlowError();
+      if (end < size) checkTime();
       const from = Math.max(lower, end - this.limits.chunk);
-      // A little of the chunk after it, for a uuid that spans the two.
+      // A little on both sides: for the key before a uuid, and for a uuid that spans two chunks.
+      const start = Math.max(lower, from - KEY_BYTES);
       const to = Math.min(size, end + needle.length - 1);
-      const chunk = this.fill(buf.subarray(0, to - from), from);
-      for (let at = chunk.lastIndexOf(needle); at >= 0;) {
-        const start = this.rowStart(from + at, lower);
-        const [row] = this.rows(start, this.rowEnd(from + at, size));
+      const chunk = this.fill(buf.subarray(0, to - start), start);
+      let at = chunk.lastIndexOf(needle);
+      for (; at >= from - start; at = at === 0 ? -1 : chunk.lastIndexOf(needle, at - 1)) {
+        if (start + at >= parsed) continue;
+        if (!UUID_KEY.test(chunk.toString('latin1', Math.max(0, at - KEY_BYTES), at))) continue;
+        if (parsed < size) checkTime();
+        parsed = this.rowStart(start + at, lower);
+        const [row] = this.rows(parsed, this.rowEnd(start + at, size));
         if (row?.role === 'assistant' && row.uuid === uuid) return row;
-        // Nothing else of this row can match: go on before it.
-        const before = start - from - needle.length;
-        at = before < 0 ? -1 : chunk.lastIndexOf(needle, before);
       }
     }
     return undefined;
-  }
-
-  private rowEnd(at: number, size: number): number {
-    const buf = Buffer.allocUnsafe(Math.min(64 * 1024, this.limits.chunk));
-    for (let from = at; from < size; from += buf.length) {
-      const e = this.fill(buf.subarray(0, Math.min(buf.length, size - from)), from).indexOf(
-        NEWLINE,
-      );
-      if (e >= 0) return from + e;
-    }
-    return size;
   }
 }
 
@@ -215,7 +230,7 @@ export interface NewestQuery {
  * A file shorter than `offset`, or without the cursor after it, was rewritten: it is searched from
  * its start.
  */
-export function readNewest(file: string, q: NewestQuery, limits = READ_LIMITS): NewestTurns {
+export function readNewest(file: string, q: NewestQuery, limits = STOP_LIMITS): NewestTurns {
   const deadline = (q.startedAt ?? performance.now()) + limits.ms;
   return withReader(file, limits, (r) => {
     const size = r.size();
@@ -241,8 +256,11 @@ function newestFrom(
   const enough = most(target !== undefined);
   let rows: MessageRow[] = [];
   for (let start = size; ;) {
-    const from = r.rowStart(Math.max(base, start - limits.window), base);
-    rows = [...r.rows(from, start), ...rows];
+    const at = Math.max(base, start - limits.window);
+    const from = r.rowStart(at, base);
+    // A row too long to decode is not read either.
+    const skip = at - from > limits.row ? r.rowEnd(at, start) : from;
+    rows = [...r.rows(skip, start), ...rows];
     start = from;
     const { turns, cut } = mergeRows(rows);
     const detailed = start === base ? turns : cut < 0 ? [] : turns.slice(cut);

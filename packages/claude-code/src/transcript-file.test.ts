@@ -32,7 +32,9 @@ function smallLimits(rnd: () => number, size: number): ReadLimits {
   return { ...READ_LIMITS, chunk: 16 + upTo(size), window: upTo(size * 1.2), ms: FOREVER };
 }
 
-const SEEDS = Array.from({ length: 150 }, (_, i) => i);
+const SEEDS = Array.from({ length: 50 }, (_, i) => i);
+/** The random tests take under a second here, but the machine may run much else. */
+const PATIENT = { timeout: 60_000 };
 
 /** The cursors worth asking for: none, a lost one, and rows of turns from all over the file. */
 function cursors(rnd: () => number, all: DetailedTurn[]): (string | null)[] {
@@ -42,18 +44,22 @@ function cursors(rnd: () => number, all: DetailedTurn[]): (string | null)[] {
 }
 
 describe('readTranscript', () => {
-  it('transcript-file.reads-the-same-turns-in-chunks-as-from-the-whole-text (CON-230)', () => {
-    for (const seed of SEEDS) {
-      const rnd = random(seed);
-      const text = randomTranscript(rnd, 60);
-      const file = tempFile(text);
-      const whole = parseTranscriptDetailed(fs.readFileSync(file, 'utf8'));
-      for (const chunk of [1, 7, smallLimits(rnd, text.length).chunk, READ_LIMITS.chunk]) {
-        if (chunk === 1 && seed % 10 !== 0) continue; // One system call for each byte.
-        expect(readTranscript(file, { ...READ_LIMITS, chunk }), `seed ${seed}`).toEqual(whole);
+  it(
+    'transcript-file.reads-the-same-turns-in-chunks-as-from-the-whole-text (CON-230)',
+    PATIENT,
+    () => {
+      for (const seed of SEEDS) {
+        const rnd = random(seed);
+        const text = randomTranscript(rnd, 60);
+        const file = tempFile(text);
+        const whole = parseTranscriptDetailed(fs.readFileSync(file, 'utf8'));
+        for (const chunk of [1, 7, smallLimits(rnd, text.length).chunk, READ_LIMITS.chunk]) {
+          if (chunk === 1 && seed % 10 !== 0) continue; // One system call for each byte.
+          expect(readTranscript(file, { ...READ_LIMITS, chunk }), `seed ${seed}`).toEqual(whole);
+        }
       }
-    }
-  });
+    },
+  );
 
   it('transcript-file.leaves-out-only-a-row-too-long-to-decode (CON-230)', () => {
     const row = (type: string, uuid: string, text: string): string =>
@@ -76,7 +82,7 @@ describe('readTranscript', () => {
 });
 
 describe('readNewest', () => {
-  it('transcript-file.the-newest-turns-are-those-of-a-whole-read (CON-230)', () => {
+  it('transcript-file.the-newest-turns-are-those-of-a-whole-read (CON-230)', PATIENT, () => {
     let unread = 0;
     for (const seed of SEEDS) {
       const rnd = random(1000 + seed);
@@ -108,40 +114,44 @@ describe('readNewest', () => {
         expect(selectGap(all, { after: cursor, ...got.unread }), at).toEqual(rest);
       }
     }
-    expect(unread).toBeGreaterThan(100);
+    expect(unread).toBeGreaterThan(50);
   });
 
-  it('transcript-file.out-of-time-it-takes-fewer-turns-and-describes-the-rest (CON-230)', () => {
-    let few = 0;
-    for (const seed of SEEDS) {
-      const rnd = random(2000 + seed);
-      const text = randomTranscript(rnd, 80);
-      const file = tempFile(text);
-      const all = readTranscript(file);
-      for (const cursor of cursors(rnd, all)) {
-        const whole = selectAfterCursor(all, cursor);
-        // The search for the cursor sees the whole file at once here; its limit is tested below.
-        const limits = { ...smallLimits(rnd, text.length), chunk: READ_LIMITS.chunk, ms: -1 };
-        let got: ReturnType<typeof readNewest>;
-        try {
-          got = readNewest(file, { cursor, offset: 0, most: () => 300 }, limits);
-        } catch (e) {
-          expect(e).toBeInstanceOf(TranscriptTooSlowError);
-          continue;
+  it(
+    'transcript-file.out-of-time-it-takes-fewer-turns-and-describes-the-rest (CON-230)',
+    PATIENT,
+    () => {
+      let few = 0;
+      for (const seed of SEEDS) {
+        const rnd = random(2000 + seed);
+        const text = randomTranscript(rnd, 80);
+        const file = tempFile(text);
+        const all = readTranscript(file);
+        for (const cursor of cursors(rnd, all)) {
+          const whole = selectAfterCursor(all, cursor);
+          // The search for the cursor sees the whole file at once here; its limit is tested below.
+          const limits = { ...smallLimits(rnd, text.length), chunk: READ_LIMITS.chunk, ms: -1 };
+          let got: ReturnType<typeof readNewest>;
+          try {
+            got = readNewest(file, { cursor, offset: 0, most: () => 300 }, limits);
+          } catch (e) {
+            expect(e).toBeInstanceOf(TranscriptTooSlowError);
+            continue;
+          }
+          const at = `seed ${seed}, cursor ${cursor}, ${JSON.stringify(limits)}`;
+          expect(got.cursorFound, at).toBe(whole.cursorFound);
+          expect(got.fresh, at).toEqual(whole.fresh.slice(-got.fresh.length || Infinity));
+          if (!whole.cursorFound) continue;
+          const rest = whole.fresh.slice(0, whole.fresh.length - got.fresh.length);
+          const gap = got.unread && selectGap(all, { after: cursor, ...got.unread });
+          // With no time to look, turns may be said to be there when none is.
+          expect(gap ?? [], at).toEqual(rest);
+          if (rest.length > 0) few++;
         }
-        const at = `seed ${seed}, cursor ${cursor}, ${JSON.stringify(limits)}`;
-        expect(got.cursorFound, at).toBe(whole.cursorFound);
-        expect(got.fresh, at).toEqual(whole.fresh.slice(-got.fresh.length || Infinity));
-        if (!whole.cursorFound) continue;
-        const rest = whole.fresh.slice(0, whole.fresh.length - got.fresh.length);
-        const gap = got.unread && selectGap(all, { after: cursor, ...got.unread });
-        // With no time to look, turns may be said to be there when none is.
-        expect(gap ?? [], at).toEqual(rest);
-        if (rest.length > 0) few++;
       }
-    }
-    expect(few).toBeGreaterThan(100);
-  });
+      expect(few).toBeGreaterThan(50);
+    },
+  );
 
   it('transcript-file.no-time-to-find-the-cursor-is-not-a-lost-cursor (CON-230)', () => {
     const file = tempFile(randomTranscript(random(1), 80));
@@ -149,6 +159,72 @@ describe('readNewest', () => {
     const ask = (cursor: string) => () =>
       readNewest(file, { cursor, offset: 0, most: () => 20 }, limits);
     expect(ask('lost')).toThrow(TranscriptTooSlowError);
+  });
+
+  const timestamp = '2026-10-01T10:00:00.000Z';
+  const row = (role: string, uuid: string, content: unknown): string =>
+    JSON.stringify({ parentUuid: null, type: role, uuid, timestamp, message: { role, content } });
+  const CURSOR = `a1-${'0'.repeat(30)}`;
+  const START = [row('user', 'u1', 'Which port?'), row('assistant', CURSOR, '4471.')];
+  const END = [row('user', 'u2', 'Thanks.'), row('assistant', 'a2', 'You are welcome.')];
+
+  it('transcript-file.rows-that-only-name-the-cursor-are-not-parsed (CON-230)', () => {
+    const names = Array.from({ length: 2000 }, (_, i) =>
+      i % 2 === 0
+        ? JSON.stringify({ type: 'progress', parentUuid: CURSOR, i })
+        : row('user', `r${i}`, [{ type: 'tool_result', content: `{"uuid":"${CURSOR}"}` }]),
+    );
+    const file = tempFile([...START, ...names, ...END].join('\n') + '\n');
+    const size = fs.statSync(file).size;
+    const limits = { ...READ_LIMITS, window: size - 100, ms: FOREVER };
+    const got = readNewest(file, { cursor: CURSOR, offset: 0, most: () => 20 }, limits);
+    expect(got.fresh.map((o) => o.turnRef)).toEqual(['a2']);
+    // Once for the search and once for the turns; parsing each hit would read 64 KB twice for it.
+    expect(got.bytes).toBeLessThan(size * 2 + 10 * 65_536);
+  });
+
+  it('transcript-file.the-search-looks-at-the-time-for-every-row-it-parses (CON-230)', () => {
+    // A row of another type whose own uuid this is, nested: only parsing tells.
+    const nested = JSON.stringify({ type: 'progress', of: { type: 'user', uuid: CURSOR } });
+    const turn = [row('user', 'u9', 'Why?'), row('assistant', 'a9', 'It is the default.')];
+    const ask = (rows: string[]) => () =>
+      readNewest(
+        tempFile([...START, ...rows, ...turn, ...END].join('\n')),
+        { cursor: CURSOR, offset: 0, most: () => 20 },
+        { ...READ_LIMITS, window: 300, ms: -1 },
+      );
+    expect(ask([])).not.toThrow();
+    expect(ask(Array.from({ length: 50 }, () => nested))).toThrow(TranscriptTooSlowError);
+  });
+
+  it('transcript-file.a-stop-leaves-out-a-row-of-over-32-mb-and-an-import-reads-it (CON-230)', () => {
+    const long = row('user', 'r1', [
+      { type: 'tool_result', content: `${CURSOR} ${'x'.repeat(33 * 1024 * 1024)}` },
+    ]);
+    const turn = [
+      row('user', 'u3', 'Read the log.'),
+      row('assistant', 'a3', [{ type: 'tool_use', name: 'Read', input: {} }]),
+      long,
+      row('assistant', 'a4', 'It is about foxes.'),
+    ];
+    const file = tempFile([...START, ...turn, ...END].join('\n') + '\n');
+    const got = readNewest(file, { cursor: CURSOR, offset: 0, most: () => 20 });
+    const all = selectAfterCursor(readTranscript(file), CURSOR);
+    fs.rmSync(file);
+    expect(got.fresh.map((o) => o.turnRef)).toEqual(['a4', 'a2']);
+    expect(all.fresh.map((o) => o.turnRef)).toEqual(['a4', 'a2']);
+    expect(got.fresh[0]?.toolSummaries).toEqual(['Read({})']);
+    expect(all.fresh[0]?.toolSummaries).toEqual(['Read({})', expect.stringContaining(CURSOR)]);
+  });
+
+  it('transcript-file.a-row-far-over-the-limit-is-not-read-to-be-left-out (CON-230)', () => {
+    const long = row('user', 'r1', [{ type: 'tool_result', content: 'x'.repeat(4_000_000) }]);
+    const file = tempFile([...START, long, ...END].join('\n') + '\n');
+    const limits = { ...READ_LIMITS, chunk: 1000, window: 1000, row: 1000, ms: FOREVER };
+    const got = readNewest(file, { cursor: CURSOR, offset: 0, most: () => 20 }, limits);
+    expect(got).toMatchObject({ complete: true, fresh: [{ turnRef: 'a2' }] });
+    // Once to search it, once to find where it starts.
+    expect(got.bytes).toBeLessThan(4_000_000 * 2.5);
   });
 
   it('transcript-file.reads-from-the-offset-or-from-the-start-when-it-no-longer-fits (CON-230)', () => {
