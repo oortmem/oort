@@ -272,6 +272,29 @@ describe('oort import claude-code: progress and Ctrl-C', () => {
   });
 });
 
+describe('oort import claude-code: transcripts it cannot read (CON-230)', () => {
+  it('import.prints-each-one-and-why', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const h = harness();
+    const args = [...withTranscript(h), '--estimate-only'];
+    const folder = path.join(h.root, 'claude-projects', 'locked-project');
+    fs.mkdirSync(folder, { mode: 0o000 });
+    try {
+      const reason = 'permission denied (EACCES)';
+      const r = await h.run(args);
+      expect(r.code, r.io.stderr).toBe(0);
+      expect(stripVTControlCharacters(r.io.stdout)).toMatch(/skipped \(unreadable\)\s+1\n/);
+      expect(r.io.stdout).toContain(`Could not read ~/claude-projects/locked-project: ${reason}\n`);
+      const json = await h.run([...args, '--json']);
+      expect(data(json.io.stdout)).toMatchObject({
+        estimate: { skippedUnreadable: 1, unreadable: [{ path: folder, reason }] },
+      });
+    } finally {
+      fs.chmodSync(folder, 0o700);
+    }
+  });
+});
+
 describe('oort import claude-code beside the hooks of an older Oort (CON-214)', () => {
   /** Oort 0.11.0's Stop hook moves the cursor past turns it does not queue, and records none. */
   const OLD = '0.11.0';

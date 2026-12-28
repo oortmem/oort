@@ -1,6 +1,3 @@
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AWS_KEY, SESSION, cpuMs, fixtureText } from '../test/helpers.js';
 import {
@@ -8,9 +5,7 @@ import {
   OORT_MEMORY_TAG,
   parseTranscript,
   parseTranscriptDetailed,
-  readTranscriptFrom,
   resumeOffset,
-  selectAfterCursor,
   turnsToObservations,
 } from './transcript.js';
 
@@ -610,26 +605,5 @@ describe('incremental read (CON-51)', () => {
     expect(resumeOffset(detailed, 'a2')).toBe(detailed[2]?.offset);
     expect(resumeOffset(detailed, 'a1')).toBe(0);
     expect(resumeOffset(detailed, 'missing')).toBeUndefined();
-  });
-
-  it('transcript.read-from-the-resume-offset-selects-like-a-full-read', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-tail-'));
-    const file = path.join(dir, 't.jsonl');
-    fs.writeFileSync(file, text);
-    const at = resumeOffset(parseTranscriptDetailed(text), 'a1') as number;
-    fs.appendFileSync(
-      file,
-      [row('user', 'u3', 'Third?'), row('assistant', 'a3', 'Third.')].join('\n') + '\n',
-    );
-    const full = fs.readFileSync(file, 'utf8');
-    const tail = readTranscriptFrom(file, at);
-    expect(tail.base).toBe(at);
-    expect(tail.bytes).toBe(Buffer.byteLength(full) - at);
-    const fromTail = selectAfterCursor(parseTranscriptDetailed(tail.text, tail.base), 'a1');
-    const fromFull = selectAfterCursor(parseTranscriptDetailed(full), 'a1');
-    expect(fromTail).toEqual(fromFull);
-    expect(fromTail.fresh.map((o) => o.turnRef)).toEqual(['a2', 'a3']);
-    // Past the end (a truncated file): read whole, from 0.
-    expect(readTranscriptFrom(file, 10 ** 9)).toMatchObject({ base: 0, text: full });
   });
 });

@@ -157,6 +157,9 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
           ['skipped (unreadable)', String(est.skippedUnreadable)],
         ]),
       );
+      for (const u of est.unreadable ?? []) {
+        ctx.io.out(`Could not read ${shown(tilde(u.path, home))}: ${u.reason}\n`);
+      }
       const estimate = {
         projectsDir,
         since: since?.toISOString() ?? null,
@@ -165,6 +168,7 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
         estimatedTokens: est.estimatedTokens,
         skippedUnresolved: est.skippedUnresolved,
         skippedUnreadable: est.skippedUnreadable,
+        unreadable: est.unreadable ?? [],
       };
       if (opts.estimateOnly === true || est.observations === 0) {
         opts.onOutcome?.('nothing');
