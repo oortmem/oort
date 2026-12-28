@@ -11,6 +11,7 @@ import {
   isAgentId,
   localGrant,
   localScope,
+  VERSION,
   nodeGrant,
   planetNode,
   resolveProject,
@@ -162,7 +163,8 @@ export interface WireWarning {
     | 'serve-ignored'
     | 'judge-ignored'
     | 'store-ignored'
-    | 'recall-stop-ignored';
+    | 'recall-stop-ignored'
+    | 'hooks-older';
   /** One line for stderr; holds config values only. */
   message: string;
 }
@@ -392,6 +394,8 @@ export interface EngineOptions extends Omit<WireOptions, 'agent'> {
    * The SDK leaves it off, so cloud mode opens, creates and writes nothing under `OORT_HOME`.
    */
   storeInCloud?: boolean;
+  /** Called when opening the store migrated it from an older schema version. */
+  onMigrated?: () => void;
   /** Report `project-id-untrusted` (default true); the SDK turns it off for an explicit project. */
   projectWarning?: boolean;
   /** Laid over the resolved config (the SDK's `config`), already validated by the caller. */
@@ -569,6 +573,7 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
     binaryAutoThreshold: config.store.binaryAutoThreshold,
     ...(opts.busyTimeoutMs !== undefined && { busyTimeoutMs: opts.busyTimeoutMs }),
     ...(opts.migrate === false && { migrate: false }),
+    ...(opts.onMigrated !== undefined && { onMigrated: opts.onMigrated }),
     ...(opts.rabitqMaxLoad !== undefined && { rabitqMaxLoad: opts.rabitqMaxLoad }),
     ...(opts.rabitqBuildBatches !== undefined && { rabitqBuildBatches: opts.rabitqBuildBatches }),
   });
@@ -817,10 +822,23 @@ export function principalFor(
 export const wire: WireFn = async (cwd, opts = {}) => {
   const env = opts.env ?? process.env;
   const { agent: flag, ...rest } = opts;
-  const eopts: EngineOptions = { ...rest, cwd, storeInCloud: true };
+  let migrated = false;
+  const onMigrated = (): void => void (migrated = true);
+  const eopts: EngineOptions = { ...rest, cwd, storeInCloud: true, onMigrated };
   const prepared = prepare(eopts, env);
   const agent = resolveAgent(prepared.config.home, env, flag);
   const engine = await open(prepared, eopts, env);
+  if (migrated) {
+    // The hooks never migrate, and an older copy of Oort cannot read what this one just upgraded.
+    const { olderHooksCopy } = await import('./commands/update.js');
+    const older = olderHooksCopy(env);
+    if (older !== undefined) {
+      engine.warnings.push({
+        code: 'hooks-older',
+        message: `this Oort (${VERSION}) upgraded your memory store, and your Claude Code hooks run an older one (${older}), which may not be able to read it: run \`oort update\` to keep memory on in Claude Code.`,
+      });
+    }
+  }
   const { scope } = principalFor(engine, {
     agent,
     ...(engine.project.projectId !== undefined && { projectId: engine.project.projectId }),

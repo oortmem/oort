@@ -10,8 +10,13 @@ import { execa } from 'execa';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { VERSION } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
-import { SCHEMA_VERSION, WRITER_GUARD, openSqliteStore } from '@oortmem/store-sqlite';
-import { memory, npmTrap, tmpdir, writeTranscript } from '../test/helpers.js';
+import {
+  SCHEMA_VERSION,
+  WRITER_GUARD,
+  downgradeSqliteStore,
+  openSqliteStore,
+} from '@oortmem/store-sqlite';
+import { data, memory, npmPrefixCopy, npmTrap, tmpdir, writeTranscript } from '../test/helpers.js';
 
 /** The built bin; these tests run it as a real process, so build first. */
 const BIN = path.join(import.meta.dirname, '..', 'dist', 'main.js');
@@ -171,6 +176,70 @@ describe('a store a newer Oort upgraded', () => {
     // CI turns the release notice off; this line is not about a release, so it stays.
     const r = await hook(s, 'SessionStart', {}, { CI: '1' });
     expect(JSON.parse(r.stdout || '{}')).toEqual({ systemMessage: STORE_NEWER });
+  });
+});
+
+interface DoctorCheck {
+  group: string;
+  name: string;
+  status: string;
+  detail: string;
+  fix?: string;
+}
+
+const doctor = async (s: Sandbox): Promise<DoctorCheck[]> =>
+  (data((await oort(s, ['doctor', '--json'])).stdout) as { checks: DoctorCheck[] }).checks;
+
+describe('oort doctor', () => {
+  it('hook-failure.doctor-says-update-for-a-newer-store-and-never-to-move-the-home', async () => {
+    const s = await sandbox();
+    setSchema(s, SCHEMA_VERSION + 1);
+    await hook(s, 'SessionStart');
+    const newer = await doctor(s);
+    expect(newer.find((c) => c.name === 'store')).toMatchObject({
+      status: 'fail',
+      detail: `a newer Oort upgraded ~/.oort/oort.sqlite (schema version ${SCHEMA_VERSION + 1}; oort ${VERSION} reads up to ${SCHEMA_VERSION}), so this oort cannot open it; your memories are safe`,
+      fix: 'oort update --yes',
+    });
+    expect(newer.find((c) => c.name === 'hook runs')).toMatchObject({
+      status: 'warn',
+      fix: 'oort update --yes',
+    });
+    // `oort recall` fails with the same fix.
+    expect((await oort(s, ['recall', 'port'])).stderr).toContain('oort update');
+
+    fs.writeFileSync(path.join(s.oortHome, 'oort.sqlite'), 'not a database'.repeat(99));
+    await hook(s, 'UserPromptSubmit');
+    const broken = await doctor(s);
+    const store = broken.find((c) => c.name === 'store');
+    expect(store?.status).toBe('fail');
+    expect(store?.fix).toContain('leave ~/.oort as it is');
+    expect(broken.find((c) => c.name === 'hook runs')?.detail).toContain('SQLITE_NOTADB');
+    expect(JSON.stringify([newer, broken])).not.toMatch(/move |aside/);
+  });
+});
+
+describe('an upgrade that leaves the hooks behind', () => {
+  it('hook-failure.migrating-the-store-names-an-older-hooks-copy', async () => {
+    const s = await sandbox();
+    const old = npmPrefixCopy(path.join(s.oortHome, 'cli'), '0.1.0');
+    const settings = path.join(s.home, '.claude', 'settings.json');
+    fs.writeFileSync(
+      settings,
+      JSON.stringify({
+        hooks: {
+          Stop: [{ hooks: [{ type: 'command', command: `${old.bin} hook Stop`, timeout: 5 }] }],
+        },
+      }),
+    );
+    const db = path.join(s.oortHome, 'oort.sqlite');
+    downgradeSqliteStore({ path: db, to: 9 });
+    const first = await oort(s, ['stats']);
+    expect(first.exitCode, first.stderr).toBe(0);
+    expect(first.stderr).toContain('your Claude Code hooks run an older one (0.1.0)');
+    expect(first.stderr).toContain('oort update');
+    // Only the command that upgraded the store says it.
+    expect((await oort(s, ['stats'])).stderr).not.toContain('older one');
   });
 });
 

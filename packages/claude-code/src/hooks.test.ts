@@ -713,11 +713,11 @@ describe('Stop', () => {
     const deps = makeDeps(t);
     const transcript = manyPairs(t, 5);
     await handleStop(stopInput(t, transcript), deps);
-    // Every Stop failed for 163 turns; then one works.
-    fs.appendFileSync(transcript, pairRows(t, 5, 163));
+    // Every Stop failed for 63 turns; then one works.
+    fs.appendFileSync(transcript, pairRows(t, 5, 63));
     await handleStop(stopInput(t, transcript), deps);
-    expect(refs(t)).toEqual(Array.from({ length: 168 }, (_, i) => `a${i}`));
-    expect(readLog(t.home)[1]?.counts).toMatchObject({ observations: 163, queued: 163 });
+    expect(refs(t)).toEqual(Array.from({ length: 68 }, (_, i) => `a${i}`));
+    expect(readLog(t.home)[1]?.counts).toMatchObject({ observations: 63, queued: 63 });
     expect(readLog(t.home)[1]?.counts['capped']).toBeUndefined();
   });
 

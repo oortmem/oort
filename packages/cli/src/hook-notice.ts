@@ -154,6 +154,67 @@ export function repeatedFailure(home: string, now: number): RepeatedFailure | un
   return undefined;
 }
 
+/** Outcomes of a run that could not open memory at all (`WireFailure`; older versions too). */
+const NOT_OPENED = /^(cli-error|degraded:(store-newer|migration-pending))$/;
+
+/**
+ * What the hook log says is wrong now, for `oort doctor`: the newest prompt or session start could
+ * not open memory, or one event keeps failing. A pending migration is left out: doctor runs it.
+ */
+export function hookTrouble(
+  home: string,
+  now: number,
+): { text: string; storeNewer?: true } | undefined {
+  const last = newestLines(home).find(
+    (l) =>
+      (l.event === 'UserPromptSubmit' || l.event === 'SessionStart') && verdict(l) !== 'neutral',
+  );
+  if (last !== undefined && now - last.ts <= RECENT_MS && NOT_OPENED.test(last.outcome)) {
+    const at = new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ');
+    if (last.outcome === 'degraded:store-newer') {
+      return {
+        text: `the last hook (${at} UTC) could not read your memory store, which a newer Oort upgraded`,
+        storeNewer: true,
+      };
+    }
+    if (last.outcome === 'cli-error') {
+      return {
+        text: `the last hook (${at} UTC) could not start (${last.error ?? 'no reason logged'})`,
+      };
+    }
+  }
+  const repeated = repeatedFailure(home, now);
+  return repeated === undefined ? undefined : { text: repeated.text };
+}
+
+/** Turns the Stop hook could not save since the last one it could, because memory did not open. */
+export interface MissedTurns {
+  since: Date;
+  turns: number;
+}
+
+/** Read from the hook log and its one rotation, so a longer outage counts from its oldest line. */
+export function missedTurns(home: string): MissedTurns | undefined {
+  let missed: MissedTurns | undefined;
+  for (const file of [`${logFile(home)}.1`, logFile(home)]) {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const raw of text.split('\n')) {
+      if (!raw.includes('"event":"Stop"')) continue;
+      const l = parseLine(raw);
+      if (l === undefined) continue;
+      if (NOT_OPENED.test(l.outcome)) {
+        missed = { since: missed?.since ?? new Date(l.ts), turns: (missed?.turns ?? 0) + 1 };
+      } else if (verdict(l) === 'ok') missed = undefined;
+    }
+  }
+  return missed;
+}
+
 /** The session id in the hook input, when it is one the log keeps as it is. */
 export function inputSession(stdin: string | undefined): string | undefined {
   try {

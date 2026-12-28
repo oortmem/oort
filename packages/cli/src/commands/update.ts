@@ -1,8 +1,10 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { hookStatus } from '@oortmem/claude-code';
+import { STOP_MAX_OBSERVATIONS, hookStatus } from '@oortmem/claude-code';
 import { VERSION, resolveHome } from '@oortmem/core';
+import { readCloudSettings } from '../cloud.js';
+import { missedTurns } from '../hook-notice.js';
 import { binPath, runForwarding, runNodeScript } from '../io.js';
 import { forgetTree } from '../trust.js';
 import { emit, jsonMode } from '../output.js';
@@ -39,8 +41,8 @@ import { hookBinaryOf, settingsFile, versionManagerOf } from './install.js';
  * - **npm's lag.** For a minute or so after a release npm answers ETARGET; the install is retried
  *   with backoff for up to 2 minutes, with a progress line.
  * - **After.** With a verified copy only: `oort serve` is stopped if it runs, that copy's `oort
- *   doctor --json` migrates the store (after copying it) exactly as doctor does, and it starts the
- *   daemon again. Older copies left on PATH are listed with the command that updates or removes
+ *   doctor --json` migrates the store exactly as doctor does, and it starts the daemon again. A
+ *   store no release can open, and turns the hooks missed meanwhile, are named (CON-214). Older copies left on PATH are listed with the command that updates or removes
  *   each; nothing is ever deleted.
  */
 
@@ -450,8 +452,20 @@ export function pypiVersion(script: string, python: string | undefined): string 
   return undefined;
 }
 
+/** The version of the Claude Code hooks' copy of oort when it is older than this one. */
+export function olderHooksCopy(env: Record<string, string | undefined>): string | undefined {
+  const bin = hooksBinary({ io: { env, cwd: process.cwd() } });
+  if (bin === undefined) return undefined;
+  try {
+    const version = nearestPackageVersion(fs.realpathSync(bin));
+    return version !== undefined && isNewerVersion(VERSION, version) ? version : undefined;
+  } catch {
+    return undefined; // No such file: doctor reports it.
+  }
+}
+
 /** The binary the Claude Code hooks run (user settings), or undefined when there are none. */
-function hooksBinary(ctx: Ctx): string | undefined {
+function hooksBinary(ctx: { io: Pick<Ctx['io'], 'env' | 'cwd'> }): string | undefined {
   const file = settingsFile(false, ctx);
   if (!fs.existsSync(file)) return undefined;
   try {
@@ -782,16 +796,26 @@ interface Migration {
   store?: string;
   migrated?: string;
   backup?: string;
+  /** The store is from an Oort newer than the one just installed. */
+  storeNewer?: true;
 }
 
-/** The new copy's `oort doctor --json`: it migrates the store (copying it first), as doctor does. */
+/** The new copy's `oort doctor --json`: it migrates the store, as doctor does. */
 async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migration> {
   const home = resolveHome(ctx.io.env);
   if (!fs.existsSync(path.join(home, 'oort.sqlite'))) return { ran: false };
   const r = await deps.runNode(script, ['doctor', '--json'], ctx.io.env as NodeJS.ProcessEnv);
   try {
     const env = JSON.parse(r.stdout) as {
-      data?: { checks?: { group?: string; name?: string; status?: string; detail?: string }[] };
+      data?: {
+        checks?: {
+          group?: string;
+          name?: string;
+          status?: string;
+          detail?: string;
+          fix?: string;
+        }[];
+      };
     };
     const checks = env.data?.checks ?? [];
     const row = (name: string) => checks.find((c) => c.group === 'store' && c.name === name);
@@ -799,6 +823,10 @@ async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migr
     return {
       ran: true,
       ok: store?.status === 'ok',
+      // Doctor names `oort update` for a store row only when a newer Oort upgraded it.
+      ...(store?.status === 'fail' && store.fix?.startsWith('oort update') === true
+        ? { storeNewer: true as const }
+        : {}),
       ...(store?.detail !== undefined && { store: shown(store.detail) }),
       ...(row('migration')?.detail !== undefined && { migrated: shown(row('migration')?.detail) }),
       ...(row('backup')?.detail !== undefined && { backup: shown(row('backup')?.detail) }),
@@ -806,6 +834,32 @@ async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migr
   } catch {
     return { ran: true, ok: false };
   }
+}
+
+/** What to do about a store that oortmem `version`, the newest there is, cannot open. */
+const storeNewerText = (version: string): string =>
+  `store: a newer Oort than ${version} upgraded it, such as a build from source or a pre-release, so ${version} cannot open it. Your memories are safe. To turn memory back on in Claude Code, run \`oort install claude-code --this-copy\` from that Oort, or \`oort update\` once its version is released`;
+
+/** Turns the hooks could not save while memory was off, and how to save them. */
+function missedNote(
+  home: string,
+  now: number,
+): { text: string; json: Record<string, unknown> } | undefined {
+  const missed = missedTurns(home);
+  if (missed === undefined) return undefined;
+  const { turns, since } = missed;
+  const cloud = readCloudSettings(home).store === 'cloud';
+  // A day more than the outage: `--since` looks at when a transcript was last written.
+  const days = Math.max(1, Math.ceil((now - since.getTime()) / 86_400_000) + 1);
+  const command = `oort import claude-code --since ${days}d`;
+  return {
+    text: `${turns} ${turns === 1 ? 'turn was' : 'turns were'} not saved since ${since.toISOString().slice(0, 10)}, while the hooks could not open your memory store. A session you continue catches up by itself (its newest ${STOP_MAX_OBSERVATIONS} turns when it began in that time). ${
+      cloud
+        ? "The other turns stay in Claude Code's own transcripts: oort import claude-code does not save to Oort Cloud yet"
+        : `To save the rest, run \`${command}\`: it shows an estimate and asks first`
+    }`,
+    json: { since: since.toISOString(), turns, command: cloud ? null : command },
+  };
 }
 
 /** `oort update`. */
@@ -910,12 +964,16 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     } else if (!upToDate) {
       io.out(`${ui.dim('Nothing here that oort update runs itself: use the commands above.')}\n`);
     }
+    // Already the latest here: a store this copy cannot read is one no release can read yet.
+    const storeNewer =
+      toRun.length === 0 && !isNewerVersion(target, VERSION) && (await storeIsNewer(home));
+    if (storeNewer) io.out(`${ui.warn(storeNewerText(target))}\n`);
     io.out(`${ui.dim(`Release notes: ${notes}`)}\n`);
     if (json)
       emit(ctx, {
         ...base,
         installed: [],
-        migration: { ran: false },
+        migration: { ran: false, ...(storeNewer && { storeNewer }) },
         daemon: daemonJson(daemon, false),
       });
     return 0;
@@ -994,7 +1052,11 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
       io.out(
         migration.ok === true
           ? `${ui.ok(`store: ${migration.migrated ?? migration.store ?? 'opens'}`)}\n${migration.backup !== undefined ? `${ui.info(migration.backup)}\n` : ''}`
-          : `${ui.warn('store: the new oort could not open it; run oort doctor')}\n`,
+          : `${ui.warn(
+              migration.storeNewer === true
+                ? storeNewerText(target)
+                : 'store: the new oort could not open it; run oort doctor',
+            )}\n`,
       );
     }
     if (daemon.running) {
@@ -1009,6 +1071,10 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     }
   }
 
+  // Only once memory opens again: what the hooks missed while it did not.
+  const missed = migration.ok === true ? missedNote(home, deps.now()) : undefined;
+  if (missed !== undefined) io.out(`${ui.warn(missed.text)}\n`);
+
   const left = plan.filter(
     (c) => c.action === 'listed' || c.action === 'manual' || c.action === 'unknown',
   );
@@ -1022,6 +1088,7 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
       ...base,
       installed,
       migration,
+      missed: missed?.json ?? null,
       daemon: {
         ...daemonJson(daemon, restarted),
         ...(newDaemon !== undefined && { now: daemonJson(newDaemon, false) }),
@@ -1029,6 +1096,17 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     });
   }
   return failed ? 1 : 0;
+}
+
+async function storeIsNewer(home: string): Promise<boolean> {
+  const db = path.join(home, 'oort.sqlite');
+  if (!fs.existsSync(db)) return false;
+  try {
+    const { SCHEMA_VERSION, sqliteSchemaVersion } = await import('@oortmem/store-sqlite');
+    return (sqliteSchemaVersion(db) ?? 0) > SCHEMA_VERSION;
+  } catch {
+    return false; // Unreadable: doctor says why.
+  }
 }
 
 function rank(c: PlannedCopy): number {

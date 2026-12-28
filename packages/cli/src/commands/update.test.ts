@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installHooks } from '@oortmem/claude-code';
 import { VERSION } from '@oortmem/core';
@@ -932,6 +933,101 @@ describe('oort update: after installing', () => {
     expect(human.io.stdout).toContain(
       `Release notes: https://github.com/oortmem/oort/releases/tag/v${LATER}`,
     );
+  });
+
+  /** A hook log: `good` Stops that saved, then `failed` that could not open the store. */
+  function stops(home: string, good: number, failed: number, at = Date.now()): void {
+    const line = (daysAgo: number, outcome: string): string =>
+      JSON.stringify({
+        ts: new Date(at - daysAgo * 86_400_000).toISOString(),
+        event: 'Stop',
+        session: null,
+        project: null,
+        outcome,
+        counts: {},
+        timings: {},
+      });
+    fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, 'logs', 'hooks.log'),
+      [
+        line(60, 'cli-error'),
+        ...Array.from({ length: good }, () => line(50, 'queued')),
+        ...Array.from({ length: failed }, (_, i) => line(45 - i / 100, 'cli-error')),
+      ].join('\n') + '\n',
+    );
+  }
+
+  it('update.names-the-turns-the-hooks-missed-and-the-import-that-saves-them (CON-214)', async () => {
+    const m = machine();
+    const managed = withManagedHooks(m);
+    const as = { script: managed.main, entry: managed.bin };
+    fs.writeFileSync(path.join(m.h.home, 'oort.sqlite'), '');
+    const f = fakes();
+    const at = f.deps.now?.() ?? 0;
+    stops(m.h.home, 1, 7, at);
+    const r = await update(m, ['--yes', '--json'], f, as);
+    expect(data(r.io.stdout, 'update').missed).toEqual({
+      since: new Date(at - 45 * 86_400_000).toISOString(),
+      turns: 7,
+      command: 'oort import claude-code --since 46d',
+    });
+    const human = await update(m, ['--yes', '--version', LATER], fakes(), as);
+    expect(human.io.stdout).toContain('7 turns were not saved since');
+    expect(human.io.stdout).toContain('oort import claude-code --since 46d');
+
+    // Oort Cloud: that import does not run there, so it is not suggested.
+    fs.writeFileSync(path.join(m.h.home, 'cloud.json'), JSON.stringify({ store: 'cloud' }));
+    const cloud = await update(m, ['--yes', '--version', '99.0.0'], fakes(), as);
+    expect(cloud.io.stdout).toContain('7 turns were not saved since');
+    expect(cloud.io.stdout).not.toContain('--since');
+
+    // The newest Stop saved: nothing is missing now.
+    stops(m.h.home, 1, 0, at);
+    const none = await update(m, ['--yes', '--json', '--version', '99.0.1'], fakes(), as);
+    expect(data(none.io.stdout, 'update').missed).toBeNull();
+  });
+
+  it('update.says-so-when-no-release-can-read-the-store (CON-214)', async () => {
+    const m = machine();
+    const managed = withManagedHooks(m);
+    const as = { script: managed.main, entry: managed.bin };
+    const db = new Database(path.join(m.h.home, 'oort.sqlite'));
+    db.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare("INSERT INTO meta VALUES ('schema_version', '999')").run();
+    db.close();
+    const way = 'oort install claude-code --this-copy';
+    // Already the latest: `oort update` is where doctor and the hooks sent the person.
+    const same = await update(m, [], fakes({ latest: async () => VERSION }), as);
+    expect(same.code).toBe(0);
+    expect(same.io.stdout).toContain(`a newer Oort than ${VERSION} upgraded it`);
+    expect(same.io.stdout).toContain(way);
+    // Updated, and the new copy still cannot open it.
+    const f = fakes();
+    const runNode = f.deps.runNode!;
+    f.deps.runNode = async (script, args, env) =>
+      args[0] === 'doctor'
+        ? {
+            code: 1,
+            stdout: JSON.stringify({
+              data: {
+                checks: [
+                  {
+                    group: 'store',
+                    name: 'store',
+                    status: 'fail',
+                    detail: 'a newer Oort upgraded it',
+                    fix: 'oort update --yes',
+                  },
+                ],
+              },
+            }),
+          }
+        : runNode(script, args, env);
+    const updated = await update(m, ['--yes'], f, as);
+    expect(updated.io.stdout).toContain(`a newer Oort than ${LATEST} upgraded it`);
+    expect(updated.io.stdout).toContain(way);
+    expect(updated.io.stdout).not.toContain('run oort doctor');
   });
 
   it('update.no-store-no-daemon-nothing-else-runs', async () => {

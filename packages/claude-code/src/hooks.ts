@@ -56,7 +56,7 @@ export const STOP_MAX_OBSERVATIONS = 20;
  * After a known cursor every turn is one Oort missed (an outage), so none is dropped. A Stop
  * queues at most this many, the oldest, to stay fast; the next Stop goes on from there.
  */
-export const STOP_MAX_BACKLOG = 200;
+export const STOP_MAX_BACKLOG = 100;
 /** Claude Code moves a longer `additionalContext` to a file and injects only a preview. */
 const CONTEXT_MAX_CHARS = 10_000;
 
