@@ -54,8 +54,8 @@ export interface ReconcileRow {
   group: string;
   fact: string;
   /**
-   * 1 to 5, the nearest current ones as `observe` finds them (it adds up to two that replaced a
-   * nearer ended one); at most one is confirmed, rewritten or ended by the fact.
+   * 1 to 5, the nearest current ones as `observe` finds them (it adds those that replaced a nearer
+   * ended one, up to 7 in all); at most one is confirmed, rewritten or ended by the fact.
    */
   memories: LabelledMemory[];
 }

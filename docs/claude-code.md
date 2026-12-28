@@ -268,7 +268,7 @@ Each memory is then handled on its own:
    all), so a fact that has changed many times is still found.
 3. Jev judges each memory against its own related memories. Through the Jev
    adapter this is one call for the whole turn (`reconcileMany`), split only if
-   the request would pass the relay's size limit.
+   the request would pass one of the relay's limits: 56 KB or 32 questions.
 4. A memory whose related memories are all unrelated is added as new. A prior
    memory is ended by at most one memory of the turn.
 

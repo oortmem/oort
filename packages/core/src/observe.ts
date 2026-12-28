@@ -162,7 +162,7 @@ const GATE_THRESHOLD = 0.5;
 const HOT_SALIENCE = 0.8;
 /** How many live matches a turn is compared with. */
 const CANDIDATES = 5;
-/** The same with the memories that ended matches lead to: what one reconcile request can hold. */
+/** The same with the memories that ended matches lead to; the longest texts still fit one request. */
 const CANDIDATES_MAX = 7;
 /** How many memories one lookup reads at most to follow replaced ones to their current memory. */
 const CHAIN_READS = 256;

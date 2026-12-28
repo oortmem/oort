@@ -547,6 +547,22 @@ describe('reconcileMany (CON-56)', () => {
     expect(s.calls).toHaveLength(0);
   });
 
+  it('reconcileMany.sends-at-most-32-questions-a-call-as-the-relay-takes (CON-233)', async () => {
+    const s = stub((req) =>
+      Object.fromEntries(Object.keys(req.questions).map((k) => [k, choiceA('NOOP', { NOOP: 1 })])),
+    );
+    // Five facts, a turn's default most, with the seven candidates each has at most.
+    const items = Array.from({ length: 5 }, (_, j) => ({
+      obs: fact(`Fact ${j}.`),
+      candidates: Array.from({ length: 7 }, (_, i) => mem(`m${j}-${i}`, `Memory ${i}.`)),
+    }));
+    const out = await jevDecider({ client: s.client }).reconcileMany!(items);
+    expect(s.calls.map((c) => Object.keys(c.questions).length)).toEqual([28, 7]);
+    expect(out.map((ds) => ds.map((d) => d.candidateId))).toEqual(
+      items.map((it) => it.candidates.map((m) => m.id)),
+    );
+  });
+
   it('reconcileMany.splits-a-request-that-would-pass-the-size-cap', async () => {
     const big = 'x'.repeat(20 * 1024);
     const five = Array.from({ length: 5 }, (_, i) => mem(`m${i}`, big));

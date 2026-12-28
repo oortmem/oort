@@ -453,7 +453,7 @@ export function jevDecider(opts: JevDeciderOptions = {}): DecisionController {
     },
 
     async reconcileMany(items) {
-      // One call for several facts, split where one request would outgrow the size cap.
+      // One call for several facts, split where one request would outgrow a cap.
       const out: ReconcileDecision[][] = [];
       let chunk: number[] = [];
       const flush = async () => {
@@ -462,8 +462,9 @@ export function jevDecider(opts: JevDeciderOptions = {}): DecisionController {
         chunk = [];
       };
       for (let j = 0; j < items.length; j++) {
-        const next = [...chunk, j].map((k) => items[k]!);
-        if (chunk.length > 0 && requestBytes(manyRequest(next)) > MANY_REQUEST_MAX_BYTES)
+        const next = manyRequest([...chunk, j].map((k) => items[k]!));
+        const tooMany = Object.keys(next.questions).length > MANY_REQUEST_MAX_QUESTIONS;
+        if (chunk.length > 0 && (tooMany || requestBytes(next) > MANY_REQUEST_MAX_BYTES))
           await flush();
         chunk.push(j);
       }
@@ -497,6 +498,8 @@ export function jevDecider(opts: JevDeciderOptions = {}): DecisionController {
 
 /** Keeps a batched reconcile body under the relay's 56 KB, with room for the request envelope. */
 const MANY_REQUEST_MAX_BYTES = 48 * 1024;
+/** The relay refuses a call with more questions. */
+const MANY_REQUEST_MAX_QUESTIONS = 32;
 
 const requestBytes = (r: unknown): number => new TextEncoder().encode(JSON.stringify(r)).byteLength;
 
