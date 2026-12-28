@@ -571,10 +571,23 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     const start = Date.parse(validFrom);
     const within = late && start >= Date.parse(prior.validFrom);
     const held = within ? new Date(Math.max(start, textAt)).toISOString() : prior.validFrom;
-    // The predecessor ends where this fact starts, unless it ended by then or is another fact of
-    // this same turn.
-    const twin = late && pred !== null && Date.parse(pred.validFrom) === start;
-    const cut = !within && !twin;
+    // What came before ends where this fact starts, if it would still hold then: the predecessor,
+    // and any other fact of the predecessor's turn. Another fact of this same turn holds beside
+    // it, and a corrected one never held.
+    const before: Memory[] = [];
+    const seen = new Set<string>([prior.id]);
+    for (let m = pred; m !== null && !seen.has(m.id);) {
+      seen.add(m.id);
+      const holds = m.endReason !== 'corrected' && !(Date.parse(m.validTo ?? '') <= start);
+      const cut = late ? holds && Date.parse(m.validFrom) < start : true;
+      if (m !== pred && !cut) break;
+      before.push({
+        ...touched(m, iso),
+        ...(cut && { validTo: validFrom }),
+        ...(m === pred && { supersededBy: id }),
+      });
+      m = late && m.supersedes !== null ? await store.get(grant, m.supersedes) : null;
+    }
     await store.upsertMany(grant, [
       {
         ...memory,
@@ -585,9 +598,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
         supersedes: prior.supersedes,
       },
       { ...touched(prior, iso), supersedes: id },
-      ...(pred === null
-        ? []
-        : [{ ...touched(pred, iso), ...(cut && { validTo: validFrom }), supersededBy: id }]),
+      ...before,
     ]);
   }
 
