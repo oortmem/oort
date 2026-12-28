@@ -579,14 +579,14 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     const held = within ? new Date(Math.max(start, textAt)).toISOString() : prior.validFrom;
     // What came before ends where this fact starts, if it would still hold then: the predecessor,
     // and any other fact of the predecessor's turn. Another fact of this same turn holds beside
-    // it, and a corrected one never held.
+    // it, and a corrected one never held. One further back that this grant may not change is left.
     const before: Memory[] = [];
     const seen = new Set<string>([prior.id]);
     for (let m = pred; m !== null && !seen.has(m.id);) {
       seen.add(m.id);
       const holds = m.endReason !== 'corrected' && !(Date.parse(m.validTo ?? '') <= start);
       const cut = late ? holds && Date.parse(m.validFrom) < start : true;
-      if (m !== pred && !cut) break;
+      if (m !== pred && (!cut || !grantWrites(grant, m))) break;
       before.push({
         ...touched(m, iso),
         ...(cut && { validTo: validFrom }),

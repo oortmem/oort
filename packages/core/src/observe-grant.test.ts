@@ -126,4 +126,56 @@ describe('observe with a grant (CON-108: end users get their Planet only)', () =
     }
     expect((await d.store.get(grant, other.memoryId!))?.text).toBe('auth on port 4000');
   });
+
+  it('saves a late change past a row in the history that it may not change (CON-229)', async () => {
+    const d = deps([]);
+    const principal = { orgId: 'acme', customerId: 'u1', agentId: 'bot' };
+    const node = planetNode(principal);
+    const own = nodeGrant({
+      principal,
+      read: [{ node, projectIds: [null] }],
+      write: [{ node, projectIds: [null], authorAgentId: 'bot' }],
+    });
+    const day = 86_400_000;
+    const said = (n: number) => new Date(NOW.getTime() + n * day).toISOString();
+    const say = (
+      userText: string,
+      n: number,
+      action: 'ADD' | 'REFINE' | 'SUPERSEDE',
+      agentId = 'bot',
+      grant?: typeof own,
+    ) =>
+      observe(
+        { ...turn(userText), at: said(n) },
+        { ...u1, agentId },
+        {
+          ...d,
+          decide: {
+            ...d.decide,
+            reconcile: async (_o, [c]) => [
+              {
+                candidateId: action === 'ADD' ? null : c!.id,
+                action,
+                probability: 0.9,
+                decisions: [],
+              },
+            ],
+          },
+          ...(grant !== undefined && { grant }),
+          now: new Date(NOW.getTime() + 20 * day),
+        },
+      );
+    const head = await say('auth on port 3000', 1, 'ADD');
+    await say('auth on port 3000 over TLS', 9, 'REFINE');
+    const other = await say('auth on port 4000', 3, 'SUPERSEDE', 'other');
+    const mine = await say('auth on port 5000', 3, 'SUPERSEDE');
+    const before = await d.store.get(own, other.memoryId!);
+
+    const late = await say('auth on port 6000', 5, 'SUPERSEDE', 'bot', own);
+
+    expect(late.outcome).toBe('superseded');
+    expect((await d.store.get(own, mine.memoryId!))?.validTo).toBe(said(5));
+    expect(await d.store.get(own, other.memoryId!)).toEqual(before);
+    expect((await d.store.get(own, head.memoryId!))?.text).toBe('auth on port 3000 over TLS');
+  });
 });
