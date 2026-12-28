@@ -284,7 +284,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   let lastError: string | undefined;
   const deadIds: string[] = [];
   /** The turn that timed out, until another one tells whose fault it was. */
-  let slow: { file: OpenFile; at: number; line: QueueLine } | undefined;
+  let slow: { file: OpenFile; at: number; line: QueueLine; error: string } | undefined;
   /** Files whose lines are read but not yet written back: more than one only while `slow` waits. */
   let open: OpenFile[] = [];
 
@@ -377,13 +377,14 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
           consecutive = 0;
           lines[at] = '';
         } catch (e) {
-          lastError = errorCode(e);
+          const error = errorCode(e);
+          lastError = error;
           const { holdQueue, kind } = (e ?? {}) as { holdQueue?: unknown; kind?: unknown };
           if (holdQueue !== true) {
             consecutive++;
             countFailure(file, at, line);
           } else if (kind === 'timeout' && slow === undefined) {
-            slow = { file, at, line };
+            slow = { file, at, line, error };
           } else {
             held = true;
           }
@@ -403,7 +404,12 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
       open.push(file);
       if (slow === undefined) commitOpen();
     }
-    if (slow !== undefined) held = true;
+    if (slow !== undefined) {
+      // Unless something else stopped the run, it is held for the slow turn, not for what failed
+      // after it: that was counted.
+      if (!held && consecutive < CIRCUIT_BREAKER) lastError = slow.error;
+      held = true;
+    }
     commitOpen();
   } finally {
     fs.closeSync(lock);

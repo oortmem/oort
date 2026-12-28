@@ -332,6 +332,8 @@ describe('drainQueue, when the decider times out (CON-216)', () => {
         return asked;
       },
       outcome: () => readLog(t.home).findLast((l) => l.event === 'drain')?.outcome,
+      /** The error the last drain logged: the notice and doctor say why from this. */
+      error: () => readLog(t.home).findLast((l) => l.event === 'drain')?.error,
     };
   }
   const slow =
@@ -419,6 +421,22 @@ describe('drainQueue, when the decider times out (CON-216)', () => {
     expect(await s.drain((turn) => (turn === 1 ? TIMEOUT : next))).toEqual(asked);
     expect(s.waits('a')).toEqual(left);
     expect(s.outcome()).toBe('held');
+  });
+
+  /** What the writer's vendor answers: a failure that never holds the queue. */
+  const WRITER = Object.assign(new Error('no'), { name: 'APIError', status: 529 });
+  const NO_CREDIT = Object.assign(failure('no-credit', true), { status: 402 });
+  // One entry a turn; `undefined` is a turn that is saved.
+  it.each<[string, turns: (Error | undefined)[], outcome: string, error: string]>([
+    ['the slow turn, not a later failure', [TIMEOUT, WRITER], 'held', 'DecideError:timeout'],
+    ['a second timeout', [TIMEOUT, WRITER, TIMEOUT], 'held', 'DecideError:timeout'],
+    ['another hold', [TIMEOUT, WRITER, NO_CREDIT], 'held', 'DecideError:no-credit:402'],
+    ['three failures in a row', [TIMEOUT, WRITER, WRITER, WRITER], 'held', 'APIError:529'],
+    ['a run that was not held', [TIMEOUT, undefined, WRITER], 'ok', 'APIError:529'],
+  ])('timeout.the-log-names-what-stopped-the-run: %s', async (_, turns, outcome, error) => {
+    const s = setup({ a: turns.map((_e, i) => i + 1) });
+    await s.drain((turn) => turns[turn - 1]);
+    expect([s.outcome(), s.error()]).toEqual([outcome, error]);
   });
 
   it('timeout.a-next-turn-that-was-dropped-without-a-question-shows-nothing', async () => {
