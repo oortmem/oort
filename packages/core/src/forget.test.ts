@@ -231,6 +231,67 @@ describe('forgetMemory (CON-144)', () => {
     expect(calls).toHaveLength(1);
   });
 
+  describe('the words of a late turn (CON-229)', () => {
+    const late = (stage: string, answer: string) => ({
+      stage,
+      question: 'late-text',
+      answer,
+      probability: 0.9,
+    });
+    const saidAt = { stage: 'temporal', question: 'said-at', answer: at(3), probability: 1 };
+    const clean = {
+      text: 'The dev server port is 8080.',
+      stub: 'dev server port 8080',
+      entities: ['dev server', '8080'],
+    };
+
+    it('forget.drops-a-late-turn-s-words-without-a-writer', async () => {
+      const { store, b } = await chain();
+      const decisions = [
+        // The forgotten fact, a wording of it that names no value, and one about something else.
+        late('refine', 'The dev server runs on port 3000 with reload.'),
+        late('correct', 'The dev server has always been on its default port.'),
+        saidAt,
+      ];
+      await store.upsert(TG, { ...b, ...clean, source: { harness: 'test', decisions } });
+      const r = await forgetMemory({ store, now: new Date(at(6)) }, TG, 'a');
+      // The memory's own text restates nothing, so nothing is left to rewrite or to name.
+      expect(r).toEqual({ forgotten: 'a', rewritten: [], notRewritten: [] });
+      const left = await store.get(TG, 'b');
+      expect(left).toMatchObject({ ...clean, supersedes: 'p', updatedAt: at(6) });
+      // That two came late stays, and so does when the text was said: neither is a wording.
+      expect(left?.source.decisions).toEqual([
+        saidAt,
+        { stage: 'temporal', question: 'late-dropped', answer: '2', probability: 1 },
+      ]);
+    });
+
+    it('forget.drops-them-from-a-memory-it-rewrites-or-cannot-rewrite', async () => {
+      for (const write of [current(), undefined]) {
+        const { store, b } = await chain();
+        const decisions = [late('refine', 'It runs on port 3000 with reload.'), saidAt];
+        await store.upsert(TG, { ...b, source: { harness: 'test', decisions } });
+        const r = await forgetMemory({ store, embed, ...(write && { write }) }, TG, 'a');
+        const named = [...r.rewritten, ...r.notRewritten].map((m) => m.id);
+        expect(named).toEqual(['b']);
+        const left = await store.get(TG, 'b');
+        expect(JSON.stringify(left?.source)).not.toContain('3000');
+        expect(left?.source.decisions).toContainEqual(saidAt);
+      }
+    });
+
+    it('forget.names-a-memory-it-may-not-change-that-keeps-them', async () => {
+      const { store, a, b } = await chain();
+      const decisions = [late('refine', 'It runs on port 3000 with reload.')];
+      const kept = { ...b, ...clean, source: { harness: 'test', decisions } };
+      await store.upsert(TG, kept);
+      expect(restatedValues(kept, a)).toEqual(['3000']);
+      expect(restatedValues({ ...kept, source: { harness: 'test', decisions: [] } }, a)).toEqual(
+        [],
+      );
+    });
+  });
+
   it('forget.the-subject-both-name-is-not-a-value (CON-144)', async () => {
     const store = createMemoryStore();
     const a = makeMemory({
