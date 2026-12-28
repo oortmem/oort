@@ -50,16 +50,7 @@ const REASONS: readonly (readonly [code: RegExp, because: string, next: string])
   [/^deadline$/, 'they took too long', FIND_MORE],
 ];
 
-/** The Stop hook could not read a transcript that is there. */
-const UNREADABLE = 'transcript-unreadable';
-
-function reasonFor(code: string, outcome?: string): Reason {
-  if (outcome === UNREADABLE) {
-    return {
-      because: `the session's transcript could not be read (${code})`,
-      next: FIND_MORE,
-    };
-  }
+function reasonFor(code: string): Reason {
   const known = REASONS.find(([pattern]) => pattern.test(code));
   if (known === undefined) return { because: `of an error (${code})`, next: FIND_OUT };
   return { because: known[1], next: known[2] };
@@ -85,6 +76,7 @@ function wireFailureText(f: WireFailure, current: string, saves: boolean): strin
 interface LogLine {
   ts: number;
   event: string;
+  session?: string;
   outcome: string;
   counts: Record<string, unknown>;
   degraded: unknown[];
@@ -93,6 +85,8 @@ interface LogLine {
 
 /** What our logger writes as an outcome or a code: anything else in the file is not ours to repeat. */
 const TOKEN = /^[A-Za-z0-9:_-]{1,64}$/;
+/** A session id the log keeps as it is. */
+const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const logFile = (home: string): string => path.join(home, 'logs', 'hooks.log');
 
@@ -104,10 +98,11 @@ function parseLine(raw: string): LogLine | undefined {
       return undefined;
     }
     if (!TOKEN.test(v['outcome'])) return undefined;
-    const { counts, degraded, error } = v;
+    const { counts, degraded, error, session } = v;
     return {
       ts,
       event: v['event'],
+      ...(typeof session === 'string' && SESSION_ID.test(session) && { session }),
       outcome: v['outcome'],
       counts: typeof counts === 'object' && counts !== null ? { ...counts } : {},
       degraded: Array.isArray(degraded) ? degraded : [],
@@ -146,6 +141,9 @@ const isCloudFailure = (l: LogLine): boolean =>
 
 /** Outcomes of a run that could not open memory at all (`WireFailure`; older versions too). */
 const NOT_OPENED = /^(cli-error|degraded:(store-newer|migration-pending))$/;
+
+/** A Stop that could not read its session's transcript, although it is there. */
+const UNREADABLE = 'transcript-unreadable';
 
 /** `failed`, `ok`, or `neutral` for a line that says nothing about whether the event works. */
 function verdict(l: LogLine): 'failed' | 'ok' | 'neutral' {
@@ -190,6 +188,12 @@ const SAVES = ['Stop', 'drain'];
 const isFailedStart = (l: LogLine): boolean => l.outcome === 'cli-error' && l.error !== undefined;
 
 /**
+ * Stops that say how one session's transcript is, not how saving works: it cannot be read
+ * (`unreadableSession`), or the session keeps none.
+ */
+const OF_ONE_SESSION = [UNREADABLE, 'no-transcript'];
+
+/**
  * The hook event whose newest runs all failed within the last day, if any, or a queue that has
  * waited for longer (`heldQueue`). A run that could not open memory ends the count, since that is told on
  * its own (`WireFailure`, `saveFailure`), except a save that could not start.
@@ -202,14 +206,13 @@ function repeatedFailure(home: string, all: LogLine[], now: number): RepeatedFai
     for (const l of lines) {
       if (l.event !== event) continue;
       const v = verdict(l);
-      // A session that keeps no transcript had nothing to save: no sign that saving works.
-      if (v === 'neutral' || l.outcome === 'no-transcript') continue;
+      if (v === 'neutral' || OF_ONE_SESSION.includes(l.outcome)) continue;
       if (v === 'ok') break;
       if (NOT_OPENED.test(l.outcome) && !(SAVES.includes(event) && isFailedStart(l))) break;
       newest ??= l;
       if (++failed < REPEATED) continue;
       const code = newest.error ?? (isCloudFailure(newest) ? 'cloud' : newest.outcome);
-      const { because, next } = reasonFor(code, newest.outcome);
+      const { because, next } = reasonFor(code);
       const text = `${lost} because ${because}`;
       return { text, message: `Oort memory has not been working: ${text}. ${next}` };
     }
@@ -292,12 +295,14 @@ async function saveFailure(
 /**
  * What the hook log says is wrong now, for `oort doctor`: the newest prompt or session start, or
  * the newest save, could not open memory, or one event keeps failing. A pending migration is left
- * out: doctor runs it.
+ * out: doctor runs it. Last, a session whose transcript cannot be read; `fix` is the command that
+ * saves its turns. `cloud`: this machine's memories are in Oort Cloud.
  */
 export function hookTrouble(
   home: string,
   now: number,
-): { text: string; storeNewer?: true } | undefined {
+  cloud = false,
+): { text: string; storeNewer?: true; fix?: string } | undefined {
   const lines = newestLines(home);
   const last = lines.find(
     (l) =>
@@ -319,7 +324,13 @@ export function hookTrouble(
       : { text: `${run} could not start (${l.error ?? 'no reason logged'})` };
   }
   const repeated = repeatedFailure(home, lines, now);
-  return repeated === undefined ? undefined : { text: repeated.text };
+  if (repeated !== undefined) return { text: repeated.text };
+  const unread = unreadableSession(home, now);
+  if (unread === undefined) return undefined;
+  const { because, next, fix } = unreadableReason(unread.code, cloud);
+  const text = `the last ${REPEATED} saves of session ${unread.session} failed because ${because}`;
+  if (fix !== undefined) return { text, fix };
+  return { text: next === FIND_MORE ? text : `${text}. ${next.replace(/\.$/, '')}` };
 }
 
 /** Turns the Stop hook could not save since the last one it could, because memory did not open. */
@@ -328,33 +339,79 @@ export interface MissedTurns {
   turns: number;
 }
 
-/** Read from the hook log and its one rotation, so a longer outage counts from its oldest line. */
+/** Every Stop (of `session`, or of all) in the hook log and its one rotation, oldest first. */
+function stopLines(home: string, session?: string): LogLine[] {
+  const own = session === undefined ? '' : `"session":"${session}"`;
+  return [`${logFile(home)}.1`, logFile(home)].flatMap((file) => {
+    try {
+      return fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((raw) => raw.includes('"event":"Stop"') && raw.includes(own))
+        .map(parseLine)
+        .filter((l) => l !== undefined);
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** From the whole log, so a longer outage counts from its oldest line. */
 export function missedTurns(home: string): MissedTurns | undefined {
   let missed: MissedTurns | undefined;
-  for (const file of [`${logFile(home)}.1`, logFile(home)]) {
-    let text: string;
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    for (const raw of text.split('\n')) {
-      if (!raw.includes('"event":"Stop"')) continue;
-      const l = parseLine(raw);
-      if (l === undefined) continue;
-      if (NOT_OPENED.test(l.outcome)) {
-        missed = { since: missed?.since ?? new Date(l.ts), turns: (missed?.turns ?? 0) + 1 };
-      } else if (verdict(l) === 'ok') missed = undefined;
-    }
+  for (const l of stopLines(home)) {
+    if (NOT_OPENED.test(l.outcome)) {
+      missed = { since: missed?.since ?? new Date(l.ts), turns: (missed?.turns ?? 0) + 1 };
+    } else if (verdict(l) === 'ok') missed = undefined;
   }
   return missed;
 }
 
-/** The session id in the hook input, when it is one the log keeps as it is. */
+/**
+ * The newest failure of a session (`only` that one, else any) whose transcript could not be read
+ * `REPEATED` times without a Stop that worked in between, the last time within a day. Counted for
+ * each session on its own, since others can save all the while. Reads the whole log.
+ */
+function unreadableSession(
+  home: string,
+  now: number,
+  only?: string,
+): { session: string; code: string } | undefined {
+  const failing = new Map<string, { times: number; last: LogLine }>();
+  for (const l of stopLines(home, only)) {
+    if (l.session === undefined) continue;
+    if (l.outcome === UNREADABLE) {
+      failing.set(l.session, { times: (failing.get(l.session)?.times ?? 0) + 1, last: l });
+    } else if (verdict(l) === 'ok') failing.delete(l.session);
+  }
+  const [newest] = [...failing.entries()]
+    .filter(([, { times, last }]) => times >= REPEATED && now - last.ts <= RECENT_MS)
+    .sort(([, a], [, b]) => b.last.ts - a.last.ts);
+  if (newest === undefined) return undefined;
+  return { session: newest[0], code: newest[1].last.error ?? 'unknown' };
+}
+
+const IMPORT = 'oort import claude-code';
+
+/** `cloud`: memories are in Oort Cloud, where the import, which has no time limit, does not write. */
+function unreadableReason(code: string, cloud: boolean): Reason & { fix?: string } {
+  if (code !== 'TRANSCRIPT_TOO_SLOW') {
+    return { because: `its transcript could not be read (${code})`, next: FIND_MORE };
+  }
+  const because = 'its transcript takes too long to read';
+  return cloud
+    ? {
+        because,
+        next: 'A new session is saved as usual. The turns of this one stay in its transcript.',
+      }
+    : { because, next: `To save its turns, run: ${IMPORT}`, fix: IMPORT };
+}
+
+/** The session id in the hook input (`SESSION_ID`). */
 export function inputSession(stdin: string | undefined): string | undefined {
   try {
     const id = (JSON.parse(stdin ?? '') as { session_id?: unknown } | null)?.session_id;
-    return typeof id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(id) ? id : undefined;
+    return typeof id === 'string' && SESSION_ID.test(id) ? id : undefined;
   } catch {
     return undefined;
   }
@@ -362,6 +419,7 @@ export function inputSession(stdin: string | undefined): string | undefined {
 
 /** The log event that records that a session was told. */
 const NOTICE = 'notice';
+const TOLD_UNREADABLE = 'told:unreadable';
 
 /** What `session` was told so far: the outcomes of its notice lines, `told:<what>`. */
 function toldSoFar(home: string, session: string): string[] {
@@ -381,9 +439,10 @@ function toldSoFar(home: string, session: string): string[] {
 /**
  * `stdout` with the line for the person added when memory is not working, else `stdout` as is.
  * Call it for every SessionStart and Stop, and for a prompt only when its run failed: a prompt that
- * worked reads nothing. A session is told once, which the log alone shows. The one exception is
- * memory being off: every SessionStart says so (never on `compact`, which goes on with the same
- * session), unless a save already named that cause. Never throws.
+ * worked reads nothing. A session is told once, which the log alone shows, and once more when it is
+ * its own transcript that cannot be read. The other exception is memory being off: every
+ * SessionStart says so (never on `compact`, which goes on with the same session), unless a save
+ * already named that cause. Never throws.
  *
  * A Stop speaks for a session that stays open: `oort serve` can answer its prompts from the store
  * it has open while nothing is saved. `systemMessage` alone does not make Claude go on.
@@ -409,19 +468,39 @@ export async function failureNotice(
     const lines = off === undefined ? newestLines(run.home) : [];
     const saves = off === undefined ? await saveFailure(run.home, lines, now) : undefined;
     const failure = off ?? saves;
-    const repeated = failure === undefined ? repeatedFailure(run.home, lines, now) : undefined;
-    const message =
-      failure === undefined
-        ? repeated?.message
-        : wireFailureText(failure, run.current, saves !== undefined);
-    if (message === undefined) return stdout;
     const session = inputSession(run.stdin);
-    if (session === undefined) {
-      if (!start) return stdout;
-    } else {
-      const before = toldSoFar(run.home, session);
-      const again = start && off !== undefined && !before.includes(`told:saves:${off.reason}`);
-      if (before.length > 0 && !again) return stdout;
+    const before = (): string[] => (session === undefined ? [] : toldSoFar(run.home, session));
+    /** What to tell, and the outcome that records it. */
+    let message: string | undefined;
+    let what = `told:${saves === undefined ? '' : 'saves:'}${failure?.reason ?? 'repeated'}`;
+    // Only this session's own newest Stop makes it worth reading the whole log.
+    const stop = lines.find(
+      (l) => l.event === 'Stop' && l.session === session && verdict(l) !== 'neutral',
+    );
+    if (
+      failure === undefined &&
+      session !== undefined &&
+      stop?.outcome === UNREADABLE &&
+      !before().includes(TOLD_UNREADABLE)
+    ) {
+      const unread = unreadableSession(run.home, now, session);
+      if (unread !== undefined) {
+        const { readCloudSettings } = await import('./cloud.js');
+        const cloud = readCloudSettings(run.home).store === 'cloud';
+        const { because, next } = unreadableReason(unread.code, cloud);
+        message = `Oort is not saving this session: its last ${REPEATED} saves failed because ${because}. ${next}`;
+        what = TOLD_UNREADABLE;
+      }
+    }
+    if (message === undefined) {
+      message =
+        failure === undefined
+          ? repeatedFailure(run.home, lines, now)?.message
+          : wireFailureText(failure, run.current, saves !== undefined);
+      if (message === undefined || (session === undefined && !start)) return stdout;
+      const earlier = before().filter((t) => t !== TOLD_UNREADABLE);
+      const again = start && off !== undefined && !earlier.includes(`told:saves:${off.reason}`);
+      if (earlier.length > 0 && !again) return stdout;
     }
     const told = withSystemMessage(stdout, message);
     if (told === undefined) return stdout;
@@ -431,12 +510,12 @@ export async function failureNotice(
         event: NOTICE,
         session,
         project: null,
-        outcome: `told:${saves === undefined ? '' : 'saves:'}${failure?.reason ?? 'repeated'}`,
+        outcome: what,
         counts: {},
         timings: {},
       });
       // With no log to write to, every prompt and Stop would say it again: say nothing instead.
-      if (!start && toldSoFar(run.home, session).length === 0) return stdout;
+      if (!start && !before().includes(what)) return stdout;
     }
     return told;
   } catch {

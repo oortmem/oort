@@ -392,24 +392,104 @@ describe('saves that fail while prompts still work', () => {
     );
   });
 
-  it('hook-failure.transcripts-that-cannot-be-read-are-told-and-absent-ones-are-not (CON-230)', async () => {
+  const TOO_SLOW = 'TRANSCRIPT_TOO_SLOW';
+  const stop = (session: string, outcome: string, error?: string): string =>
+    line('Stop', outcome, { session, ...(error !== undefined && { error }) });
+  const unread = (session = 'big', error = 'EACCES'): string =>
+    stop(session, 'transcript-unreadable', error);
+
+  it('hook-failure.a-session-whose-transcript-cannot-be-read-is-told-while-others-save (CON-230)', async () => {
     const s = await sandbox();
-    const unread = line('Stop', 'transcript-unreadable', { error: 'EACCES' });
-    const absent = line('Stop', 'no-transcript');
-    write(s, absent, absent, absent, absent, ok);
-    expect(await start(s)).toBe('');
-    write(s, unread, absent, unread, absent, ok);
-    expect(await start(s)).toBe('');
-    // A session that keeps no transcript is no sign that saving works.
-    write(s, unread, absent, unread, absent, absent, unread, absent, ok);
-    const text =
-      "the last 3 saves failed because the session's transcript could not be read (EACCES)";
-    expect(hookTrouble(s.oortHome, NOW)?.text).toBe(text);
-    expect(await start(s, 's-2')).toBe(
-      `Oort memory has not been working: ${text}. To find out more, run: oort doctor`,
+    const others = [stop('b', 'queued'), stop('c', 'no-transcript'), stop('d', 'nothing-new')];
+    // Two are not enough, whatever other sessions add.
+    write(s, unread(), ...others, unread(), unread('b'), ok);
+    expect(await start(s, 'big', 'Stop')).toBe('');
+    expect(hookTrouble(s.oortHome, NOW)).toBeUndefined();
+    // The third is hundreds of lines after the first; the session's other failures save nothing.
+    const much = Array.from({ length: 1000 }, () => others.join(''));
+    write(s, unread(), ...much, unread(), stop('big', 'error', 'EIO'), ...others, unread());
+    const because = 'its transcript could not be read (EACCES)';
+    const text = `Oort is not saving this session: its last 3 saves failed because ${because}. To find out more, run: oort doctor`;
+    expect(hookTrouble(s.oortHome, NOW)).toEqual({
+      text: `the last 3 saves of session big failed because ${because}`,
+    });
+    // Only that session is told, once.
+    expect(await start(s, 'b', 'Stop')).toBe('');
+    expect(await start(s, 'new')).toBe('');
+    expect(await start(s, 'big', 'Stop')).toBe(text);
+    expect(await start(s, 'big', 'Stop')).toBe('');
+    expect(await start(s, 'big')).toBe('');
+    // Also when it was told before that something else was wrong.
+    const told = line('notice', 'told:store-newer', { session: 'big' });
+    write(s, told, unread(), unread(), unread());
+    expect(await start(s, 'big', 'Stop')).toBe(text);
+    // Neither of the two hides what fails in every session.
+    const failed = stop('b', 'error', 'EIO');
+    write(s, failed, unread(), failed, stop('c', 'no-transcript'), failed);
+    expect(await start(s, 'new')).toContain('the last 3 saves failed because of an error (EIO)');
+  });
+
+  it('hook-failure.a-session-that-recovered-or-keeps-no-transcript-is-not-told (CON-230)', async () => {
+    const s = await sandbox();
+    const none = stop('big', 'no-transcript');
+    for (const [name, lines] of Object.entries({
+      saved: [unread(), unread(), unread(), stop('big', 'queued')],
+      'nothing new': [unread(), unread(), unread(), stop('big', 'nothing-new')],
+      'saved in between': [unread(), unread(), stop('big', 'queued'), unread(), unread()],
+      'the transcript was deleted': [unread(), unread(), unread(), none],
+      'no transcript': [none, none, none, none],
+      'one in each session': [unread('a'), unread('b'), unread('big')],
+    })) {
+      write(s, ...lines);
+      expect(await start(s, 'big', 'Stop'), name).toBe('');
+      expect(hookTrouble(s.oortHome, NOW), name).toBeUndefined();
+    }
+  });
+
+  it('hook-failure.a-transcript-too-long-to-read-in-time-names-what-helps (CON-230)', async () => {
+    const s = await sandbox();
+    write(s, unread('big', TOO_SLOW), unread('big', TOO_SLOW), unread('big', TOO_SLOW));
+    const why = 'failed because its transcript takes too long to read';
+    const fix = 'oort import claude-code';
+    expect(await start(s, 'big', 'Stop')).toBe(
+      `Oort is not saving this session: its last 3 saves ${why}. To save its turns, run: ${fix}`,
     );
-    write(s, unread, unread, unread, line('Stop', 'queued'), absent, ok);
-    expect(await start(s, 's-3')).toBe('');
+    const text = `the last 3 saves of session big ${why}`;
+    expect(hookTrouble(s.oortHome, NOW)).toEqual({ text, fix });
+    // The import refuses to run with Oort Cloud.
+    fs.writeFileSync(path.join(s.oortHome, 'cloud.json'), '{"store":"cloud"}');
+    write(s, unread('big', TOO_SLOW), unread('big', TOO_SLOW), unread('big', TOO_SLOW));
+    const cloud = 'A new session is saved as usual. The turns of this one stay in its transcript';
+    expect(await start(s, 'big', 'Stop')).toBe(
+      `Oort is not saving this session: its last 3 saves ${why}. ${cloud}.`,
+    );
+    expect(hookTrouble(s.oortHome, NOW, true)).toEqual({ text: `${text}. ${cloud}` });
+  });
+
+  it('hook-failure.the-real-hook-tells-that-session-and-doctor-names-it (CON-230)', async () => {
+    const s = await sandbox();
+    // A folder where the transcript should be: there, but not to be read.
+    const folder = path.join(path.dirname(s.transcript), 'big.jsonl');
+    fs.mkdirSync(folder);
+    const save = async (session_id: string, transcript_path: string): Promise<string> => {
+      const r = await hook(s, 'Stop', { session_id, transcript_path });
+      expect([r.exitCode, r.stderr]).toEqual([0, '']);
+      return r.stdout;
+    };
+    for (let i = 0; i < 2; i++) {
+      expect(await save('big', folder)).toBe('');
+      expect(await save('other', s.transcript)).toBe('');
+    }
+    expect(JSON.parse(await save('big', folder))).toEqual({
+      systemMessage:
+        'Oort is not saving this session: its last 3 saves failed because its transcript could not be read (EISDIR). To find out more, run: oort doctor',
+    });
+    expect(await save('other', s.transcript)).toBe('');
+    expect(await save('big', folder)).toBe('');
+    const doctor = await oort(s, ['doctor', '--json']);
+    expect(doctor.stdout).toContain(
+      'the last 3 saves of session big failed because its transcript',
+    );
   });
 
   it('hook-failure.a-queue-oort-cloud-refuses-for-over-a-day-is-told', async () => {
