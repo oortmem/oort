@@ -50,7 +50,7 @@ const pick = (decisions) => decisions.map((d) => `${d.action} ${d.probability}`)
 const questions = {
   'gate (expect: high)': async () => (await decide.gate(moved)).shouldStore,
   'reconcile (expect: supersede)': async () => pick(await decide.reconcile(moved, [old])),
-  'reconcileMany (expect: supersede, add)': async () =>
+  'reconcileMany (expect: supersede, noop)': async () =>
     (
       await decide.reconcileMany([
         { obs: moved, candidates: [old] },
