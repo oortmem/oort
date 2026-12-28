@@ -67,7 +67,7 @@ import { VERSION } from '@oortmem/core';
 import { hookBinaryOf, hookCommandPath, settingsFile, unstableCopy } from './install.js';
 
 export { unstableCopy };
-import { hookTrouble } from '../hook-notice.js';
+import { heldQueue, hookTrouble } from '../hook-notice.js';
 import { binPath } from '../io.js';
 import { compareVersions } from '../serve-protocol.js';
 import { availableUpdate, noticeText, readUpdateCache, updateCheckOff } from '../update-check.js';
@@ -1691,17 +1691,35 @@ export async function doctorCommand(
 
 /** What the hook log says keeps memory from working in Claude Code (CON-214); nothing when it works. */
 function hookRunChecks(ctx: Ctx): Check[] {
-  const trouble = hookTrouble(resolveHome(ctx.io.env), Date.now());
-  if (trouble === undefined) return [];
-  return [
-    {
+  const home = resolveHome(ctx.io.env);
+  const trouble = hookTrouble(home, Date.now());
+  const held = heldQueue(home);
+  const checks: Check[] = [];
+  // One cause, one row: a queue held for over a day is trouble too, and its own row says more.
+  if (trouble !== undefined && !(held && trouble.text.endsWith(` because ${held.because}`))) {
+    checks.push({
       group: 'hooks',
       name: 'hook runs',
       status: 'warn',
       detail: `${trouble.text}; ~/.oort/logs/hooks.log has every run. This goes once a later run works`,
       ...(trouble.storeNewer === true && { fix: updateCommand(ctx) }),
-    },
-  ];
+    });
+  }
+  if (held !== undefined) {
+    const since = held.since.toISOString().slice(0, 16).replace('T', ' ');
+    checks.push({
+      group: 'hooks',
+      name: 'queue',
+      status: 'warn',
+      detail: `turns have been waiting to be saved since ${since} UTC because ${held.because}; Oort tries again after the next Claude Code turn`,
+      // Where the next step is this command, there is nothing to do but wait.
+      ...(!held.next.endsWith('oort doctor') && {
+        fix: held.next,
+        ...withCommand(/ run: (.+)$/.exec(held.next)?.[1]),
+      }),
+    });
+  }
+  return checks;
 }
 
 /**

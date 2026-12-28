@@ -73,7 +73,7 @@ make Claude continue.
 | A newer Oort upgraded your memory store, and the Oort your hooks run cannot read it | `oort update` |
 | The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
 | The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
-| The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, else `oort doctor` |
+| The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, your Nace.AI key or account when it refuses one of them and [Drex decides](cli.md#who-decides-jev-or-drex), else `oort doctor` |
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
 `outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code

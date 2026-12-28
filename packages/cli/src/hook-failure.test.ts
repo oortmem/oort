@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
 import { execa } from 'execa';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { enqueueObservations } from '@oortmem/claude-code';
-import { VERSION, localScope } from '@oortmem/core';
+import { DECIDE_VENDORS, VERSION, localScope } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
 import {
   SCHEMA_VERSION,
@@ -491,6 +491,45 @@ describe('saves that fail while prompts still work', () => {
     expect([outcome, error]).toEqual(['held', 'CLOUD_NOT_SET_UP']);
     write(s, held(error), ok);
     expect(await start(s, 's-7')).toBe(text('this machine is not signed in to Oort Cloud', signIn));
+  });
+
+  it('hook-failure.a-queue-nace-holds-for-over-a-day-names-nace-and-the-next-step (CON-216)', async () => {
+    const s = await sandbox();
+    const queue = path.join(s.oortHome, 'queue');
+    fs.mkdirSync(queue);
+    const queuedAt = new Date(NOW - 30 * HOUR).toISOString();
+    fs.writeFileSync(path.join(queue, 'one.jsonl'), `${JSON.stringify({ queuedAt })}\n`);
+    const more = 'To find out more, run: oort doctor';
+    const away = 'Nace.AI is busy or cannot be reached';
+    for (const [i, [error, because, next]] of (
+      [
+        [
+          'DecideError:auth:401',
+          'Nace.AI refused your key',
+          'Check NACE_API_KEY where it is set, or run: oort keys set nace',
+        ],
+        [
+          'DecideError:no-credit:402',
+          'your Nace.AI account has no credit or an unpaid invoice',
+          `To check your account, go to: ${DECIDE_VENDORS.drex.keyUrl}`,
+        ],
+        ['DecideError:rate-limit:429', 'Nace.AI is limiting your requests', more],
+        ['DecideError:server:529', away, more],
+        ['DecideError:network', away, more],
+        ['DecideError:timeout', away, more],
+      ] as const
+    ).entries()) {
+      write(s, line('drain', 'held', { error }), ok);
+      expect(await start(s, `s-${i}`)).toBe(
+        `Oort has not saved new turns for over a day because ${because}. They wait on this machine. ${next}`,
+      );
+      // Jev's failures carry the same codes and never hold the queue: those are not Nace.AI's.
+      const failed = line('drain', 'ok', { error, counts: { processed: 0, failed: 1 } });
+      write(s, failed, failed, failed, ok);
+      expect(await start(s, `s-jev-${i}`)).toBe(
+        `Oort memory has not been working: the last 3 saves failed because of an error (${error}). To find out why, run: oort doctor`,
+      );
+    }
   });
 
   it('hook-failure.free-text-in-the-log-never-reaches-the-person', async () => {

@@ -2,8 +2,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { enqueueObservations } from '@oortmem/claude-code';
-import { localScope, type Observation } from '@oortmem/core';
+import { createHookLogger, enqueueObservations } from '@oortmem/claude-code';
+import { DECIDE_VENDORS, localScope, type Observation } from '@oortmem/core';
 import { answering, machine, refusing, type Reply } from '../test/fake-nace.js';
 import { data } from '../test/helpers.js';
 
@@ -49,9 +49,63 @@ const saved = async (m: Machine): Promise<string[]> =>
   )
     .map((x) => x.text)
     .sort();
+const hookChecks = async (m: Machine): Promise<Record<string, unknown>[]> =>
+  (data((await m.run(['doctor', '--json'])).stdout)['checks'] as Record<string, unknown>[]).filter(
+    (c) => c['group'] === 'hooks',
+  );
+const queueRow = async (m: Machine): Promise<Record<string, unknown> | undefined> =>
+  (await hookChecks(m)).find((c) => c['name'] === 'queue');
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('doctor.the-queue-row-follows-the-last-drain', () => {
+  const since = '2026-11-03 10:00 UTC';
+  const waits = (because: string) =>
+    `turns have been waiting to be saved since ${since} because ${because}; Oort tries again after the next Claude Code turn`;
+
+  it.each<[string, [outcome: string, error?: string][], Record<string, unknown> | undefined]>([
+    [
+      'Oort Cloud signed out',
+      [['held', 'OortCloudError:unauthorized:401']],
+      { detail: waits('you are signed out of Oort Cloud'), fixCommand: 'oort login' },
+    ],
+    ['a hold with no reason', [['held']], { detail: waits('of an error (held)') }],
+    [
+      'a later drain that left the work to another',
+      [['held', 'OortCloudError:busy:503'], ['locked']],
+      { detail: waits('Oort Cloud did not answer') },
+    ],
+    ['a later drain that ran', [['held', 'DecideError:no-credit:402'], ['ok']], undefined],
+    ['no drain yet', [], undefined],
+  ])('%s', async (_name, drains, row) => {
+    const m = machine();
+    const at = new Date('2026-11-03T10:00:00.000Z');
+    enqueueObservations(m.oortHome, 'session-1', localScope(), [turn(FACTS[0]!)], at);
+    const log = createHookLogger(m.oortHome);
+    for (const [outcome, error] of drains)
+      log.write({
+        event: 'drain',
+        session: null,
+        project: null,
+        outcome,
+        counts: {},
+        timings: {},
+        ...(error !== undefined && { error }),
+      });
+    const checks = await hookChecks(m);
+    const found = checks.find((c) => c['name'] === 'queue');
+    if (row === undefined) expect(found).toBeUndefined();
+    else {
+      expect(found).toMatchObject({ status: 'warn', ...row });
+      expect(found?.['fixCommand']).toBe(row['fixCommand']);
+      // Never "run: oort doctor" in doctor.
+      expect(found?.['fix'] ?? '').not.toContain('doctor');
+    }
+    // One cause, one row, also once the queue has waited for over a day.
+    expect(checks.filter((c) => c['name'] === 'hook runs')).toEqual([]);
+  });
 });
 
 describe('the hook queue with Drex', () => {
@@ -64,19 +118,36 @@ describe('the hook queue with Drex', () => {
     expect(waiting(m).map((l) => l['attempts'])).toEqual([0, 0]);
     expect(dead(m)).toEqual([]);
     expect(lastDrain(m)).toBe('held');
+    const row = await queueRow(m);
+    expect(row).toMatchObject({
+      status: 'warn',
+      fix: `To check your account, go to: ${DECIDE_VENDORS.drex.keyUrl}`,
+    });
+    expect(row?.['detail']).toContain('your Nace.AI account has no credit or an unpaid invoice');
 
     m.answer(adds);
     await m.run(['hook', 'drain']);
     expect(waiting(m)).toEqual([]);
     expect(await saved(m)).toEqual([...FACTS].sort());
+    expect(await queueRow(m)).toBeUndefined();
   });
 
-  it.each([401, 429, 529])('queue.a-%i-keeps-every-turn-too', async (status) => {
+  it.each([
+    [401, 'Nace.AI refused your key', 'oort keys set nace'],
+    [429, 'Nace.AI is limiting your requests', undefined],
+    [529, 'Nace.AI is busy or cannot be reached', undefined],
+  ])('queue.a-%i-keeps-every-turn-too', async (status, why, fix) => {
     const m = queued();
     m.answer(refusing(status));
     for (let i = 0; i < 4; i++) await m.run(['hook', 'drain']);
     expect(waiting(m).map((l) => l['attempts'])).toEqual([0, 0]);
     expect(lastDrain(m)).toBe('held');
+    const row = await queueRow(m);
+    expect(row).toMatchObject({
+      status: 'warn',
+      detail: expect.stringContaining(`because ${why};`) as string,
+    });
+    expect(row?.['fixCommand']).toBe(fix);
   });
 
   describe('queue.a-turn-that-always-fails-does-not-block-the-next', () => {
