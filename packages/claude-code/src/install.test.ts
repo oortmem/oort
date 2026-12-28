@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempHome } from '../test/helpers.js';
-import { hookStatus, installHooks, uninstallHooks } from './install.js';
+import { HOOK_EVENTS, hookStatus, installHooks, isOortHook, uninstallHooks } from './install.js';
 
 function settingsFile(content?: unknown): string {
   const t = tempHome();
@@ -281,6 +281,71 @@ describe('re-installing from another oort', () => {
 });
 
 describe('hookStatus', () => {
+  it('install.a-path-with-an-apostrophe-is-replaced-and-removed (CON-214)', () => {
+    const file = settingsFile();
+    installHooks(file, "/Users/dev/O'Neil/lib/node_modules/oortmem/dist/main.js");
+    const written = String.raw`'/Users/dev/O'\''Neil/lib/node_modules/oortmem/dist/main.js' hook Stop`;
+    expect(JSON.stringify(read(file))).toContain(JSON.stringify(written).slice(1, -1));
+    expect(isOortHook(written, 'Stop')).toBe(true);
+    // Replaced, not added next to it.
+    installHooks(file, '/opt/oortmem/dist/main.js');
+    const alone = settingsFile();
+    installHooks(alone, '/opt/oortmem/dist/main.js');
+    expect(read(file)).toEqual(read(alone));
+    // Two words, so a wrapper: never ours.
+    expect(isOortHook(`'/bin/sh' '/opt/oortmem/dist/main.js' hook Stop`, 'Stop')).toBe(false);
+    expect(isOortHook(`'x' && '/opt/oortmem/dist/main.js' hook Stop`, 'Stop')).toBe(false);
+  });
+
+  it('install.settings-with-a-byte-order-mark-are-read (CON-214)', () => {
+    const file = settingsFile({});
+    fs.writeFileSync(file, `\uFEFF${JSON.stringify({ hooks: { Stop: [USER_STOP] } })}`);
+    installHooks(file, 'oort');
+    const stops = JSON.stringify(read(file)['hooks']);
+    expect(stops).toContain('/usr/local/bin/notify-done.sh');
+    expect(stops).toContain('oort hook Stop');
+    expect(uninstallHooks(file, 'oort')).toEqual({ changed: true });
+  });
+
+  it('install.windows-paths-are-replaced-removed-and-reported (CON-214)', () => {
+    const npm = 'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\oortmem\\dist\\main.js';
+    const spaced = 'C:\\Program Files\\oortmem\\dist\\main.js';
+    const checkout = 'D:\\src\\oort\\packages\\cli\\dist\\main.js';
+    const managed = 'C:\\Users\\dev\\.oort\\cli\\node_modules\\oortmem\\dist\\main.js';
+    for (const old of [npm, spaced, checkout]) {
+      const file = settingsFile();
+      installHooks(file, old);
+      expect(JSON.stringify(read(file))).toContain(
+        JSON.stringify(`'${old}' hook Stop`).slice(1, -1),
+      );
+      expect(isOortHook(`'${old}' hook Stop`, 'Stop')).toBe(true);
+      expect(isOortHook(`node '${old}' hook Stop`, 'Stop')).toBe(true);
+      expect(hookStatus(file).events).toEqual(
+        HOOK_EVENTS.map((event) => ({ event, state: 'found', command: old })),
+      );
+      expect(hookStatus(file, managed).events[1]).toEqual({
+        event: 'Stop',
+        state: 'stale',
+        command: old,
+      });
+      // Replaced, not added next to it.
+      expect(installHooks(file, managed)).toEqual({ changed: true });
+      const alone = settingsFile();
+      installHooks(alone, managed);
+      expect(read(file)).toEqual(read(alone));
+      // From another copy, which does not know the path.
+      expect(uninstallHooks(file, 'oort')).toEqual({ changed: true });
+      expect(fs.readFileSync(file, 'utf8')).not.toContain('main.js');
+    }
+    for (const other of [
+      `'C:\\Users\\voort\\dist\\main.js' hook Stop`,
+      `'C:\\tools\\voort\\dist\\main.js' hook Stop`,
+      `cd /d C:\\work && '${npm}' hook Stop`,
+    ]) {
+      expect(isOortHook(other, 'Stop'), other).toBe(false);
+    }
+  });
+
   it('install.status-reports-each-event-presence-only', () => {
     const file = settingsFile();
     expect(hookStatus(file, '/opt/bin/oort')).toEqual({

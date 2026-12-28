@@ -400,7 +400,8 @@ export function sessionStartNotice(
   }
 }
 
-function sessionSource(stdin: string | undefined): string | undefined {
+/** The `source` of a SessionStart input: `startup`, `resume`, `clear`, `compact` or `fork`. */
+export function sessionSource(stdin: string | undefined): string | undefined {
   try {
     const raw = JSON.parse(stdin ?? '') as { source?: unknown } | null;
     return typeof raw?.source === 'string' ? raw.source : undefined;

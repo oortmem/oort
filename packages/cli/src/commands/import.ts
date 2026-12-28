@@ -37,6 +37,7 @@ import {
   withWired,
   type Ctx,
 } from '../util.js';
+import { olderStopHook } from './update.js';
 
 export interface ImportCommandOptions {
   since?: string;
@@ -156,6 +157,9 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
           ['skipped (unreadable)', String(est.skippedUnreadable)],
         ]),
       );
+      for (const u of est.unreadable ?? []) {
+        ctx.io.out(`Could not read ${shown(tilde(u.path, home))}: ${u.reason}\n`);
+      }
       const estimate = {
         projectsDir,
         since: since?.toISOString() ?? null,
@@ -164,12 +168,15 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
         estimatedTokens: est.estimatedTokens,
         skippedUnresolved: est.skippedUnresolved,
         skippedUnreadable: est.skippedUnreadable,
+        unreadable: est.unreadable ?? [],
       };
       if (opts.estimateOnly === true || est.observations === 0) {
         opts.onOutcome?.('nothing');
         if (json) emit(ctx, { outcome: 'nothing', estimate, imported: null });
         return 0;
       }
+      const older = olderStopHook(ctx);
+      if (older !== undefined) throw new Refusal(older, { code: 'refused' });
       writePath(w, 'oort import claude-code');
       const go =
         opts.confirmWith !== undefined
@@ -202,11 +209,16 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
       const outcomes = Object.entries(r.outcomes ?? {})
         .map(([k, n]) => `${k} ${n}`)
         .join(', ');
+      const left = r.leftToHook;
+      const untried = (r.interrupted?.notAttempted ?? 0) + (left?.observations ?? 0);
       const attempted =
-        r.interrupted === undefined
-          ? `${r.observations}`
-          : `${r.observations - r.interrupted.notAttempted} of ${r.observations}`;
+        untried === 0 ? `${r.observations}` : `${r.observations - untried} of ${r.observations}`;
       ctx.io.out(`Imported ${attempted} observations: ${outcomes || 'nothing new'}.\n`);
+      if (left !== undefined) {
+        ctx.io.out(
+          `Left ${left.observations} ${left.observations === 1 ? 'observation' : 'observations'} to the Stop hook: ${left.sessions} ${left.sessions === 1 ? 'session' : 'sessions'} went on while this ran. Run the same command again later for any the hook leaves.\n`,
+        );
+      }
       const skippedWhy = Object.entries(r.unwritable ?? {});
       if (skippedWhy.length > 0) {
         ctx.io.out(
@@ -224,6 +236,7 @@ export async function importCommand(opts: ImportCommandOptions, ctx: Ctx): Promi
           notAttempted: f.notAttempted,
           reason: f.reason,
         })),
+        ...(left !== undefined && { leftToHook: left }),
         ...(r.interrupted !== undefined && { notAttempted: r.interrupted.notAttempted }),
       };
       if (r.interrupted !== undefined) {

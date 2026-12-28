@@ -145,6 +145,7 @@ import {
   searchableVectors,
   SCHEMA_VERSION,
   StoreMigrationRequiredError,
+  StoreNewerError,
   VECTOR_INDEXES,
   type VectorIndex,
 } from './schema.js';
@@ -159,6 +160,7 @@ export {
   FTS_TOKENIZE_V1,
   SCHEMA_VERSION,
   StoreMigrationRequiredError,
+  StoreNewerError,
   WRITER_GUARD,
   VECTOR_INDEXES,
   type VectorIndex,
@@ -220,12 +222,15 @@ export interface SqliteStoreOptions {
    * false: never migrate. Opening a store at an older schema version then
    * rejects with `StoreMigrationRequiredError` and changes nothing. For
    * latency-bound callers (hooks), which must not hold the store for a
-   * migration. Default true: an older store is copied to
-   * `<path>.pre-v<version>.<UTC time>` (see `listBackups`) and then migrated in
-   * one transaction; if the copy fails, the open fails and nothing changes. A
-   * version 4 store is migrated without a copy (version 5 only adds).
+   * migration. Default true: an older store is migrated in one transaction. A
+   * store at version 4 or older is copied to `<path>.pre-v<version>.<UTC time>`
+   * first (see `listBackups`); if the copy fails, the open fails and nothing
+   * changes. Versions 5 and up are migrated without a copy, which `forget`
+   * would never reach; `downgradeSqliteStore` takes them back.
    */
   migrate?: boolean;
+  /** Called once, after this open migrated an older store: the version it was at. */
+  onMigrated?: (from: number) => void;
   /**
    * One-line maintenance notices (orphan sweeps, permissions, corrupt cold
    * blobs). They carry counts, directory paths or memory ids, never memory
@@ -927,9 +932,9 @@ export function vacuumSqliteStore(opts: { path: string; now?: Date }): boolean {
     db.pragma('journal_size_limit = 0');
     sqliteVec.load(db);
     defineWriterGuard(db);
-    if (schemaVersionOf(db) !== SCHEMA_VERSION) {
-      throw new StoreMigrationRequiredError(dbPath, schemaVersionOf(db) ?? 0);
-    }
+    const version = schemaVersionOf(db) ?? 0;
+    if (version > SCHEMA_VERSION) throw new StoreNewerError(dbPath, version);
+    if (version !== SCHEMA_VERSION) throw new StoreMigrationRequiredError(dbPath, version);
     const dim = db
       .prepare<[], { value: string }>("SELECT value FROM meta WHERE key = 'dimension'")
       .get();
@@ -1167,6 +1172,8 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       defineWriterGuard(conn);
       const from = schemaVersionOf(conn);
       created = from === undefined;
+      // Before the write transaction below, so a busy store cannot hide the reason.
+      if (from !== undefined && from > SCHEMA_VERSION) throw new StoreNewerError(dbPath, from);
       if (from !== undefined && from >= 1 && from < SCHEMA_VERSION) {
         // Checked and copied before the migration's transaction starts; a failed
         // copy fails the open and the store stays as it was.
@@ -1203,6 +1210,7 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
           binaryAutoThreshold: opts.binaryAutoThreshold,
         }),
       });
+      if (from !== undefined && from < SCHEMA_VERSION) opts.onMigrated?.(from);
       // A RaBitQ index being built (started just now, or by an open that stopped): go on with it,
       // one committed batch at a time, so other writers wait one batch at most and a stopped
       // build keeps its progress. Hooks (`migrate: false`) leave it to the next `oort` command.

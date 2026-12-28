@@ -1,8 +1,15 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { hookStatus } from '@oortmem/claude-code';
+import {
+  STOP_MAX_CATCH_UP,
+  STOP_MAX_OBSERVATIONS,
+  hookStatus,
+  isOortHook,
+} from '@oortmem/claude-code';
 import { VERSION, resolveHome } from '@oortmem/core';
+import { readCloudSettings } from '../cloud.js';
+import { missedTurns } from '../hook-notice.js';
 import { binPath, runForwarding, runNodeScript } from '../io.js';
 import { forgetTree } from '../trust.js';
 import { emit, jsonMode } from '../output.js';
@@ -39,9 +46,10 @@ import { hookBinaryOf, settingsFile, versionManagerOf } from './install.js';
  * - **npm's lag.** For a minute or so after a release npm answers ETARGET; the install is retried
  *   with backoff for up to 2 minutes, with a progress line.
  * - **After.** With a verified copy only: `oort serve` is stopped if it runs, that copy's `oort
- *   doctor --json` migrates the store (after copying it) exactly as doctor does, and it starts the
- *   daemon again. Older copies left on PATH are listed with the command that updates or removes
- *   each; nothing is ever deleted.
+ *   doctor --json` migrates the store exactly as doctor does, and it starts the daemon again. A
+ *   store no release can open, and turns the hooks missed meanwhile, are named (CON-214). Older
+ *   copies left on PATH are listed with the command that updates or removes each; nothing is ever
+ *   deleted.
  */
 
 export interface UpdateOptions {
@@ -450,8 +458,50 @@ export function pypiVersion(script: string, python: string | undefined): string 
   return undefined;
 }
 
+/**
+ * The newest store schema the copy of oort at `real` reads, from its installed store package; never
+ * by running it. Undefined when its files do not say. A build from source keeps the last release's
+ * version number while its schema moves on, so versions alone cannot tell the two apart.
+ */
+function schemaReadBy(real: string): number | undefined {
+  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
+    const file = path.join(dir, 'node_modules', '@oortmem', 'store-sqlite', 'dist', 'schema.js');
+    const m = /^export const SCHEMA_VERSION = (\d+);/m.exec(fileHead(file, 256 * 1024));
+    if (m !== null) return Number(m[1]);
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
+/** The Claude Code hooks' copy of oort, when it cannot read a store at `schema`. */
+export interface HooksBehind {
+  version?: string;
+  /** Its files say so; otherwise it is only older than this one, so it may not be able to. */
+  certain: boolean;
+}
+
+export function hooksBehind(
+  env: Record<string, string | undefined>,
+  schema: number,
+): HooksBehind | undefined {
+  try {
+    const bin = hooksBinary({ io: { env, cwd: process.cwd() } });
+    if (bin === undefined) return undefined;
+    const real = fs.realpathSync(bin);
+    const version = nearestPackageVersion(real);
+    const reads = schemaReadBy(real);
+    const behind =
+      reads === undefined
+        ? version !== undefined && isNewerVersion(VERSION, version)
+        : reads < schema;
+    if (!behind) return undefined;
+    return { certain: reads !== undefined, ...(version !== undefined && { version }) };
+  } catch {
+    return undefined; // No such file: doctor reports it.
+  }
+}
+
 /** The binary the Claude Code hooks run (user settings), or undefined when there are none. */
-function hooksBinary(ctx: Ctx): string | undefined {
+function hooksBinary(ctx: { io: Pick<Ctx['io'], 'env' | 'cwd'> }): string | undefined {
   const file = settingsFile(false, ctx);
   if (!fs.existsSync(file)) return undefined;
   try {
@@ -782,16 +832,26 @@ interface Migration {
   store?: string;
   migrated?: string;
   backup?: string;
+  /** The store is from an Oort newer than the one just installed. */
+  storeNewer?: true;
 }
 
-/** The new copy's `oort doctor --json`: it migrates the store (copying it first), as doctor does. */
+/** The new copy's `oort doctor --json`: it migrates the store, as doctor does. */
 async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migration> {
   const home = resolveHome(ctx.io.env);
   if (!fs.existsSync(path.join(home, 'oort.sqlite'))) return { ran: false };
   const r = await deps.runNode(script, ['doctor', '--json'], ctx.io.env as NodeJS.ProcessEnv);
   try {
     const env = JSON.parse(r.stdout) as {
-      data?: { checks?: { group?: string; name?: string; status?: string; detail?: string }[] };
+      data?: {
+        checks?: {
+          group?: string;
+          name?: string;
+          status?: string;
+          detail?: string;
+          fix?: string;
+        }[];
+      };
     };
     const checks = env.data?.checks ?? [];
     const row = (name: string) => checks.find((c) => c.group === 'store' && c.name === name);
@@ -799,6 +859,10 @@ async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migr
     return {
       ran: true,
       ok: store?.status === 'ok',
+      // Doctor names `oort update` for a store row only when a newer Oort upgraded it.
+      ...(store?.status === 'fail' && store.fix?.startsWith('oort update') === true
+        ? { storeNewer: true as const }
+        : {}),
       ...(store?.detail !== undefined && { store: shown(store.detail) }),
       ...(row('migration')?.detail !== undefined && { migrated: shown(row('migration')?.detail) }),
       ...(row('backup')?.detail !== undefined && { backup: shown(row('backup')?.detail) }),
@@ -806,6 +870,147 @@ async function migrate(ctx: Ctx, deps: UpdateDeps, script: string): Promise<Migr
   } catch {
     return { ran: true, ok: false };
   }
+}
+
+/** What to do about a store that oortmem `version`, the newest there is, cannot open. */
+const storeNewerText = (version: string): string =>
+  `store: a newer Oort than ${version} upgraded it, such as a build from source or a pre-release, so ${version} cannot open it. Your memories are safe. To turn memory back on in Claude Code, run \`oort install claude-code --this-copy\` from that Oort (for a pre-release from npm, \`oort update --version <its version>\`), or \`oort update\` once its version is released`;
+
+/**
+ * The command that makes the Claude Code hooks, which run oort `version`, follow the running copy:
+ * by pointing them at it (`here`), or by updating theirs.
+ */
+function hooksFollow(
+  running: Copy | undefined,
+  version: string | undefined,
+  userHome: string,
+): { command: string; here?: true } {
+  const at = (p: string): string => sh(shown(tilde(p, userHome)));
+  if (running?.kind === 'managed' && running.prefix !== undefined) {
+    return { command: `${at(path.join(running.prefix, 'bin', 'oort'))} install claude-code` };
+  }
+  if (
+    running === undefined ||
+    (running.kind !== 'source' && version !== undefined && isNewerVersion(VERSION, version))
+  ) {
+    // From npm, such as a pre-release: `--this-copy` is refused for a temporary copy.
+    return { command: `oort update --version ${VERSION}` };
+  }
+  // A build: `--version` finds nothing to do when it has the number of the hooks' release.
+  const main = at(running.realpath ?? running.path);
+  return { command: `node ${main} install claude-code --this-copy`, here: true };
+}
+
+/** The same, told by a copy that can open it (`running`): the one that upgraded it, most often. */
+function hooksBehindText(b: HooksBehind, running: Copy | undefined, userHome: string): string {
+  const { command, here } = hooksFollow(running, b.version, userHome);
+  return `store: this Oort (${VERSION}) can open it, but oort ${shown(b.version ?? '?')}, which your Claude Code hooks run, ${b.certain ? 'cannot' : 'may not be able to'} open your memory store, and no newer release is out. Your memories are safe. To turn memory back on in Claude Code, run \`${command}\`${here === true ? ', or `oort update` once a release can open it' : ''}`;
+}
+
+/** The last release whose Stop hook keeps no record of the turns it leaves out (`gapKey`). */
+const LAST_WITHOUT_GAPS = '0.11.0';
+
+/**
+ * Why an import could lose turns now, and what to run first. A Stop hook of `LAST_WITHOUT_GAPS` or
+ * older that runs meanwhile moves its session's cursor past turns it does not queue, records none,
+ * and the import leaves the session to it. One whose version cannot be read counts as that old.
+ * Undefined when no such hook runs here: the user settings and the plugin are looked at, a
+ * project's own settings are not.
+ */
+export function olderStopHook(ctx: Ctx): string | undefined {
+  const copies = discoverCopies(ctx, { ...defaultUpdateDeps(ctx), ...ctx.updateDeps });
+  const running = copies.find((c) => c.roles.includes('running'));
+  const file = settingsFile(false, ctx);
+  const { commands, plugin } = oortStopHooks(file);
+  // One the person wrote, such as a wrapper: `oort install` leaves it next to its own.
+  const added = commands.some((c) => !isOortHook(c, 'Stop'));
+  const own = copies.find((c) => c.roles.includes('hooks'));
+  // The plugin's hooks run the first `oort` on PATH, and cannot start without one.
+  const onPath = plugin ? copies.find((c) => c.firstOnPath === true) : undefined;
+  const old = [
+    ...(added || (own === undefined && commands.length > 0) ? [{ copy: undefined }] : []),
+    // A file that is gone runs no hook.
+    ...(own?.realpath !== undefined ? [{ copy: own }] : []),
+    ...(onPath !== undefined ? [{ copy: onPath, plugin }] : []),
+  ].find(
+    ({ copy }) =>
+      copy === undefined ||
+      (copy !== running &&
+        (copy.version === undefined || !isNewerVersion(copy.version, LAST_WITHOUT_GAPS))),
+  );
+  if (old === undefined) return undefined;
+  const version = old.copy?.version;
+  const userHome = ctx.io.env['HOME'] || os.homedir();
+  let { command } = hooksFollow(running, version, userHome);
+  if ('plugin' in old) command = 'oort update';
+  else if (version === undefined && running?.kind !== 'source') {
+    // Not `--this-copy`, which is refused for a temporary copy.
+    command = command.replace(/ --this-copy$/, '');
+  }
+  const why =
+    version === undefined
+      ? `the version of Oort your Claude Code hooks run cannot be read. If it is ${LAST_WITHOUT_GAPS} or older`
+      : `your Claude Code hooks run oort ${shown(version)}. With ${LAST_WITHOUT_GAPS} or older`;
+  const fix =
+    added && old.copy === undefined && !('plugin' in old)
+      ? `Take the Stop hook you added yourself out of ${shown(tilde(file, userHome))}, run \`${command}\``
+      : `Run \`${command}\` first`;
+  return `Nothing was imported: ${why}, turns of a session that is open during an import can be lost. ${fix}, then this import again.`;
+}
+
+/**
+ * A command that runs Oort's Stop hook, whatever comes before it: `hook Stop` after a program named
+ * `oort` or `oortmem` (`oortmem@1.2.3` for npx) or an oortmem `dist/main.js`, and its options.
+ */
+const RUNS_OORT_STOP =
+  /(?:^|[\s'"`;&|(\\/])(?:oort(?:mem)?(?:\.cmd|\.exe|@[^\s'"]+)?|(?:oort(?:mem)?|packages[\\/]cli)[\\/]dist[\\/]main\.js)[\\'"]*(?:[ \t]+-[^\s;&|]+(?:[ \t]+[^\s;&|-][^\s;&|]*)?)*[ \t]+hook[ \t]+Stop\b/;
+
+/**
+ * The Stop hook commands in a settings file that run Oort, and whether its plugin is on. Claude Code
+ * takes nothing from a file that is not JSON, but reads past a byte order mark.
+ */
+function oortStopHooks(file: string): { commands: string[]; plugin: boolean } {
+  let settings: {
+    hooks?: { Stop?: ({ hooks?: ({ command?: unknown } | null)[] } | null)[] };
+    enabledPlugins?: Record<string, unknown>;
+  } | null;
+  try {
+    settings = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as typeof settings;
+  } catch {
+    return { commands: [], plugin: false };
+  }
+  const list = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
+  return {
+    commands: list(settings?.hooks?.Stop)
+      .flatMap((g) => list(g?.hooks))
+      .map((h) => String(h?.command))
+      .filter((c) => RUNS_OORT_STOP.test(c)),
+    plugin: Object.entries(settings?.enabledPlugins ?? {}).some(
+      ([name, on]) => name.startsWith('oort@') && on === true,
+    ),
+  };
+}
+
+/** Turns the hooks could not save while memory was off, and how to save them. */
+function missedNote(
+  home: string,
+  now: number,
+): { text: string; json: Record<string, unknown> } | undefined {
+  const missed = missedTurns(home);
+  if (missed === undefined) return undefined;
+  const { turns, since } = missed;
+  const cloud = readCloudSettings(home).store === 'cloud';
+  // A day more than the outage: `--since` looks at when a transcript was last written.
+  const days = Math.max(1, Math.ceil((now - since.getTime()) / 86_400_000) + 1);
+  const command = `oort import claude-code --since ${days}d`;
+  return {
+    text: `About ${turns} ${turns === 1 ? 'turn was' : 'turns were'} not saved since ${since.toISOString().slice(0, 10)}, while the hooks could not open your memory store. A session you continue catches up by itself with its newest ${STOP_MAX_CATCH_UP} turns (${STOP_MAX_OBSERVATIONS} when it began in that time). ${
+      cloud
+        ? "The other turns stay in Claude Code's own transcripts: oort import claude-code does not save to Oort Cloud"
+        : `To save the rest, run \`${command}\`: it shows an estimate and asks first`
+    }`,
+    json: { since: since.toISOString(), turns, command: cloud ? null : command },
+  };
 }
 
 /** `oort update`. */
@@ -910,15 +1115,42 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     } else if (!upToDate) {
       io.out(`${ui.dim('Nothing here that oort update runs itself: use the commands above.')}\n`);
     }
+    // Nothing to update: a store the hooks' copy cannot read is one no release can read yet.
+    const newer = toRun.length === 0 ? await unreadable() : undefined;
+    const storeNewer = newer !== undefined;
+    if (storeNewer) io.out(`${ui.warn(newer)}\n`);
     io.out(`${ui.dim(`Release notes: ${notes}`)}\n`);
     if (json)
       emit(ctx, {
         ...base,
         installed: [],
-        migration: { ran: false },
+        migration: { ran: false, ...(storeNewer && { storeNewer }) },
         daemon: daemonJson(daemon, false),
       });
     return 0;
+  }
+
+  /** Why Claude Code cannot open the store although its copy is the latest, and what to run. */
+  async function unreadable(): Promise<string | undefined> {
+    const { SCHEMA_VERSION, sqliteSchemaVersion } = await import('@oortmem/store-sqlite');
+    let schema: number | undefined;
+    try {
+      schema = sqliteSchemaVersion(path.join(home, 'oort.sqlite'));
+    } catch {
+      return undefined; // Unreadable: doctor says why.
+    }
+    if (schema === undefined) return undefined;
+    if (schema > SCHEMA_VERSION) {
+      return isNewerVersion(target, VERSION) ? undefined : storeNewerText(target);
+    }
+    const behind = hooksBehind(io.env, schema);
+    // An older copy than the latest has its own command above.
+    if (behind === undefined || isNewerVersion(target, behind.version ?? target)) return undefined;
+    return hooksBehindText(
+      behind,
+      plan.find((c) => c.roles.includes('running')),
+      userHome,
+    );
   }
 
   const n = toRun.length;
@@ -994,7 +1226,11 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
       io.out(
         migration.ok === true
           ? `${ui.ok(`store: ${migration.migrated ?? migration.store ?? 'opens'}`)}\n${migration.backup !== undefined ? `${ui.info(migration.backup)}\n` : ''}`
-          : `${ui.warn('store: the new oort could not open it; run oort doctor')}\n`,
+          : `${ui.warn(
+              migration.storeNewer === true
+                ? storeNewerText(target)
+                : 'store: the new oort could not open it; run oort doctor',
+            )}\n`,
       );
     }
     if (daemon.running) {
@@ -1009,6 +1245,10 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
     }
   }
 
+  // Only once memory opens again: what the hooks missed while it did not.
+  const missed = migration.ok === true ? missedNote(home, deps.now()) : undefined;
+  if (missed !== undefined) io.out(`${ui.warn(missed.text)}\n`);
+
   const left = plan.filter(
     (c) => c.action === 'listed' || c.action === 'manual' || c.action === 'unknown',
   );
@@ -1022,6 +1262,7 @@ export async function updateCommand(opts: UpdateOptions, ctx: Ctx): Promise<numb
       ...base,
       installed,
       migration,
+      missed: missed?.json ?? null,
       daemon: {
         ...daemonJson(daemon, restarted),
         ...(newDaemon !== undefined && { now: daemonJson(newDaemon, false) }),

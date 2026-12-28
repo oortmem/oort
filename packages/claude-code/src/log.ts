@@ -20,6 +20,8 @@ export interface HookLogEntry {
   degraded?: string[];
   /** Queue line ids (random uuids), e.g. for dead-lettered lines. */
   ids?: string[];
+  /** What failed, as `errorCode` names it. Never the error's message. */
+  error?: string;
 }
 
 export interface HookLogger {
@@ -46,6 +48,22 @@ function token(v: string): string {
 function safeId(v: string | null): string | null {
   if (v === null) return null;
   return ID.test(v) ? v : '[invalid]';
+}
+
+const NAME = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
+
+/**
+ * A failure's short name for the hook log: the code SQLite or Node gave it (`SQLITE_CORRUPT`,
+ * `ENOSPC`), else its class with the typed `kind` and `status` our adapters set
+ * (`OortCloudError:auth:401`). Never the message, which may echo what the user wrote.
+ */
+export function errorCode(e: unknown): string {
+  if (typeof e !== 'object' || e === null) return 'unknown';
+  const { code, name, kind, status } = e as Record<string, unknown>;
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(code)) return code;
+  const parts = [name, kind].filter((v): v is string => typeof v === 'string' && NAME.test(v));
+  if (typeof status === 'number' && Number.isInteger(status)) parts.push(String(status));
+  return parts.length > 0 ? parts.join(':') : 'unknown';
 }
 
 function numbers(r: Record<string, number>): Record<string, number> {
@@ -75,6 +93,7 @@ export function createHookLogger(home: string, opts: { maxBytes?: number } = {})
           ...(entry.ids !== undefined && entry.ids.length > 0
             ? { ids: entry.ids.map((id) => safeId(id) ?? '[invalid]') }
             : {}),
+          ...(entry.error !== undefined && { error: token(entry.error) }),
         };
         try {
           if (fs.statSync(file).size > maxBytes) fs.renameSync(file, `${file}.1`);

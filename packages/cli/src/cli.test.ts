@@ -917,10 +917,17 @@ describe('oort hook (in process)', () => {
     const r = await h.run(['hook', 'UserPromptSubmit'], { stdin: prompt(h.cwd) });
     expect(r.code).toBe(0);
     expect(r.io.hookExits).toBe(1);
-    expect(r.io.hookStdout).toBe('');
+    // The error's class, never its message, to the person and in the log (CON-214).
+    expect(JSON.parse(r.io.hookStdout ?? '')).toEqual({
+      systemMessage:
+        'Oort memory is not working in this session: its hook failed (Error). To find out why, run: oort doctor',
+    });
     expect(r.io.stdout + r.io.stderr).toBe('');
     const log = readLines(path.join(h.home, 'logs', 'hooks.log'));
-    expect(log.map((l) => l['outcome'])).toEqual(['cli-error']);
+    expect(log.map((l) => [l['outcome'], l['error']])).toEqual([
+      ['cli-error', 'Error'],
+      ['told:error', undefined],
+    ]);
   });
 
   it('cli.hooks-never-migrate-and-fail-open', async () => {
@@ -947,10 +954,15 @@ describe('oort hook (in process)', () => {
     const r = await h.run(['hook', 'UserPromptSubmit'], { stdin: prompt(h.cwd) });
     expect(r.code).toBe(0);
     expect(r.io.hookExits).toBe(1);
-    expect(r.io.hookStdout).toBe('');
+    expect(JSON.parse(r.io.hookStdout ?? '')).toEqual({
+      systemMessage: expect.stringMatching(/^Oort memory is off until .* run: oort doctor$/),
+    });
     expect(r.io.stderr).toBe(MIGRATION_PENDING_NOTE);
     const log = readLines(path.join(h.home, 'logs', 'hooks.log'));
-    expect(log.at(-1)?.['outcome']).toBe('degraded:migration-pending');
+    expect(log.map((l) => l['outcome']).slice(-2)).toEqual([
+      'degraded:migration-pending',
+      'told:migration-pending',
+    ]);
   });
 
   it('cli.hook-stop-spawns-drain', async () => {

@@ -87,6 +87,7 @@ export function cloudRemote(
       : {};
   const missing = (): never => {
     throw Object.assign(new Error(problem ?? 'Oort Cloud is not set up on this machine.'), {
+      code: 'CLOUD_NOT_SET_UP', // what the hook log says, and so the person's notice
       holdQueue: true,
     });
   };

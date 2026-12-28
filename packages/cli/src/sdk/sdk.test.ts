@@ -8,6 +8,7 @@ import {
   ScopeDeniedError,
   setAgentStar,
 } from '@oortmem/core';
+import { StoreNewerError } from '@oortmem/store-sqlite';
 import { tmpdir } from '../../test/helpers.js';
 import { FAKE_DIMENSION, fakeAdapters } from '../../test/helpers/sdk-fakes.js';
 import { OortCloudError } from '../cloud.js';
@@ -372,6 +373,7 @@ describe('toOortError (§5): every source maps to its code and reason', () => {
       'refused',
       'migration-required',
     ],
+    [new StoreNewerError('/x/oort.sqlite', 99), 'refused', 'store-newer'],
     [Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }), 'internal', 'store-busy'],
     [
       Object.assign(new Error('x'), { name: 'EmbedderMismatchError' }),
