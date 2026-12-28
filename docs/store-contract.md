@@ -576,9 +576,9 @@ vector table is rebuilt from the stored embeddings.
 - **Not in a hook.** `openSqliteStore({ ..., migrate: false })` never migrates: an older store makes
   it reject with `StoreMigrationRequiredError`, changing nothing. The Claude Code hooks open the
   store this way; finding an older store they skip recall and saving for that turn, exit 0, and
-  print one line on stderr: "Oort is upgrading its store; run `oort doctor` once, then restart any Oort MCP
-  server started before the upgrade". SessionStart, or the next prompt, also tells the person
-  (`systemMessage`). Every other `oort` command and the MCP server migrate on open;
+  print one line on stderr: "Oort is upgrading its store; run `oort doctor` once, then restart any
+  Oort MCP server started before the upgrade". SessionStart, or the next prompt, also tells the
+  person (`systemMessage`). Every other `oort` command and the MCP server migrate on open;
   `oort doctor` reports the migration and where the copy is.
 - **A newer store.** Every open of a store at a higher schema version than this Oort's rejects with
   `StoreNewerError` (`found`, `supported`), changing nothing and before it takes a lock. Only an

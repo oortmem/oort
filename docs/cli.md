@@ -221,8 +221,9 @@ for the envelope.
   release needs that, exactly as `oort doctor` does. A store from 0.8.x or
   older (schema version 4 or older) is copied first and the copy's path is
   printed; a newer one is migrated without a copy, which `oort forget` would
-  never reach. Then the new copy starts `oort serve --detach` again. All three run from the copy the hooks use. With no checked copy,
-  none of them runs, and it says what to run once one is.
+  never reach. Then the new copy starts `oort serve --detach` again. All three
+  run from the copy the hooks use. With no checked copy, none of them runs, and
+  it says what to run once one is.
 - **Turns the hooks missed.** When the Claude Code hooks could not open the
   store before the update, it says about how many turns were not saved, since
   when, and the `oort import claude-code --since <age>` that saves them (in Oort

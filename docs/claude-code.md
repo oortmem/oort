@@ -82,8 +82,8 @@ or class name. It never holds an error's message.
 - `oort import claude-code --since <age>` saves the rest, including what such a first Stop left. It
   skips turns that are saved or queued already. A Stop run by Oort 0.11.0 or older kept no record of
   what it left, and it also left the older turns of a session you continued, so the import skips
-  those. `oort update` counts the missed turns and prints
-  this command with the right age. The import does not work in Oort Cloud mode.
+  those. `oort update` counts the missed turns and prints this command with the right age. The
+  import does not work in Oort Cloud mode.
 
 Claude Code deletes transcripts after 30 days unless you change its `cleanupPeriodDays`, so import
 soon after a long outage.
