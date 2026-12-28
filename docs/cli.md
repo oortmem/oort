@@ -541,12 +541,12 @@ alike, so a key pasted as an extra argument never comes back.
 | `usage` | A bad flag or argument, a missing file, an input Oort refuses to parse; commander's own usage errors too. | `oort --help` |
 | `not-found` | No such memory, judgment, model, Galaxy, Constellation or contest. | `oort constellation list`, `oort models list` |
 | `ambiguous-id` | An id prefix that matches more than one memory, judgment or Galaxy. | |
-| `needs-key` | No model or key for a role the command needs. | `oort models pull`, `oort keys set typesafe` |
+| `needs-key` | No model or key for a role the command needs, or Nace.AI did not accept its key. | `oort models pull`, `oort keys set typesafe` |
 | `needs-login` | No Oort key, or Oort Cloud rejected it. | `oort login` |
 | `needs-confirmation` | A command that asks first, run with `--json` or without a terminal on stdin. | the same command with `--yes`, or that sentence |
 | `cloud-only` | A command or flag that needs Oort Cloud, on a machine using the local store. | `oort cloud use` |
-| `network` | Oort Cloud, the relay, the sign-in site or a model download could not be reached, or is down. | |
-| `refused` | A rule said no: a plan or role limit, the hive beta, a Star agent writing the Planet, cloud mode for a local-only command (`consolidate`, `reembed`, most of `judge`), or a person's judgment decision in cloud mode (`expert-only`). | |
+| `network` | Oort Cloud, the relay, Nace.AI, the sign-in site or a model download could not be reached, or is down. | |
+| `refused` | A rule said no: a plan or role limit, a Nace.AI account that is out of credit or at its limit, the hive beta, a Star agent writing the Planet, cloud mode for a local-only command (`consolidate`, `reembed`, most of `judge`), or a person's judgment decision in cloud mode (`expert-only`). | |
 | `internal` | Anything else: a bug or an unexpected failure. | |
 
 `refused` is a code the issue's first draft did not list: without it, a

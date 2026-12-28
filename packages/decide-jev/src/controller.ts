@@ -4,6 +4,7 @@ import {
   TOOL_SUMMARY_MAX_BYTES,
   capUtf8,
   truncateUtf8,
+  type DecideProvider,
   type DecideVendor,
   type Decision,
   type DecisionController,
@@ -52,6 +53,8 @@ export interface DecideErrorDetail {
 
 /** A failed decision call. The message never includes state, observation text, candidate text or the key. */
 export class DecideError extends Error {
+  /** Whose call failed. */
+  readonly provider: DecideProvider;
   readonly kind: DecideErrorKind;
   readonly status: number | undefined;
   /** The Oort Pro relay's own message for a refusal (relay mode only); never a vendor body. */
@@ -70,12 +73,13 @@ export class DecideError extends Error {
     relayMessage?: string,
     detail: DecideErrorDetail = {},
   ) {
-    const { modelName } = detail.vendor ?? DECIDE_VENDORS.jev;
+    const { modelName, provider } = detail.vendor ?? DECIDE_VENDORS.jev;
     super(
       relayMessage ??
         `${modelName} decision call failed (${kind}${status === undefined ? '' : `, HTTP ${status}`})${detail.fix === undefined ? '' : `. ${detail.fix}`}`,
     );
     this.name = 'DecideError';
+    this.provider = provider;
     this.kind = kind;
     this.status = status;
     this.relayMessage = relayMessage;

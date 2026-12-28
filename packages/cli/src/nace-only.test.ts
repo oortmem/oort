@@ -82,32 +82,41 @@ describe('Drex chosen, with a Nace key and no other', () => {
   });
 
   it.each([
-    [402, 1, /credit.*https:\/\/console\.nace\.ai/],
-    [422, 1, /HTTP 422/],
-    [429, 2, /HTTP 429/],
-    [529, 2, /HTTP 529/],
-  ])('nace-only.a-%i-saves-nothing-and-says-why', async (status, requests, said) => {
-    const m = machine();
-    m.answer(refusing(status));
-    for (const json of [false, true]) {
-      const before = m.requests.length;
-      const r = await m.run([
-        'remember',
-        'The auth service listens on port 5582.',
-        ...(json ? ['--json'] : []),
-      ]);
-      expect(r.code).not.toBe(0);
-      const message = json ? failed(r, 'internal').message : r.stderr;
-      expect(message).toMatch(/Drex/);
-      expect(message).toMatch(said);
-      expect(m.requests.length - before).toBe(requests);
-      expect(r.stdout + r.stderr).not.toContain(KEY);
-      expect(r.stdout + r.stderr).not.toContain(VENDOR_BODY);
-      expect(r.stdout + r.stderr).not.toMatch(/typesafe|\bjev\b/i);
-    }
-    m.answer(answering((_id, labels) => labels[0]!));
-    expect(memories((await m.run(['recall', 'port', '--json'])).stdout)).toEqual([]);
-  });
+    [401, 1, /Nace\.AI did not accept the key/, 'needs-key', 'oort keys set nace', undefined],
+    [402, 1, /credit.*https:\/\/console\.nace\.ai/, 'refused', null, undefined],
+    [422, 1, /HTTP 422/, 'internal', null, undefined],
+    [429, 2, /Nace\.AI is limiting your requests/, 'refused', null, true],
+    [529, 2, /Nace\.AI is busy or has a problem/, 'network', null, true],
+  ])(
+    'nace-only.a-%i-saves-nothing-and-says-why',
+    async (status, requests, said, code, fix, retry) => {
+      const m = machine();
+      m.answer(refusing(status));
+      for (const json of [false, true]) {
+        const before = m.requests.length;
+        const r = await m.run([
+          'remember',
+          'The auth service listens on port 5582.',
+          ...(json ? ['--json'] : []),
+        ]);
+        expect(r.code).toBe(1);
+        const error = json ? failed(r, code) : undefined;
+        if (error !== undefined) {
+          expect(error.fix).toBe(fix);
+          expect(error.retryable).toBe(retry);
+        }
+        const message = error?.message ?? r.stderr;
+        expect(message).toMatch(/Drex/);
+        expect(message).toMatch(said);
+        expect(m.requests.length - before).toBe(requests);
+        expect(r.stdout + r.stderr).not.toContain(KEY);
+        expect(r.stdout + r.stderr).not.toContain(VENDOR_BODY);
+        expect(r.stdout + r.stderr).not.toMatch(/typesafe|\bjev\b/i);
+      }
+      m.answer(answering((_id, labels) => labels[0]!));
+      expect(memories((await m.run(['recall', 'port', '--json'])).stdout)).toEqual([]);
+    },
+  );
 });
 
 describe('nace-only.no-message-names-another-company', () => {

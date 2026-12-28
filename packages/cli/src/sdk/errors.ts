@@ -4,8 +4,9 @@ import {
   decideVendorByEnv,
   type DecideVendor,
 } from '@oortmem/core';
+import type { DecideErrorKind } from '@oortmem/decide-jev';
 import { OortCloudError } from '../cloud.js';
-import { describeError } from '../describe-error.js';
+import { describeError, isDrexError } from '../describe-error.js';
 import { ROLE_VENDOR, UnusedNaceKeyError } from '../credentials.js';
 import { PROVIDER_ENV } from '../keychain.js';
 import { OortRelayError } from '../relay.js';
@@ -161,6 +162,16 @@ function sdkFix(fix: string | null): string | null {
   return fix;
 }
 
+/** The reasons Oort Cloud's failures have, for the same ones from Nace.AI. */
+const DREX_REASON: Partial<Record<DecideErrorKind, string>> = {
+  auth: 'key-rejected',
+  'no-credit': 'payment-required',
+  'rate-limit': 'rate-limit',
+  server: 'busy',
+  network: 'unreachable',
+  timeout: 'timeout',
+};
+
 /** A safe class name for a message: letters and digits only. */
 const safeName = (e: Error): string => e.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 64) || 'Error';
 
@@ -287,9 +298,9 @@ function fromCloud(e: OortCloudError): OortError {
 }
 
 /**
- * Any error as an `OortError`. An `OortError` passes through. Engine refusals keep their message
- * (it holds no input values); vendor and unknown errors keep their class name only, never a
- * message or cause that could echo an option or a key.
+ * Any error as an `OortError`. An `OortError` passes through. Engine refusals and Drex's failures
+ * keep their message (ours, with no input values); other vendor and unknown errors keep their class
+ * name only, never a message or cause that could echo an option or a key.
  */
 export function toOortError(e: unknown): OortError {
   if (e instanceof OortError) return e;
@@ -392,6 +403,19 @@ export function toOortError(e: unknown): OortError {
       ...after,
       ...(err.kind === 'rate-limit' && { retryable: true }),
     });
+  }
+  if (isDrexError(err)) {
+    const { drex } = DECIDE_VENDORS;
+    const opts: OortErrorOptions = {
+      fix,
+      ...(DREX_REASON[err.kind] !== undefined && { reason: DREX_REASON[err.kind] }),
+      ...(err.status !== undefined && { status: err.status }),
+      ...(info.retryable === true && { retryable: true }),
+    };
+    if (info.code === 'needs-key')
+      return new OortNeedsKeyError(err.message, 'decide', drex.envVar, opts);
+    if (info.code === 'refused') return new OortRefusedError(err.message, opts);
+    if (info.code === 'network') return new OortNetworkError(err.message, opts);
   }
   if (own) {
     const reason = err.message.startsWith('scope_denied') ? 'scope-denied' : undefined;

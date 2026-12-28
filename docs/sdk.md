@@ -747,7 +747,7 @@ own error is reported by its class name only.
 | `OortUsageError`               | `usage`              | `invalid-argument`, `principal-required`, `self-not-derivable`, `user-missing`, `bad-user`, `user-hop`, `user-not-supported`, `closed`, `embedder-mismatch` (fix `oort reembed`), `bad-request`, `too-large` |
 | `OortNotFoundError`            | `not-found`          |                                                                                     |
 | `OortAmbiguousIdError`         | `ambiguous-id`       |                                                                                     |
-| `OortNeedsKeyError`            | `needs-key`          | `missing-key`, with `role` and `envVar` (fix `oort models pull` or `oort keys set <vendor>`) |
+| `OortNeedsKeyError`            | `needs-key`          | `missing-key`, or `key-rejected` when Nace.AI did not accept the key; with `role` and `envVar` (fix `oort models pull` or `oort keys set <vendor>`) |
 | `OortNeedsLoginError`          | `needs-login`        | `no-key`, `key-rejected` (fix `oort login`)                                         |
 | `OortNeedsConfirmationError`   | `needs-confirmation` | `preview-required`, `findings-unacknowledged` (Oort Cloud 409)                      |
 | `OortCloudOnlyError`           | `cloud-only`         | `hive-level`, `end-users` (`endUsers` locally), or `forget({ everywhere })` locally |
