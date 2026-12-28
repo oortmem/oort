@@ -61,7 +61,7 @@ is a config choice, never a fallback. Cloud mode
 needs only the Oort key. Passing `keys` with a `keySources` that leaves out `'explicit'` is a
 usage error.
 
-**Jev or Drex** (newer than 0.11.0). TypeSafe's Jev decides what is saved unless you choose Nace.AI's
+**Jev or Drex** (newer than 0.12.0). TypeSafe's Jev decides what is saved unless you choose Nace.AI's
 Drex: pass `keys.nace` without `keys.typesafe`, or set `decide.provider: 'drex'` in `config` or in
 the home config. A provider named in `config` outranks `keys.nace`, which outranks the home config. A
 Nace.AI key in the environment or the Keychain is used once Drex is chosen, and never chooses it.

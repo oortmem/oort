@@ -93,7 +93,7 @@ to keyword search (warning `lexical-only`) and a write throws `OortNeedsKeyError
 'local' } }`) is a config choice, never a fallback. Cloud mode needs only the Oort key; without
 one it throws `OortNeedsLoginError`.
 
-**Jev or Drex** (newer than 0.11.0). TypeSafe's Jev decides what is saved unless you choose
+**Jev or Drex** (newer than 0.12.0). TypeSafe's Jev decides what is saved unless you choose
 Nace.AI's Drex, which receives that text instead ([who decides](cli.md#who-decides-jev-or-drex)).
 `keys.nace` without `keys.typesafe` chooses it, and so does `decide.provider: 'drex'` in `config` or
 in the home config. A provider named in `config` outranks `keys.nace`, which outranks the home

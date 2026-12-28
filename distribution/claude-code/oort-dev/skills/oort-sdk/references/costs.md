@@ -3,7 +3,7 @@
 No model is called at construction, by `whoami`, or by any read of stored records. "Vendor"
 below means your own key (billed by that vendor) or the Oort key through the Oort Pro relay
 (metered on your Oort account); `whoami().routes` says which applies to each role. "TypeSafe"
-means Nace.AI when Drex decides (newer than 0.11.0; see [sdk.md](sdk.md)).
+means Nace.AI when Drex decides (newer than 0.12.0; see [sdk.md](sdk.md)).
 
 | Call                                                                                                                                                                                                                                                                                                                                                   | Local, own keys or Oort Pro relay                                                                                                                                              | Local models                                          | Cloud mode                                         |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | -------------------------------------------------- |

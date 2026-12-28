@@ -12,7 +12,7 @@ import { jevDecider } from '@oortmem/decide-jev';
 const decide = jevDecider({ apiKey: process.env.TYPESAFE_API_KEY });
 ```
 
-With Drex instead (newer than 0.11.0):
+With Drex instead (newer than 0.12.0):
 
 ```ts
 import { drexDecider } from '@oortmem/decide-jev';

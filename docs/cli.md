@@ -2556,7 +2556,7 @@ asks both the same questions:
 | Model | Company | Key |
 | --- | --- | --- |
 | Jev | TypeSafe | `oort keys set typesafe`, or Oort Pro |
-| Drex (newer than 0.11.0) | Nace.AI | `oort keys set nace`; Oort Pro does not serve it |
+| Drex (newer than 0.12.0) | Nace.AI | `oort keys set nace`; Oort Pro does not serve it |
 
 Jev decides unless you choose Drex. A Nace.AI key by itself chooses nothing, because the choice is
 also which company receives your text. Any one of these chooses Drex:
