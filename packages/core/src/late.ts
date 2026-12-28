@@ -27,14 +27,16 @@ const isRewritten = is('forget', 'rewritten');
 export const isLateText = (d: Decision): boolean => d.question === 'late-text';
 
 /**
- * `decisions` with the time the memory's text was said, in place of any earlier one. It goes after
- * the write it is about: a refine by an install without it appends a write of its own, so the time
- * of the text it replaced is not read as the new text's.
+ * `decisions` with the time the memory's text was said (epoch ms), in place of any earlier one. It
+ * goes after the write it is about: a refine by an install without it appends a write of its own,
+ * so the time of the text it replaced is not read as the new text's.
  */
-export const withSaidAt = (decisions: Decision[], iso: string): Decision[] => [
-  ...decisions.filter((d) => !isSaidAt(d)),
-  { stage: 'temporal', question: 'said-at', answer: iso, probability: 1 },
-];
+export function withSaidAt(decisions: Decision[], at: number): Decision[] {
+  const rest = decisions.filter((d) => !isSaidAt(d));
+  if (Number.isNaN(at)) return rest;
+  const answer = new Date(at).toISOString();
+  return [...rest, { stage: 'temporal', question: 'said-at', answer, probability: 1 }];
+}
 
 /**
  * The recorded time of the memory's current text. Without one: its start, unless something says
@@ -57,21 +59,29 @@ function knownSaidAt(m: Memory): string | undefined {
 }
 
 /**
- * When the turn that wrote `m`'s current text was said, in epoch ms. A memory from before the time
- * was recorded may not say: then it is its last change. A text was said before it was saved, so
- * an older turn never passes for a newer one. A turn said between the two counts as late, so it is
- * kept but not applied.
+ * When the turn that wrote `m`'s current text was said, in epoch ms. Never after the memory's last
+ * change: a text was said before it was saved, and a time ahead of that (a machine whose clock ran
+ * ahead, a fact that starts next week, a crafted import) would make every later turn late.
+ *
+ * A memory from before the time was recorded may not say: then it is its last change, so an older
+ * turn never passes for a newer one. A turn said between the two counts as late: kept, not applied.
  */
-export const textSaidAt = (m: Memory): number => Date.parse(knownSaidAt(m) ?? m.updatedAt);
+export function textSaidAt(m: Memory): number {
+  const changed = Date.parse(m.updatedAt);
+  const known = Date.parse(knownSaidAt(m) ?? m.updatedAt);
+  return known > changed ? changed : known;
+}
 
-/** `m` changed at `iso` with its text as it is: when that was said must not move with the change. */
-export const touched = (m: Memory, iso: string): Memory => ({
-  ...m,
-  ...(knownSaidAt(m) === undefined && {
-    source: { ...m.source, decisions: withSaidAt(m.source.decisions, m.updatedAt) },
-  }),
-  updatedAt: iso,
-});
+/**
+ * `m` changed at `iso` by something other than a turn that words it. When its text was said must
+ * not move with the change, so a time read off its last change is recorded first.
+ */
+export function touched(m: Memory, iso: string): Memory {
+  const at = textSaidAt(m);
+  const next = { ...m, updatedAt: iso };
+  if (at === Date.parse(knownSaidAt(m) ?? '')) return next;
+  return { ...next, source: { ...m.source, decisions: withSaidAt(m.source.decisions, at) } };
+}
 
 /** `decisions` with only the last `keep` late texts, and a count of all that were dropped. */
 export function trimLateTexts(decisions: Decision[], keep = LATE_TEXTS_MAX): Decision[] {

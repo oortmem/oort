@@ -324,9 +324,15 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   const offset = usable ? (utcOffset(obs.at) ?? 0) : 0;
   const iso = now.toISOString();
 
+  // When it was said: no later than now, so a turn from a clock that runs ahead does not make the
+  // ones after it late. Two such turns are in the order they are saved.
+  const saidAt = Math.min(turnAt.getTime(), now.getTime());
+
   // Said before the prior's text was (CON-229): this turn never ends or rewrites it, so it does
-  // not claim it either. Two turns of one time are in order: the one saved last wins.
-  const late = prior !== undefined && turnAt.getTime() < textSaidAt(prior);
+  // not claim it either. Two turns of one time are in order: the one saved last wins. A time that
+  // is still to come (saved by a clock that ran ahead) orders nothing, or it would hold until then.
+  const textAt = prior === undefined ? NaN : textSaidAt(prior);
+  const late = saidAt < textAt && textAt <= now.getTime();
   if (prior !== undefined && !late) a.claimed?.add(prior.id);
   if (prior !== undefined && late && action !== 'SUPERSEDE') {
     // The same fact, or a correction of it, from before the text it meets: the newer text stays,
@@ -339,8 +345,13 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     });
     const { text } = dated(obs, await a.author('ADD'), turnAt, offset, decisions);
     const stage = action === 'REFINE' ? 'refine' : 'correct';
-    const next = withLateText(prior, { stage, text, probability: best.probability }, iso);
-    if (next !== prior) await store.upsert(grant, next);
+    // Read again: the writer takes seconds, and only the decisions may change here. A newer text
+    // saved meanwhile stays, and a memory forgotten meanwhile stays forgotten.
+    const fresh = await store.get(grant, prior.id);
+    if (fresh !== null) {
+      const next = withLateText(fresh, { stage, text, probability: best.probability }, iso);
+      if (next !== fresh) await store.upsert(grant, next);
+    }
     return { outcome: 'skipped', memoryId: prior.id, reason: 'late' };
   }
 
@@ -415,7 +426,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
             },
             writeDecision,
           ],
-          turnAt.toISOString(),
+          saidAt,
         ),
       },
     });
@@ -457,16 +468,19 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     updatedAt: iso,
   };
   // When the text was said, where `validFrom` does not say it: a correction starts where its prior
-  // did, and a fact with bounds where its text says.
-  const startsAtTurn =
-    action !== 'CORRECT' && bounds.validFrom === undefined && bounds.validTo === undefined;
+  // did, a fact with bounds where its text says, and a turn ahead of the clock was not said then.
+  const startsWhenSaid =
+    action !== 'CORRECT' &&
+    bounds.validFrom === undefined &&
+    bounds.validTo === undefined &&
+    turnAt <= now;
   const withDecisions = (m: Memory): Memory => {
     const all = [...decisions, writeDecision];
     return {
       ...m,
       source: {
         ...m.source,
-        decisions: startsAtTurn ? all : withSaidAt(all, turnAt.toISOString()),
+        decisions: startsWhenSaid ? all : withSaidAt(all, saidAt),
       },
     };
   };
@@ -525,12 +539,11 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     await store.upsertMany(grant, [
       memory,
       {
-        ...prior,
+        ...touched(prior, iso),
         validTo: closeAt,
         expiredAt: Date.parse(closeAt) <= now.getTime() ? iso : null,
         endReason: 'superseded',
         supersededBy: id,
-        updatedAt: iso,
       },
     ]);
   } else if (pred !== null && deep) {
@@ -545,17 +558,15 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
         supersededBy: pred.id,
         supersedes: pred.supersedes,
       },
-      { ...pred, supersedes: id, updatedAt: iso },
-      ...(before === null ? [] : [{ ...before, supersededBy: id, updatedAt: iso }]),
+      { ...touched(pred, iso), supersedes: id },
+      ...(before === null ? [] : [{ ...touched(before, iso), supersededBy: id }]),
     ]);
   } else {
     // The "new" fact is older than the prior: it slots in before it, already closed. One that
     // starts after the prior did (which a later turn then refined, say) held until that turn.
     const start = Date.parse(validFrom);
     const within = late && start >= Date.parse(prior.validFrom);
-    const held = within
-      ? new Date(Math.max(start, textSaidAt(prior))).toISOString()
-      : prior.validFrom;
+    const held = within ? new Date(Math.max(start, textAt)).toISOString() : prior.validFrom;
     // The predecessor ends where this fact starts, unless it ended by then or is another fact of
     // this same turn.
     const twin = late && pred !== null && Date.parse(pred.validFrom) === start;
@@ -572,7 +583,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       { ...touched(prior, iso), supersedes: id },
       ...(pred === null
         ? []
-        : [{ ...pred, ...(cut && { validTo: validFrom }), supersededBy: id, updatedAt: iso }]),
+        : [{ ...touched(pred, iso), ...(cut && { validTo: validFrom }), supersededBy: id }]),
     ]);
   }
 

@@ -30,6 +30,8 @@ const SAVED = Date.UTC(2026, 10, 1);
 function timeline(seed: Memory[] = []) {
   const store = createMemoryStore({ d: config.activation.d, now: () => new Date(clock) });
   let clock = SAVED;
+  let during: (() => Promise<unknown>) | undefined;
+  let about: string | undefined;
   const asked: (Memory | undefined)[] = [];
   const all = () => store.list(TG, { validOnly: false });
   const live = async () =>
@@ -61,7 +63,7 @@ function timeline(seed: Memory[] = []) {
           gate: async () => ({ shouldStore: 1, salience: 0.5, types: {}, decisions: [] }),
           reconcile: async (_o, candidates): Promise<ReconcileDecision[]> => [
             {
-              candidateId: action === 'ADD' ? null : (candidates[0]?.id ?? null),
+              candidateId: action === 'ADD' ? null : (about ?? candidates[0]?.id ?? null),
               action,
               probability: 0.9,
               decisions: [
@@ -73,6 +75,7 @@ function timeline(seed: Memory[] = []) {
         write: {
           write: async (_o, _action, prior) => {
             asked.push(prior);
+            await during?.();
             return written(facts[0]!);
           },
           ...(multi && { writeMany: async () => facts.map(written) }),
@@ -86,6 +89,12 @@ function timeline(seed: Memory[] = []) {
     live,
     /** The prior each writer call was given. */
     asked,
+    /** The next turn is saved at `at`, and those after it a second apart. */
+    savedAt: (at: string) => void (clock = Date.parse(at) - 1_000),
+    /** The memory later turns are about, when more than one is live. */
+    about: (id: string) => void (about = id),
+    /** What happens while the writer is asked. */
+    whileWriting: (fn: () => Promise<unknown>) => void (during = fn),
     say: (
       text: string,
       at: string,
@@ -234,6 +243,72 @@ describe('observe: a turn saved after a newer one', () => {
     await t.say('auth on port 4000', '');
     await t.say('auth on port 5000', day(5), 'REFINE');
     expect((await t.current()).text).toBe('auth on port 4000');
+  });
+
+  it('late.a-time-ahead-of-the-clock-does-not-lock-the-memory', async () => {
+    // Each saved on day 1 by a turn whose clock says day 40, or about a day still to come.
+    const first: Record<string, (t: ReturnType<typeof timeline>) => Promise<unknown>> = {
+      added: (t) => t.say('auth on port 4000', day(40)),
+      stated: (t) => t.say('auth on port 4000 since 2026-02-01', day(40)),
+      refined: async (t) => {
+        await t.say('auth on port 3000', day(0));
+        await t.say('auth on port 4000', day(40), 'REFINE');
+      },
+      corrected: async (t) => {
+        await t.say('auth on port 3000', day(0));
+        await t.say('auth on port 4000', day(40), 'CORRECT');
+      },
+      'starting later': (t) => t.say('auth on port 4000 starting 2026-03-20', day(1)),
+    };
+    for (const [how, save] of Object.entries(first)) {
+      for (const action of ['REFINE', 'CORRECT'] as const) {
+        const t = timeline();
+        t.savedAt(day(1));
+        await save(t);
+        // Older than the save: still late.
+        await t.say('auth on port 3500', day(0, 5), action);
+        expect([how, action, (await t.current()).text]).toEqual([
+          how,
+          action,
+          expect.stringContaining('4000'),
+        ]);
+        t.savedAt(day(2));
+        await t.say('auth on port 5000', day(2), action);
+        expect([how, action, (await t.current()).text]).toEqual([how, action, 'auth on port 5000']);
+      }
+    }
+  });
+
+  it('late.two-turns-ahead-of-the-clock-are-ordered-by-when-they-were-saved', async () => {
+    for (const action of ['REFINE', 'CORRECT'] as const) {
+      for (const second of [day(30), day(50)]) {
+        const t = timeline();
+        t.savedAt(day(1));
+        await t.say('auth on port 4000', day(40));
+        await t.say('auth on port 5000', second, action);
+        expect([second, (await t.current()).text]).toEqual([second, 'auth on port 5000']);
+        t.savedAt(day(2));
+        await t.say('auth on port 6000', day(2), action);
+        expect([second, (await t.current()).text]).toEqual([second, 'auth on port 6000']);
+      }
+    }
+  });
+
+  it('late.a-write-while-the-late-turn-is-worded-is-kept', async () => {
+    for (const action of ['REFINE', 'CORRECT'] as const) {
+      const t = timeline();
+      await t.say('auth on port 4000', day(5));
+      const m = await t.current();
+      t.whileWriting(() => t.store.upsert(TG, { ...m, text: 'auth on port 5000', pinned: true }));
+      await t.say('auth on port 3000', day(2), action);
+      const now = await t.current();
+      expect(now).toMatchObject({ text: 'auth on port 5000', pinned: true });
+      expect(lateTexts(now).map(([, text]) => text)).toEqual(['auth on port 3000']);
+      // Forgotten meanwhile: it does not come back.
+      t.whileWriting(() => t.store.forget(TG, m.id));
+      await t.say('auth on port 2000', day(1), action);
+      expect(await t.all()).toEqual([]);
+    }
   });
 
   it('late.two-facts-of-one-late-turn-are-both-kept-and-neither-is-current', async () => {
@@ -431,6 +506,48 @@ describe('observe: late turns and memories written before the time of a text was
         ]);
       }
     }
+  });
+
+  it('late.a-stored-time-after-the-last-change-is-read-as-that-change', async () => {
+    const saidAt = { stage: 'temporal', question: 'said-at', answer: day(400), probability: 1 };
+    for (const [decisions, extra] of [
+      [[write('ADD')], { validFrom: day(400) }],
+      [[write('REFINE'), saidAt], {}],
+      [[saidAt], {}],
+    ] as const) {
+      for (const action of ['REFINE', 'CORRECT'] as const) {
+        const t = timeline([old([...decisions], extra)]);
+        await t.say('auth on port 3500', day(9), action);
+        expect([decisions, (await t.current()).text]).toEqual([decisions, 'auth on port 4000']);
+        await t.say('auth on port 5000', day(11), action);
+        expect([decisions, (await t.current()).text]).toEqual([decisions, 'auth on port 5000']);
+      }
+    }
+  });
+
+  it('late.a-memory-changed-in-the-future-orders-nothing', async () => {
+    // Saved by a machine whose clock ran ahead, or imported so: no turn could be newer until then.
+    const saidAt = { stage: 'temporal', question: 'said-at', answer: day(400), probability: 1 };
+    for (const decisions of [[write('REFINE')], [write('REFINE'), saidAt]]) {
+      for (const action of ['REFINE', 'CORRECT'] as const) {
+        const t = timeline([old(decisions, { updatedAt: day(400) })]);
+        await t.say('auth on port 5000', day(11), action);
+        expect([decisions, (await t.current()).text]).toEqual([decisions, 'auth on port 5000']);
+        // From here on the order is known again.
+        await t.say('auth on port 3500', day(9), action);
+        expect([decisions, (await t.current()).text]).toEqual([decisions, 'auth on port 5000']);
+      }
+    }
+  });
+
+  it('late.a-memory-ended-by-a-fact-to-come-keeps-its-time-until-then', async () => {
+    // It holds until the new fact starts, so a turn in between still refines it.
+    const t = timeline([old([write('CORRECT')])]);
+    t.savedAt(day(12));
+    await t.say('auth on port 5000 starting 2026-04-20', day(11), 'SUPERSEDE');
+    t.about('old');
+    await t.say('auth on port 4000 over TLS', day(11, 1), 'REFINE');
+    expect((await t.store.get(TG, 'old'))?.text).toBe('auth on port 4000 over TLS');
   });
 
   it('late.a-refine-by-an-older-install-does-not-keep-the-time-of-the-text-before-it', async () => {
