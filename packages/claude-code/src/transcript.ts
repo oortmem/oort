@@ -1,4 +1,3 @@
-import * as fs from 'node:fs';
 import { scrub, type Observation } from '@oortmem/core';
 
 /**
@@ -275,7 +274,86 @@ function messageRow(line: string): Row | undefined {
 }
 
 /**
- * Parses a transcript into alternating user and assistant turns, keeping the
+ * For a string cut from a longer one: V8 keeps all of that alive for the part, and a tool result
+ * can be megabytes. JSON keeps a lone surrogate, which UTF-8 would not.
+ */
+const copy = (s: string): string => JSON.parse(JSON.stringify(s)) as string;
+
+/** What one message row adds to the conversation, reduced to what a turn keeps. */
+export interface MessageRow {
+  role: 'user' | 'assistant';
+  uuid: string;
+  parentUuid: string | null;
+  timestamp: string | undefined;
+  sessionId: string;
+  cwd: string;
+  text: string;
+  /** Whether the row had any text before harness blocks were stripped. */
+  hadText: boolean;
+  /** `tool_use` summaries. */
+  summaries: string[];
+  /** `tool_result` summaries: they belong to the turn before. */
+  results: string[];
+  offset: number;
+}
+
+/** The row at byte `offset`, or undefined when it is not conversation. */
+export function readMessageRow(line: string, offset: number): MessageRow | undefined {
+  const row = messageRow(line);
+  if (row === undefined) return undefined;
+  const role = row['type'] as 'user' | 'assistant';
+  const content = blocksOf((row['message'] as Row)['content']);
+  if (content === undefined) return undefined;
+  const texts: string[] = [];
+  const summaries: string[] = [];
+  const results: string[] = [];
+  if (typeof content === 'string') {
+    texts.push(content);
+  } else {
+    for (const b of content) {
+      const type = b['type'];
+      if (type === 'text') {
+        const t = str(b['text']);
+        if (t !== undefined) texts.push(t);
+      } else if (type === 'tool_use') {
+        summaries.push(copy(toolUseSummary(b)));
+      } else if (type === 'tool_result') {
+        results.push(copy(toolResultSummary(b)));
+      }
+    }
+  }
+  const raw = texts.filter((t) => t.length > 0).join('\n');
+  const text = stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
+  return {
+    role,
+    uuid: row['uuid'] as string,
+    parentUuid: str(row['parentUuid']) ?? null,
+    timestamp: str(row['timestamp']),
+    sessionId: str(row['sessionId']) ?? '',
+    cwd: str(row['cwd']) ?? '',
+    text: text.length < raw.length ? copy(text) : text,
+    hadText: raw.length > 0,
+    summaries,
+    results,
+    offset,
+  };
+}
+
+export const isTime = (at: string): boolean => at !== '' && !Number.isNaN(Date.parse(at));
+
+/** Turns, and the first of them that does not depend on the rows before it. */
+export interface MergedTurns {
+  turns: DetailedTurn[];
+  /**
+   * Index of the first turn from which on these turns are the same whatever rows came before, or
+   * -1: a user turn after an assistant turn (so no pair spans it), that gives the turn before it
+   * no tool results and has a time of its own (`nearestKnownTimestamps` looks no further back).
+   */
+  cut: number;
+}
+
+/**
+ * Merges message rows into alternating user and assistant turns, keeping the
  * uuids of the rows behind each turn. Rules:
  * - only `user`/`assistant` rows; sidechain, meta and malformed rows are skipped;
  * - consecutive assistant rows (Claude Code writes one row per content block)
@@ -288,90 +366,62 @@ function messageRow(line: string): Row | undefined {
  *   `<oort-memory>` from assistant text; a user row holding only harness output
  *   becomes a user turn with empty text, so the reply to it is a turn of its own.
  */
-export function parseTranscriptDetailed(jsonl: string, base = 0): DetailedTurn[] {
-  const out: DetailedTurn[] = [];
-  let pos = base;
-  for (const line of jsonl.split('\n')) {
-    const offset = pos;
-    pos += Buffer.byteLength(line, 'utf8') + 1;
-    const row = messageRow(line);
-    if (row === undefined) continue;
-    const role = row['type'] as 'user' | 'assistant';
-    const uuid = row['uuid'] as string;
-    const content = blocksOf((row['message'] as Row)['content']);
-    if (content === undefined) continue;
-
-    const texts: string[] = [];
-    const summaries: string[] = [];
-    const results: string[] = [];
-    if (typeof content === 'string') {
-      texts.push(content);
-    } else {
-      for (const b of content) {
-        const type = b['type'];
-        if (type === 'text') {
-          const t = str(b['text']);
-          if (t !== undefined) texts.push(t);
-        } else if (type === 'tool_use') {
-          summaries.push(toolUseSummary(b));
-        } else if (type === 'tool_result') {
-          results.push(toolResultSummary(b));
-        }
-      }
-    }
-    const tags = role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS;
-    const raw = texts.filter((t) => t.length > 0).join('\n');
-    const text = stripBlocks(raw, tags);
-    const prev = out.at(-1);
-
-    if (role === 'user') {
-      if (results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...results);
+export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
+  const turns: DetailedTurn[] = [];
+  let cut = -1;
+  for (const r of rows) {
+    const prev = turns.at(-1);
+    if (r.role === 'user') {
+      if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
-      if (text.length === 0 && (raw.length === 0 || results.length > 0)) continue;
+      if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
       // A row of only harness output becomes an empty user turn: what Claude says
       // next answers the harness, not the previous prompt.
-      out.push({
-        turn: {
-          uuid,
-          parentUuid: str(row['parentUuid']) ?? null,
-          role,
-          text,
-          toolSummaries: [],
-          timestamp: str(row['timestamp']) ?? '',
-          sessionId: str(row['sessionId']) ?? '',
-          cwd: str(row['cwd']) ?? '',
-        },
-        rowUuids: [uuid],
-        offset,
-      });
-      continue;
-    }
-
-    if (prev?.turn.role === 'assistant') {
+      if (
+        cut < 0 &&
+        prev?.turn.role === 'assistant' &&
+        r.results.length === 0 &&
+        isTime(r.timestamp ?? '')
+      ) {
+        cut = turns.length;
+      }
+    } else if (prev?.turn.role === 'assistant') {
       const t = prev.turn;
-      if (text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${text}` : text;
-      t.toolSummaries.push(...summaries);
-      t.uuid = uuid;
-      t.timestamp = str(row['timestamp']) ?? t.timestamp;
-      prev.rowUuids.push(uuid);
+      if (r.text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${r.text}` : r.text;
+      t.toolSummaries.push(...r.summaries);
+      t.uuid = r.uuid;
+      t.timestamp = r.timestamp ?? t.timestamp;
+      prev.rowUuids.push(r.uuid);
       continue;
     }
-    out.push({
+    turns.push({
       turn: {
-        uuid,
-        parentUuid: str(row['parentUuid']) ?? null,
-        role,
-        text,
-        toolSummaries: summaries,
-        timestamp: str(row['timestamp']) ?? '',
-        sessionId: str(row['sessionId']) ?? '',
-        cwd: str(row['cwd']) ?? '',
+        uuid: r.uuid,
+        parentUuid: r.parentUuid,
+        role: r.role,
+        text: r.text,
+        toolSummaries: r.role === 'user' ? [] : [...r.summaries],
+        timestamp: r.timestamp ?? '',
+        sessionId: r.sessionId,
+        cwd: r.cwd,
       },
-      rowUuids: [uuid],
-      offset,
+      rowUuids: [r.uuid],
+      offset: r.offset,
     });
   }
-  return out;
+  return { turns, cut };
+}
+
+/** The turns of a transcript, or of its text from byte `base` on (`mergeRows`). */
+export function parseTranscriptDetailed(jsonl: string, base = 0): DetailedTurn[] {
+  const rows: MessageRow[] = [];
+  let pos = base;
+  for (const line of jsonl.split('\n')) {
+    const row = readMessageRow(line, pos);
+    if (row !== undefined) rows.push(row);
+    pos += Buffer.byteLength(line, 'utf8') + 1;
+  }
+  return mergeRows(rows).turns;
 }
 
 export function parseTranscript(jsonl: string): Turn[] {
@@ -390,8 +440,7 @@ export interface PairedObservation {
  * Linear: one pass each way.
  */
 function nearestKnownTimestamps(turns: Turn[]): string[] {
-  const known = (t: Turn | undefined): boolean =>
-    t !== undefined && t.timestamp !== '' && !Number.isNaN(Date.parse(t.timestamp));
+  const known = (t: Turn | undefined): boolean => t !== undefined && isTime(t.timestamp);
   const prev: number[] = [];
   let last = -1;
   turns.forEach((t, i) => {
@@ -489,35 +538,46 @@ export function selectAfterCursor(
   return { fresh: paired.map((p) => p.obs), cursorFound: false };
 }
 
-/** What `readTranscriptFrom` read. */
-export interface TranscriptRead {
-  text: string;
-  /** Byte offset of `text` in the file: the offset asked for, or 0 when the file is shorter. */
-  base: number;
-  bytes: number;
+/** Turns behind a session's cursor that nothing saved: after `after` (null: the start) up to `last`. */
+export interface TurnGap {
+  after: string | null;
+  last: string;
+  /** When its first and last turns were (ISO): what tells them apart once `after` or `last` is gone. */
+  from?: string;
+  to?: string;
+}
+
+/** A session's gaps as `gapKey` keeps them, oldest first; a damaged value says nothing is missing. */
+export function parseGaps(raw: string | null): TurnGap[] {
+  try {
+    const v = JSON.parse(raw ?? '[]') as unknown;
+    return (Array.isArray(v) ? (v as Partial<TurnGap>[]) : []).filter(
+      (g): g is TurnGap =>
+        (g?.after === null || typeof g?.after === 'string') && typeof g.last === 'string',
+    );
+  } catch {
+    return [];
+  }
 }
 
 /**
- * The transcript from byte `offset` to its end. A file shorter than `offset` (truncated, or a new
- * file at the same path) is read whole, with `base: 0`. A row still being written at the end is
- * returned as is; it fails to parse and is skipped, and the next read starts before it.
+ * The observations in `gap` that the transcript still has, oldest first. A rewrite (compaction) can
+ * remove `after` or `last`: the turns are then placed by time, and one that cannot be is left out,
+ * since it may be saved already.
  */
-export function readTranscriptFrom(file: string, offset: number): TranscriptRead {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const base = offset > 0 && offset <= size ? offset : 0;
-    const buf = Buffer.allocUnsafe(size - base);
-    let n = 0;
-    while (n < buf.length) {
-      const r = fs.readSync(fd, buf, n, buf.length - n, base + n);
-      if (r === 0) break;
-      n += r;
-    }
-    return { text: buf.toString('utf8', 0, n), base, bytes: n };
-  } finally {
-    fs.closeSync(fd);
-  }
+export function selectGap(detailed: DetailedTurn[], gap: TurnGap): Observation[] {
+  const { fresh, cursorFound } = selectAfterCursor(detailed, gap.after);
+  const time = (at: string | undefined): number => Date.parse(at ?? '');
+  const start =
+    cursorFound || gap.from === undefined
+      ? 0
+      : fresh.findIndex((o) => time(o.at) >= time(gap.from));
+  if (start < 0) return [];
+  const rest = fresh.slice(start);
+  const last = rest.findIndex((o) => o.turnRef === gap.last);
+  if (last >= 0) return rest.slice(0, last + 1);
+  const beyond = rest.findIndex((o) => !(time(o.at) < time(gap.to)));
+  return beyond < 0 ? rest : rest.slice(0, beyond);
 }
 
 /**

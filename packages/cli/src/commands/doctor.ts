@@ -61,6 +61,7 @@ import { VERSION } from '@oortmem/core';
 import { hookBinaryOf, hookCommandPath, settingsFile, unstableCopy } from './install.js';
 
 export { unstableCopy };
+import { hookTrouble } from '../hook-notice.js';
 import { binPath } from '../io.js';
 import { compareVersions } from '../serve-protocol.js';
 import { availableUpdate, noticeText, readUpdateCache, updateCheckOff } from '../update-check.js';
@@ -1064,7 +1065,7 @@ async function storeChecks(ctx: Ctx, vacuum = false): Promise<Check[]> {
     before = undefined; // unreadable: the open below reports it
   }
   try {
-    // Opening migrates an older store (after copying it): doctor is where the hooks send you.
+    // Opening migrates an older store: doctor is where the hooks send you.
     let cloudMode = false;
     const { count, planet, star, agent, stars, embedder, storeConfig } = await withWired(
       ctx,
@@ -1248,12 +1249,17 @@ async function storeChecks(ctx: Ctx, vacuum = false): Promise<Check[]> {
     }
     checks.push(...eraseChecks(sqliteEraseState(db)));
   } catch (e) {
+    const newer = before !== undefined && before > SCHEMA_VERSION;
     checks.push({
       group: 'store',
       name: 'store',
       status: 'fail',
-      detail: `${tilde(db, userHome)} does not open: ${(e as Error).message.split('\n')[0] ?? ''}`,
-      fix: `close other oort processes and run oort stats; if it still fails, move ${show} aside`,
+      detail: newer
+        ? `a newer Oort upgraded ${tilde(db, userHome)} (schema version ${before}; oort ${VERSION} reads up to ${SCHEMA_VERSION}), so this oort cannot open it; your memories are safe`
+        : `${tilde(db, userHome)} does not open: ${(e as Error).message.split('\n')[0] ?? ''}`,
+      fix: newer
+        ? updateCommand(ctx)
+        : `quit Claude Code and other apps that use Oort, then run oort doctor again; if it still fails, leave ${show} as it is (your memories are in it) and report the line above: https://github.com/oortmem/oort/issues`,
     });
   }
   if (process.platform !== 'win32') {
@@ -1579,6 +1585,7 @@ export async function doctorCommand(
   const checks: Check[] = [
     ...keys.checks,
     ...(await hookChecks(ctx, cmd ?? running, home)),
+    ...hookRunChecks(ctx),
     ...managedChecks(ctx),
     ...(await serveChecks(ctx)),
     // `oort connect` writes the managed copy when it checks out (CON-114): entries are judged
@@ -1650,6 +1657,23 @@ export async function doctorCommand(
     );
   }
   return exit;
+}
+
+/** What the hook log says keeps memory from working in Claude Code (CON-214); nothing when it works. */
+function hookRunChecks(ctx: Ctx): Check[] {
+  const home = resolveHome(ctx.io.env);
+  const trouble = hookTrouble(home, Date.now(), readCloudSettings(home).store === 'cloud');
+  if (trouble === undefined) return [];
+  return [
+    {
+      group: 'hooks',
+      name: 'hook runs',
+      status: 'warn',
+      detail: `${trouble.text}; ~/.oort/logs/hooks.log has every run. This goes once a later run works`,
+      ...(trouble.storeNewer === true && { fix: updateCommand(ctx) }),
+      ...(trouble.fix !== undefined && { fix: trouble.fix }),
+    },
+  ];
 }
 
 /**

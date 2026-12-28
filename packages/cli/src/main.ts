@@ -56,20 +56,31 @@ try {
             io.err(timingLine('daemon', { ...r.timings, socketMs: performance.now() - asked }));
           }
           let stdout = r.stdout;
-          if (event === 'SessionStart') {
-            // A new release: one line for the person (`systemMessage`), never the model.
-            const [{ sessionStartNotice }, { homeFrom, cliVersion }, { homedir }] =
-              await Promise.all([
-                import('./update-check.js'),
-                import('./serve-protocol.js'),
-                import('node:os'),
-              ]);
-            stdout = sessionStartNotice(stdout, stdin, {
-              home: homeFrom(io.env, homedir),
-              env: io.env,
-              current: cliVersion(),
-              spawnRefresh: () => io.spawnUpdateCheck?.(),
-            });
+          if (event === 'SessionStart' || r.failed === true) {
+            // One line for the person (`systemMessage`), never the model: memory keeps failing,
+            // or a new release.
+            const [
+              { sessionStartNotice },
+              { failureNotice },
+              { homeFrom, cliVersion },
+              { homedir },
+            ] = await Promise.all([
+              import('./update-check.js'),
+              import('./hook-notice.js'),
+              import('./serve-protocol.js'),
+              import('node:os'),
+            ]);
+            const home = homeFrom(io.env, homedir);
+            const current = cliVersion();
+            stdout = await failureNotice(stdout, { event, stdin, home, current });
+            if (event === 'SessionStart') {
+              stdout = sessionStartNotice(stdout, stdin, {
+                home,
+                env: io.env,
+                current,
+                spawnRefresh: () => io.spawnUpdateCheck?.(),
+              });
+            }
           }
           io.hookExit(stdout);
         } else {
