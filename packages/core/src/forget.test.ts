@@ -180,10 +180,12 @@ describe('forgetMemory (CON-144)', () => {
     expect(b).toMatchObject({ text: 'The dev server port is 8080.', updatedAt: at(5) });
     // A new vector for the new text: the old one was computed from the forgotten value.
     expect(Array.from(b?.embedding ?? [])).toEqual([0, 0, 9, 9]);
-    // The wordings that described the old text are gone; the write decision stays.
+    // The wordings that described the old text are gone; the write decision stays, and when the
+    // text was said is recorded (CON-229).
     expect(b?.source.decisions.map((d) => `${d.stage}/${d.question}`)).toEqual([
       'write/action',
       'forget/rewritten',
+      'temporal/said-at',
     ]);
     expect(await store.lexical(TG, '3000', 10)).toEqual([]);
   });
@@ -291,6 +293,75 @@ describe('forgetMemory (CON-144)', () => {
       const left = await store.get(TG, 'b');
       expect(left).toMatchObject({ ...clean, tier: 'warm', embedding: b.embedding });
       expect(JSON.stringify(left)).not.toContain('3000');
+    });
+
+    it('forget.drops-them-when-the-memory-changes-meanwhile-or-says-so', async () => {
+      // Another write lands before each guarded one: once, or every time.
+      for (const times of [1, Infinity]) {
+        for (const guarded of [true, false]) {
+          const { store, b } = await chain();
+          const decisions = [late('refine', 'It runs on port 3000 with reload.'), saidAt];
+          await store.upsert(TG, { ...b, ...clean, source: { harness: 'test', decisions } });
+          let n = 0;
+          const between = async () => {
+            if (n >= times) return;
+            const m = (await store.get(TG, 'b'))!;
+            await store.upsert(TG, { ...m, salience: ++n / 100, updatedAt: at(10 + n) });
+          };
+          const { upsertManyIfUnchanged, ...rest } = store;
+          let reads = 0;
+          const racing: MemoryStore = guarded
+            ? {
+                ...store,
+                upsertManyIfUnchanged: async (g, writes) => {
+                  await between();
+                  return upsertManyIfUnchanged!(g, writes);
+                },
+              }
+            : {
+                ...rest,
+                // Without the guarded write, the memory is read again just before writing.
+                get: async (g, id) => {
+                  if (id === 'b' && ++reads % 2 === 0) await between();
+                  return store.get(g, id);
+                },
+              };
+          const r = await forgetMemory({ store: racing, now: new Date(at(6)) }, TG, 'a');
+          expect(await store.get(TG, 'a')).toBeNull();
+          const left = (await store.get(TG, 'b'))!;
+          const kept = JSON.stringify(left.source).includes('3000');
+          expect([times, guarded, kept, r]).toEqual([
+            times,
+            guarded,
+            times === Infinity,
+            {
+              forgotten: 'a',
+              rewritten: [],
+              notRewritten: times === 1 ? [] : [{ id: 'b', reason: 'changed' }],
+            },
+          ]);
+          if (times === 1) {
+            // The other write stays, and so does the link over the gap.
+            expect(left).toMatchObject({ salience: 0.01, supersedes: 'p' });
+            // A write computed from the record in between is refused.
+            expect(Date.parse(left.updatedAt)).toBeGreaterThan(Date.parse(at(11)));
+          }
+        }
+      }
+    });
+
+    it('forget.keeps-when-the-text-was-said', async () => {
+      // The rewrite, and a link alone, change the memory but not when its text was said.
+      const decisions = [{ stage: 'write', question: 'action', answer: 'CORRECT', probability: 1 }];
+      for (const text of ['The dev server port changed from 3000 to 8080.', clean.text]) {
+        const { store, b } = await chain();
+        await store.upsert(TG, { ...b, text, source: { harness: 'test', decisions } });
+        await forgetMemory({ store, embed, write: current(), now: new Date(at(6)) }, TG, 'a');
+        const left = (await store.get(TG, 'b'))!;
+        expect(left.updatedAt).toBe(at(6));
+        // Not recorded before, so it is no later than the last change before this one.
+        expect(left.source.decisions).toContainEqual({ ...saidAt, answer: at(4) });
+      }
     });
 
     it('forget.names-a-memory-it-may-not-change-that-keeps-them', async () => {
