@@ -11,6 +11,8 @@ model may replace another.
 | `LABELS.md`  | The rule every label follows                                                         |
 | `results/`   | Saved answers of the models that were asked                                          |
 
+Results so far are in `../../baselines/2026-12-28-decisions-jev.md`.
+
 ## Run it
 
 ```sh
@@ -23,8 +25,14 @@ The key comes from `TYPESAFE_API_KEY` or, on macOS, from the Keychain item the C
 file holds answers, not scores. A corrected label therefore rescores it, and a changed question
 makes it unusable, which `report` and `compare` check.
 
-To add a model, give it an entry in `packages/bench/src/deciders.ts`. It needs only a
-`DecisionController`. Name the new package in the bench entry of `scripts/check-seams.mjs`.
+To add a model, give it an entry in `packages/bench/src/deciders.ts`: a `DecisionController` that
+sends its requests through the `fetch` it is given, which is where the eval reads the answering
+model and the input tokens. Name the new package in the bench entry of `scripts/check-seams.mjs`.
+Use `--per-minute` for a vendor that limits calls; a run of 466 calls at 120 a minute takes about 4
+minutes.
+
+Run it on an idle machine to get latency. Wall times taken while the load average is above the
+number of cores are dropped, and the report says so.
 
 ## What is scored
 
@@ -111,6 +119,8 @@ Between `NOOP` and `ADD` they often differed, which the rule expects: the two do
 - The calls that judge recall (`judge`, `sufficient`).
 - Several facts in one request. The write path sends a turn's facts together, and this eval sends one
   at a time, so an error in one fact cannot hide in another.
+- Languages, one by one. 32 of the 277 rows that can lose a memory are partly or wholly in another
+  language than English, so a gap there has to reach 19 points to show.
 - Real conversations. The text is short, tidy and invented.
 
 ## Changes to the rows

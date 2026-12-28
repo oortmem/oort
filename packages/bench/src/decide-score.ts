@@ -135,25 +135,22 @@ export function pairedLines(
   const scored = new Map<string, Metrics[]>();
   for (const { row, metrics } of scoreRuns(rows, answers))
     scored.set(row.id, [...(scored.get(row.id) ?? []), metrics]);
-  return rows.flatMap((row) => {
+  return rows.map((row) => {
     const runs = scored.get(row.id) ?? [];
     const names = [...new Set(runs.flatMap((m) => Object.keys(m)))];
-    if (names.length === 0) return [];
     const metrics: Metrics = {};
     for (const n of names) {
       const xs = runs.flatMap((m) => m[n] ?? []);
       metrics[n] = xs.length === 0 ? null : mean(xs);
     }
-    return [
-      {
-        run: label,
-        level: row.kind,
-        id: row.id,
-        group: row.kind === 'reconcile' ? row.group : row.kind,
-        question: row.kind === 'gate' ? row.user : row.fact,
-        metrics,
-      },
-    ];
+    return {
+      run: label,
+      level: row.kind,
+      id: row.id,
+      group: row.kind === 'reconcile' ? row.group : row.kind,
+      question: row.kind === 'gate' ? row.user : row.fact,
+      metrics,
+    };
   });
 }
 

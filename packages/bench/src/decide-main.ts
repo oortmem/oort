@@ -19,7 +19,8 @@ import {
 import { pairedLines } from './decide-score.js';
 
 const USAGE = `usage: pnpm eval decisions run --decider jev|drex [--model <id>] [--runs 3] [--concurrency 6]
-                 [--out <file.jsonl>]     asks the labelled rows and saves the answers
+                 [--per-minute <calls>] [--out <file.jsonl>]
+                 asks the labelled rows and saves the answers
        pnpm eval decisions report <file.jsonl>
        pnpm eval decisions compare <a.jsonl> <b.jsonl>    may B replace A?
 
@@ -39,6 +40,7 @@ export async function decisionsMain(argv: string[]): Promise<number> {
       model: { type: 'string' },
       runs: { type: 'string', default: '3' },
       concurrency: { type: 'string', default: '6' },
+      'per-minute': { type: 'string' },
       out: { type: 'string' },
       help: { type: 'boolean', default: false },
     },
@@ -73,6 +75,8 @@ export async function decisionsMain(argv: string[]): Promise<number> {
   };
   const runs = count(values.runs, 'runs');
   const concurrency = count(values.concurrency, 'concurrency');
+  const perMinute = values['per-minute'];
+  const pace = perMinute === undefined ? {} : { perMinute: count(perMinute, 'per-minute') };
   const decider = deciderNamed(values.decider);
   const model = values.model ?? decider.defaultModel;
   const controller = await decider.open({
@@ -85,7 +89,7 @@ export async function decisionsMain(argv: string[]): Promise<number> {
   const answers: RowAnswer[] = [];
   const infos: RunInfo[] = [];
   for (let run = 1; run <= runs; run++) {
-    const r = await askRows(controller, rows, { run, concurrency });
+    const r = await askRows(controller, rows, { run, concurrency, ...pace });
     answers.push(...r.answers);
     infos.push(r.info);
     process.stderr.write(

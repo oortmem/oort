@@ -68,6 +68,13 @@ const verdictOf = (a: RowAnswer): string => {
   return d.memory === -1 ? 'ADD' : `${d.action} on memory ${d.memory + 1}`;
 };
 
+/** What most runs came to on a row; the earliest of them on a tie. */
+export function usualOutcome(answers: readonly RowAnswer[], id: string): string {
+  const seen = answers.filter((a) => a.id === id).map(verdictOf);
+  const times = (v: string): number => seen.filter((x) => x === v).length;
+  return seen.reduce((best, v) => (times(v) > times(best) ? v : best));
+}
+
 /** Rows whose outcome was not the same in every run. */
 export function unstableRows(answers: readonly RowAnswer[]): string[] {
   const seen = new Map<string, Set<string>>();
@@ -200,16 +207,12 @@ export function renderCompare(
 ): string {
   const checks = (Object.keys(MARGINS) as (keyof typeof MARGINS)[]).map((m) => {
     const s = splitOn(m, a.lines, b.lines);
-    const bound = pairedInterval(s, Z95_ONE_SIDED)[1];
-    const worse = pairedInterval(s, Z95_ONE_SIDED)[0] > 0;
-    const verdict = bound < MARGINS[m] ? 'pass' : worse ? 'fail: B is worse' : 'not shown';
+    const [least, bound] = pairedInterval(s, Z95_ONE_SIDED);
+    const verdict = bound < MARGINS[m] ? 'pass' : least > 0 ? 'fail: B is worse' : 'not shown';
     return { m, s, bound, verdict };
   });
   const ok = checks.every((x) => x.verdict === 'pass');
   const failed = checks.some((x) => x.verdict.startsWith('fail'));
-  const byId = (answers: readonly RowAnswer[]): Map<string, RowAnswer> =>
-    new Map(answers.toReversed().map((x) => [x.id, x]));
-  const [fa, fb] = [byId(a.answers), byId(b.answers)];
   const lineB = new Map(b.lines.map((l) => [l.id, l]));
   const flips = a.lines.flatMap((l) => {
     const y = lineB.get(l.id);
@@ -218,10 +221,16 @@ export function renderCompare(
       return typeof p === 'number' && typeof q === 'number' && p >= 0.5 !== q >= 0.5;
     });
     if (moved.length === 0) return [];
-    const show = (f: Map<string, RowAnswer>): string => verdictOf(f.get(l.id) as RowAnswer);
     const row = rows.find((r) => r.id === l.id) as DecisionRow;
     return [
-      [l.id, l.group, moved.join(', '), show(fa), show(fb), row.kind === 'gate' ? '' : row.fact],
+      [
+        l.id,
+        l.group,
+        moved.join(', '),
+        usualOutcome(a.answers, l.id),
+        usualOutcome(b.answers, l.id),
+        row.kind === 'gate' ? '' : row.fact,
+      ],
     ];
   });
   return [
@@ -279,7 +288,7 @@ export function renderCompare(
         ]),
     ),
     '',
-    `Reconcile rows that moved (${flips.length}), as answered in the first run:`,
+    `Reconcile rows that moved (${flips.length}), with the outcome most runs came to:`,
     '',
     table(['Row', 'Group', 'Metric', 'A', 'B', 'Fact'], flips),
   ].join('\n');

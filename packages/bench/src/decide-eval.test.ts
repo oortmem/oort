@@ -16,7 +16,13 @@ import { jevDecider } from '@oortmem/decide-jev';
 import { describe, expect, it } from 'vitest';
 import { compareRuns } from './compare.js';
 import { deciderNamed, keyFor } from './deciders.js';
-import { renderCompare, renderReport, unstableRows, type Side } from './decide-report.js';
+import {
+  renderCompare,
+  renderReport,
+  unstableRows,
+  usualOutcome,
+  type Side,
+} from './decide-report.js';
 import {
   labelsOf,
   observationOf,
@@ -430,6 +436,21 @@ describe('asking', () => {
     expect(total(gate, 'wrongStore')).toEqual([0, 0]);
     expect(() => finish(header(), answers)).toThrow(/calls failed \(timeout\)/);
     await expect(answersOf(failing('auth'))).rejects.toMatchObject({ kind: 'auth' });
+    // With no answer at all, the reason is still the failure, not the missing model name.
+    const none = header({ models: [] });
+    const all = rows.map((r) => ({ run: 1, id: r.id, error: 'network' }));
+    expect(() => finish(none, all)).toThrow(/calls failed \(network\)/);
+  });
+
+  it('decisions.calls-are-paced', async () => {
+    const { info } = await askRows(oracle, rows.slice(0, 4), {
+      run: 1,
+      concurrency: 4,
+      perMinute: 3000,
+      load: () => 0,
+    });
+    // The fourth call starts 3 gaps of 20 ms after the first; a timer may fire a hair early.
+    expect(info.wallMs).toBeGreaterThanOrEqual(55);
   });
 
   it('decisions.no-wall-times-from-a-busy-machine', async () => {
@@ -471,6 +492,8 @@ describe('saved answers', () => {
     // NOOP and ADD come to the same thing, and so does the same action at another probability.
     expect(unstableRows([a(1, 'NOOP', 0.9), a(2, 'ADD', 0.6)])).toEqual([]);
     expect(unstableRows([a(1, 'ADD', 0.9), a(2, 'SUPERSEDE', 0.6)])).toEqual(['x']);
+    const runs = [a(1, 'REFINE', 0.5), a(2, 'SUPERSEDE', 0.5), a(3, 'SUPERSEDE', 0.6)];
+    expect(usualOutcome(runs, 'x')).toBe('SUPERSEDE on memory 1');
   });
 });
 
@@ -478,6 +501,18 @@ describe('may B replace A', () => {
   it('decisions.the-same-answers-pass', async () => {
     const a = await sideOf('a', oracle);
     expect(compare(a, a)).toContain('B may replace A by the rule');
+  });
+
+  it('decisions.a-failed-row-is-left-out-of-the-comparison', async () => {
+    const a = await sideOf('a', oracle);
+    const lost = rows.find((r) => r.kind === 'reconcile')!.id;
+    const answers = a.answers.map((x) =>
+      x.id === lost ? { run: 1, id: lost, error: 'timeout' } : x,
+    );
+    const b = { label: 'b', answers, lines: pairedLines('b', rows, answers) };
+    const out = compare(a, b);
+    expect(out).toContain('B may replace A by the rule');
+    expect(out).toMatch(/true memory ended \| 276 \|/);
   });
 
   it('decisions.a-model-that-never-rewrites-does-not-pass', async () => {

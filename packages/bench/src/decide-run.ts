@@ -130,6 +130,8 @@ export const tooBusyToTime = (
 export interface RunOptions {
   run: number;
   concurrency: number;
+  /** Calls started per minute at most, for a vendor that limits them. */
+  perMinute?: number;
   /** The 1-minute load average; injected by tests. */
   load?: () => number;
 }
@@ -146,10 +148,13 @@ export async function askRows(
   const t0 = performance.now();
   const answers: RowAnswer[] = Array(rows.length);
   const meters: Meter[] = [];
+  const gap = opts.perMinute === undefined ? 0 : 60_000 / opts.perMinute;
   let next = 0;
   const worker = async (): Promise<void> => {
     for (let i = next++; i < rows.length; i = next++) {
       const r = rows[i] as DecisionRow;
+      const wait = t0 + i * gap - performance.now();
+      if (wait > 0) await new Promise((done) => setTimeout(done, wait));
       const m: Meter = {
         attempts: 0,
         failed: [],
@@ -234,15 +239,15 @@ const MAX_FAILED = 0.01;
 
 /** Checks that make a run count, then drops wall times taken on a busy machine. */
 export function finish(header: SavedHeader, answers: RowAnswer[]): Saved {
-  if (header.models.length !== 1)
-    throw new Error(
-      `expected one model to answer, got: ${header.models.join(', ') || 'none named'}`,
-    );
   const failed = answers.filter((a) => a.error !== undefined);
   if (failed.length > answers.length * MAX_FAILED) {
     const kinds = [...new Set(failed.map((a) => a.error))].join(', ');
     throw new Error(`${failed.length} of ${answers.length} calls failed (${kinds}); not saved`);
   }
+  if (header.models.length !== 1)
+    throw new Error(
+      `expected one model to answer, got: ${header.models.join(', ') || 'none named'}`,
+    );
   const loads = header.runs.flatMap((r) => r.load);
   if (!tooBusyToTime(loads)) return { header, answers };
   return {
