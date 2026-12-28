@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { closeCloudPool } from '../cloud-http.js';
+import type { KeychainReader } from '../keychain.js';
 import { HOST_RABITQ_BUILD_BATCHES, wireEngine, type Engine } from '../wire.js';
 import * as cloud from './cloud.js';
 import { Aborted, abortable, type Ctx } from './context.js';
@@ -461,9 +462,7 @@ class OortHandle implements Oort {
 export interface Internals {
   adapters?: { embed?: unknown; rerank?: unknown; decide?: unknown; write?: unknown };
   now?: () => Date;
-  keychain?: (
-    provider: 'voyage' | 'typesafe' | 'anthropic' | 'oort',
-  ) => Promise<string | undefined>;
+  keychain?: KeychainReader;
 }
 
 /**

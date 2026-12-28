@@ -31,6 +31,7 @@ import { HOSTS, HOST_LABEL, detectHosts, inspectHost, type HostStatus } from '..
 import {
   ROLES,
   ROLE_VENDOR,
+  decideSettingOf,
   keyLookup,
   routeFor,
   type AdapterRole,
@@ -215,6 +216,7 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
   } catch {
     config = undefined; // the store check reports an invalid config
   }
+  const decide = decideSettingOf(config?.decide.provider ?? 'auto') ?? 'auto';
   const checks: Check[] = [];
   let relayed = false;
   for (const role of ROLES) {
@@ -222,7 +224,7 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       checks.push(await localModelCheck(role, config));
       continue;
     }
-    const r = await routeFor(role, lookup);
+    const r = await routeFor(role, lookup, decide);
     const where = (source: KeyOrigin, provider: string): string =>
       source === 'explicit'
         ? 'given in code'

@@ -9,14 +9,14 @@ import {
 } from './credentials-file.js';
 import { runToStderr, type Env } from './io.js';
 
-/** The model vendors Oort calls, each with its own key. */
-export const VENDORS = ['voyage', 'typesafe', 'anthropic'] as const;
+/** The model vendors Oort can call, each with its own key. `shownVendors` picks which to name. */
+export const VENDORS = ['voyage', 'typesafe', 'anthropic', 'nace'] as const;
 export type Vendor = (typeof VENDORS)[number];
 
 /**
- * Keys that can live in the Keychain, as `oort.<provider>` items: the three
- * vendors, and `oort`, the Oort Pro key (`oort login`) that reaches all three
- * through the relay.
+ * Keys that can live in the Keychain, as `oort.<provider>` items: the vendors,
+ * and `oort`, the Oort Pro key (`oort login`) that reaches Voyage, TypeSafe and
+ * Anthropic through the relay.
  */
 export const PROVIDERS = [...VENDORS, 'oort'] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -25,6 +25,7 @@ export const PROVIDER_ENV: Record<Provider, string> = {
   voyage: 'VOYAGE_API_KEY',
   typesafe: 'TYPESAFE_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
+  nace: 'NACE_API_KEY',
   oort: 'OORT_API_KEY',
 };
 

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  DECIDE_VENDORS,
   MissingCredentialError,
   OortConfig,
   cachingEmbedder,
@@ -30,6 +31,9 @@ import {
 import { createHookLogger, type HookLogger } from '@oortmem/claude-code';
 import type { Env } from './io.js';
 import {
+  ROLE_VENDOR,
+  decideRoute,
+  decideSettingOf,
   keyLookup,
   routeFor,
   type KeyLookup,
@@ -225,8 +229,8 @@ export type WireFn = (cwd: string, opts?: WireOptions) => Promise<Wired>;
 interface Spec {
   role: AdapterRole;
   configKey: 'embed' | 'rerank' | 'decide' | 'writer';
-  provider: string;
-  envVar: string;
+  /** The `<configKey>.provider` values this version takes, besides a local model. */
+  providers: readonly string[];
   pkg: string;
   /** The models the relay serves for this role (any, when absent). */
   relayModels?: readonly string[];
@@ -235,31 +239,27 @@ interface Spec {
 const EMBED: Spec = {
   role: 'embed',
   configKey: 'embed',
-  provider: 'voyage',
-  envVar: 'VOYAGE_API_KEY',
+  providers: ['voyage'],
   pkg: '@oortmem/embed-voyage',
   relayModels: RELAY_MODELS.embed,
 };
 const RERANK: Spec = {
   role: 'rerank',
   configKey: 'rerank',
-  provider: 'voyage',
-  envVar: 'VOYAGE_API_KEY',
+  providers: ['voyage'],
   pkg: '@oortmem/rerank-voyage',
   relayModels: RELAY_MODELS.rerank,
 };
 const DECIDE: Spec = {
   role: 'decide',
   configKey: 'decide',
-  provider: 'jev',
-  envVar: 'TYPESAFE_API_KEY',
+  providers: ['auto', ...Object.keys(DECIDE_VENDORS)],
   pkg: '@oortmem/decide-jev',
 };
 const WRITE: Spec = {
   role: 'write',
   configKey: 'writer',
-  provider: 'anthropic',
-  envVar: 'ANTHROPIC_API_KEY',
+  providers: ['anthropic'],
   pkg: '@oortmem/writer',
   relayModels: RELAY_MODELS.write,
 };
@@ -283,15 +283,17 @@ async function load<T extends object>(
   make: (reach: Reach) => Promise<T>,
 ): Promise<{ ok: T } | { error: Error }> {
   const provider = config[spec.configKey].provider;
-  if (provider !== spec.provider) {
+  if (!spec.providers.includes(provider)) {
     return {
       error: new Error(
-        `${spec.configKey}.provider "${provider}" is not available; this version supports "${spec.provider}" (${spec.pkg})${spec.role === 'embed' || spec.role === 'rerank' ? ` or "${LOCAL_PROVIDER}" (\`oort models pull\`)` : ''}.`,
+        `${spec.configKey}.provider "${provider}" is not available; this version supports ${spec.providers.map((p) => `"${p}"`).join(', ')} (${spec.pkg})${spec.role === 'embed' || spec.role === 'rerank' ? ` or "${LOCAL_PROVIDER}" (\`oort models pull\`)` : ''}.`,
       ),
     };
   }
   if (route.via === 'none') {
-    return { error: new MissingCredentialError(spec.envVar, `${spec.configKey}.apiKey`) };
+    return {
+      error: new MissingCredentialError(PROVIDER_ENV[route.provider], `${spec.configKey}.apiKey`),
+    };
   }
   let reach: Reach = { key: route.key };
   if (route.via === 'oort') {
@@ -300,7 +302,7 @@ async function load<T extends object>(
     if (spec.relayModels !== undefined && !spec.relayModels.includes(model ?? '')) {
       return {
         error: new Error(
-          `${spec.configKey}.model ${echo(model ?? '')} is not served by Oort Pro (it serves ${spec.relayModels.join(', ')}); use that model, or set ${spec.envVar}.`,
+          `${spec.configKey}.model ${echo(model ?? '')} is not served by Oort Pro (it serves ${spec.relayModels.join(', ')}); use that model, or set ${PROVIDER_ENV[ROLE_VENDOR[spec.role]]}.`,
         ),
       };
     }
@@ -612,12 +614,32 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
   const relayErrors: OortRelayError[] = [];
   const onRelayError = (e: OortRelayError): void => void relayErrors.push(e);
   const routes = {} as Record<AdapterRole, RouteSummary>;
-  const routeOf = async (spec: Spec): Promise<RoleRoute> => {
-    const r = await routeFor(spec.role, lookup);
-    routes[spec.role] = summary(r);
+  // An unknown setting is refused in `load`, whatever its route.
+  const decideSetting = decideSettingOf(config.decide.provider) ?? 'auto';
+  const noted = <R extends RoleRoute>(r: R): R => {
+    routes[r.role] = summary(r);
     return r;
   };
+  const routeOf = async (spec: Spec): Promise<RoleRoute> =>
+    noted(await routeFor(spec.role, lookup, decideSetting));
   const fetchOpt = opts.fetch === undefined ? {} : { fetch: opts.fetch };
+  const loadDecide = async (): Promise<{ ok: DecisionController } | { error: Error }> => {
+    const route = noted(await decideRoute(decideSetting, lookup));
+    return load(DECIDE, config, route, relay, onRelayError, async (r) => {
+      const { drexDecider, jevDecider } = await import('@oortmem/decide-jev');
+      // By the route, never the config: it holds the key and the vendor that key belongs to.
+      return route.decider === 'drex'
+        ? drexDecider({ apiKey: r.key, ...fetchOpt })
+        : jevDecider({
+            apiKey: r.key,
+            ...(r.relay !== undefined && {
+              baseURL: `${r.relay}${RELAY_PATHS.typesafe}`,
+              relay: true,
+            }),
+            ...fetchOpt,
+          });
+    });
+  };
   const out: Engine = {
     config,
     mode,
@@ -722,16 +744,7 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
         const decide =
           given?.decide !== undefined
             ? { ok: given.decide as DecisionController }
-            : await load(DECIDE, config, await routeOf(DECIDE), relay, onRelayError, async (r) =>
-                (await import('@oortmem/decide-jev')).jevDecider({
-                  apiKey: r.key,
-                  ...(r.relay !== undefined && {
-                    baseURL: `${r.relay}${RELAY_PATHS.typesafe}`,
-                    relay: true,
-                  }),
-                  ...fetchOpt,
-                }),
-              );
+            : await loadDecide();
         if ('ok' in decide) out.decide = decide.ok;
         else out.unavailable.decide = decide.error;
       })(),

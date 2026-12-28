@@ -1,3 +1,4 @@
+import { decideSettingIn, keyLookup, shownVendors, type StoredKeyLookup } from '../credentials.js';
 import { PROVIDERS, PROVIDER_ENV, isProvider, type Provider } from '../keychain.js';
 import { emit, jsonMode } from '../output.js';
 import { uiFor } from '../ui.js';
@@ -58,17 +59,20 @@ export async function keysRmCommand(arg: string, ctx: Ctx): Promise<number> {
 export type KeySource = 'env' | 'keychain' | 'missing';
 
 /** Where `provider`'s key would come from (env first, then the Keychain); never the value. */
-export async function keySource(provider: Provider, ctx: Ctx): Promise<KeySource> {
-  const fromEnv = ctx.io.env[PROVIDER_ENV[provider]];
-  if (fromEnv !== undefined && fromEnv !== '') return 'env';
-  return (await ctx.keychain.read(provider)) !== undefined ? 'keychain' : 'missing';
-}
+export const keySource = async (provider: Provider, lookup: StoredKeyLookup): Promise<KeySource> =>
+  (await lookup(provider))?.source ?? 'missing';
 
 /** `oort keys list [--json]`: where each key would come from; presence only, never a value or prefix. */
 export async function keysListCommand(opts: { json?: boolean }, ctx: Ctx): Promise<number> {
   const rows: { provider: Provider; envVar: string; source: KeySource }[] = [];
-  for (const provider of PROVIDERS) {
-    rows.push({ provider, envVar: PROVIDER_ENV[provider], source: await keySource(provider, ctx) });
+  const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
+  const vendors = await shownVendors(decideSettingIn(ctx.io.env), lookup);
+  for (const provider of [...vendors, 'oort'] as const) {
+    rows.push({
+      provider,
+      envVar: PROVIDER_ENV[provider],
+      source: await keySource(provider, lookup),
+    });
   }
   if (jsonMode(ctx)) {
     emit(ctx, { keys: rows });

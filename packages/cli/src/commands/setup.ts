@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as clack from '@clack/prompts';
 import { grantFor, HOOK_EVENTS, installHooks } from '@oortmem/claude-code';
 import {
+  DECIDE_VENDORS,
   localScope,
   recall,
   resolveHome,
@@ -21,7 +22,8 @@ import {
   hostConfigPath,
   type Host,
 } from '../connectors.js';
-import { PROVIDER_ENV, VENDORS, type Vendor } from '../keychain.js';
+import { decideSettingIn, keyLookup, shownVendors } from '../credentials.js';
+import { PROVIDER_ENV, type Vendor } from '../keychain.js';
 import { rememberFacts } from '../remember.js';
 import { emit, jsonMode, nested } from '../output.js';
 import { uiFor, type Ui } from '../ui.js';
@@ -122,6 +124,11 @@ const KEY_HELP: Record<Vendor, { label: string; url: string; needs: string }> = 
     label: 'Anthropic',
     url: 'https://platform.claude.com/settings/keys',
     needs: 'the memory writer (saving memories)',
+  },
+  nace: {
+    label: 'Nace.AI',
+    url: DECIDE_VENDORS.drex.keyUrl,
+    needs: 'the gate and reconcile decisions (saving memories)',
   },
 };
 
@@ -431,12 +438,14 @@ export async function setupCommand(
     // 2. Keys.
     p.step(2, 'Choose keys');
     const sources = new Map<Vendor, string>();
-    for (const provider of VENDORS) sources.set(provider, await keySource(provider, ctx));
-    const missing = VENDORS.filter((k) => sources.get(k) === 'missing');
-    const oortSource = await keySource('oort', ctx);
+    const lookup = keyLookup(ctx.io.env, ctx.keychain.read);
+    const vendors = await shownVendors(decideSettingIn(ctx.io.env), lookup);
+    for (const provider of vendors) sources.set(provider, await keySource(provider, lookup));
+    const missing = vendors.filter((k) => sources.get(k) === 'missing');
+    const oortSource = await keySource('oort', lookup);
     p.info(
       ui.kv([
-        ...VENDORS.map(
+        ...vendors.map(
           (k) =>
             [
               k,
