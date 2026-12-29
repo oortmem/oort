@@ -368,6 +368,36 @@ describe('sdk predictions: a purge that failed', () => {
   });
 });
 
+describe('sdk predictions: a judgment that keeps changing', () => {
+  it('sdk.predictions.a-withdraw-that-could-not-land-is-a-retryable-conflict', async () => {
+    const { createMemoryStore, localGrant, recordJudgment } = await import('@oortmem/core');
+    const { withdraw } = await import('./judge.js');
+    const { toOortError } = await import('./errors.js');
+    const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
+    const grant = localGrant({ ...scope, projectIds: [null] });
+    const store = createMemoryStore({ now: () => NOW });
+    const { memory } = await recordJudgment(
+      { subject: 'Post', verdict: 'rejected', reason: 'No source.', domain: 'content', by: 'ada' },
+      { store, grant, scope, now: NOW, via: 'sdk' },
+    );
+    const busy = {
+      ...store,
+      // As when another write always lands first.
+      upsertManyIfUnchanged: async () => ({ skipped: [memory.id] }),
+    };
+    const ctx = {
+      engine: { mode: 'local', store: busy },
+      principal: { grant },
+      judge: { role: 'expert', operator: 'grace' },
+      now: () => NOW,
+    };
+    const e = await withdraw(ctx as never, memory.id).then(() => undefined, toOortError);
+    expect(e).toMatchObject({ code: 'refused', reason: 'conflict', retryable: true });
+    expect(e?.message).toMatch(/judgment/);
+    expect((await store.get(grant, memory.id))?.judgment?.withdrawn).toBeUndefined();
+  });
+});
+
 describe('sdk predictions: an agent forget', () => {
   it('sdk.predictions.an-agent-forget-leaves-a-prediction-resolved-meanwhile', async () => {
     const { createMemoryStore, localGrant } = await import('@oortmem/core');

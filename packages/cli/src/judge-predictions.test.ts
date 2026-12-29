@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { DecisionController, Embedder } from '@oortmem/core';
+import {
+  purgeJudgment,
+  recordJudgment,
+  type DecisionController,
+  type Embedder,
+} from '@oortmem/core';
 import { livePredictionFixtures, makePrediction } from '@oortmem/core/store-conformance';
-import { data, fakeDecide, harness, type Harness } from '../test/helpers.js';
+import { data, failed, fakeDecide, harness, type Harness } from '../test/helpers.js';
 import { reserveAgentJudgment } from './judge-cap.js';
 import { localBackend } from './mcp.js';
 import { writeGrant } from './util.js';
@@ -182,6 +187,47 @@ describe('oort judge resolve', () => {
       expect(again.code).toBe(0);
       expect(data(again.io.stdout)).toMatchObject({ id: jid, changed: false, by: null });
       expect((await h.store.getPrediction!(grant, 'p1'))?.purged).toBeDefined();
+    },
+  );
+
+  it.each(['withdraw', 'purge', 'confirm'])(
+    'cli.judge-%s-does-not-claim-what-another-call-did-first',
+    async (command) => {
+      const h = judging();
+      const w = await h.wire(h.cwd);
+      const grant = writeGrant(w);
+      const input = { subject: 'Post', verdict: 'rejected', reason: 'No source.' };
+      const { memory } = await recordJudgment(
+        { ...input, domain: 'content', by: 'ada' },
+        { store: h.store, grant, scope: w.scope, via: 'mcp' },
+      );
+      // Someone else purges it just before this command writes.
+      const { upsert, upsertManyIfUnchanged: guarded } = h.store;
+      let landed = false;
+      const other = async () => {
+        if (landed) return;
+        landed = true;
+        await purgeJudgment(h.store, grant, memory, 'grace');
+      };
+      h.store.upsert = async (...a) => {
+        await other();
+        return upsert.apply(h.store, a);
+      };
+      h.store.upsertManyIfUnchanged = async (...a) => {
+        await other();
+        return guarded!.apply(h.store, a);
+      };
+      const r = await h.run(['judge', command, memory.id, '--yes', '--json']);
+      const left = (await h.store.get(grant, memory.id))?.judgment;
+      expect(left).toMatchObject({ withdrawn: { by: 'grace' }, purged: { by: 'grace' } });
+      if (command === 'confirm') {
+        expect(r.code).toBe(2);
+        failed(r, 'refused');
+      } else {
+        expect(r.code).toBe(0);
+        expect(data(r.io.stdout)).toMatchObject({ id: memory.id, changed: false, by: null });
+      }
+      expect(r.io.stderr).not.toMatch(/Withdrew|Purged|Confirmed/);
     },
   );
 
