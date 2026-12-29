@@ -51,6 +51,8 @@ import {
   type NeighbourOptions,
 } from './links.js';
 
+export { forgetDatesConformance } from './forget-dates-conformance.js';
+
 export const CONFORMANCE_DIMENSION = 4;
 
 /** A valid memory with test defaults; `id` is required, everything else overridable. */
