@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
+import { setAgentStar } from '@oortmem/core';
 import { tmpdir } from '../../test/helpers.js';
 import { fakeAdapters } from '../../test/helpers/sdk-fakes.js';
 import { AGENT_JUDGMENTS_PER_DAY, reserveAgentJudgment } from '../judge-cap.js';
@@ -294,6 +295,39 @@ describe('sdk predictions', () => {
     expect((await expert.judge.getPrediction(pid)).resolution?.agentRecorded).toBe(false);
     await expert.close();
     await agent.close();
+  });
+});
+
+describe('sdk predictions: a judgment the handle may not change', () => {
+  it('sdk.predictions.a-refused-withdraw-purges-nothing', async () => {
+    const root = tmpdir('oort-sdk-predictions-');
+    const home = path.join(root, 'home');
+    setAgentStar(home, 'cursor', true);
+    const options = {
+      mode: 'local' as const,
+      home,
+      env: { HOME: root, OORT_NO_KEYCHAIN: '1' },
+      judge: { role: 'expert' as const },
+    };
+    const deps = { adapters: fakeAdapters(), now: () => NOW };
+    const person = await createOortWith(options, deps as never);
+    // It reads the person's Planet and writes its own Star.
+    const star = await createOortWith({ ...options, agent: 'cursor' }, deps as never);
+    await seed(person);
+    const kept = (await person.judge.apply(item)).predictionId!;
+    const ids = (await person.judge.list()).judgments.map((j) => j.id);
+    for (const id of ids) {
+      await expect(star.judge.withdraw(id)).rejects.toMatchObject({
+        code: 'refused',
+        reason: 'scope-denied',
+      });
+    }
+    const p = await person.judge.getPrediction(kept);
+    expect(p).toMatchObject({ state: 'pending', item: { summary: item.summary } });
+    expect(await person.judge.resolve(kept, { verdict: 'approved', by: 'ada' })).toMatchObject({
+      changed: true,
+    });
+    expect((await person.judge.list()).judgments).toHaveLength(ids.length);
   });
 });
 

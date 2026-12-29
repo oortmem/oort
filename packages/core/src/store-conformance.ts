@@ -2627,6 +2627,31 @@ export function predictionsConformance(name: string, make: () => Promise<MemoryS
       expect((await store.purgePredictionsCiting!(TG, 'j1', 'grace', at)).purged).toEqual([]);
     });
 
+    it('predictions.purge-citing-needs-a-judgment-the-grant-may-change-or-one-that-is-gone', async () => {
+      const theirs = { orgId: 'other', customerId: 'c', agentId: 'a' };
+      const scope = localScope(undefined);
+      await store.upsert(TG, makeMemory({ id: 'j1', scope, type: 'judgment' }));
+      await s.putPrediction(TG, makePrediction({ id: 'mine', precedentIds: ['j1'] }));
+      await s.putPrediction(
+        other,
+        makePrediction({ id: 'theirs', scope: theirs, precedentIds: ['j1'] }),
+      );
+      const at = new Date('2026-11-16T12:00:00.000Z');
+      const purge = (g: Grant) => store.purgePredictionsCiting!(g, 'j1', 'grace', at);
+      // One who reads it but writes a Star of their own, and one who cannot see it.
+      const reader = principalGrant({ ...scope, agentId: 'cursor' }, { home: 'star' });
+      expect(await store.get(reader, 'j1')).not.toBeNull();
+      for (const g of [reader, other]) await expect(purge(g)).rejects.toBeInstanceOf(GrantError);
+      expect((await s.getPrediction(TG, 'mine'))?.purged).toBeUndefined();
+      expect((await s.getPrediction(other, 'theirs'))?.purged).toBeUndefined();
+      // Its own person reaches the predictions others wrote.
+      expect([...(await purge(TG)).purged].sort()).toEqual(['mine', 'theirs']);
+      // Gone, it guards nothing: what still cites it is an orphan.
+      await s.putPrediction(TG, makePrediction({ id: 'orphan', precedentIds: ['j1'] }));
+      await store.forget(TG, 'j1');
+      expect((await purge(reader)).purged).toEqual(['orphan']);
+    });
+
     it('predictions.prune-and-count-pending', async () => {
       const theirs = { orgId: 'other', customerId: 'c', agentId: 'a' };
       const resolution = {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { JudgeChoice, JudgeRequest, MemoryStore } from './adapters.js';
 import { forgetMemory } from './forget.js';
-import { localGrant } from './grant.js';
+import { addressed, planetOf } from './address.js';
+import { GrantError, localGrant } from './grant.js';
 import {
   confirmJudgment,
   evaluateJudgments,
@@ -1154,6 +1155,86 @@ describe('predictions: forget wins', () => {
       ).rejects.toMatchObject({ kind: 'purged' });
     },
   );
+
+  describe('a judgment the caller reads but may not change', () => {
+    const other: Scope = { orgId: 'local', customerId: 'other', agentId: 'cursor' };
+    const otherGrant = localGrant({ ...other, projectIds: [null] });
+    /** An agent that keeps its memories in its own Star: it reads the person's Planet. */
+    const reader = localGrant(
+      { ...SCOPE, agentId: 'cursor', projectIds: [null] },
+      { home: 'star' },
+    );
+    /** The three calls, as `grant`. A forget refuses by forgetting nothing. */
+    const calls = {
+      withdraw: (store: MemoryStore, m: Memory, grant = reader) =>
+        withdrawJudgment(store, grant, m, 'mallory', NOW),
+      purge: (store: MemoryStore, m: Memory, grant = reader) =>
+        purgeJudgment(store, grant, m, 'mallory', NOW),
+      forget: (store: MemoryStore, m: Memory, grant = reader) =>
+        forgetMemory({ store, now: NOW }, grant, m.id),
+    };
+    /** A judgment as `state`, with a prediction of the person's and one of a stranger's citing it. */
+    async function cited(state: 'current' | 'withdrawn' | 'purged') {
+      const { store, precedents } = await setup();
+      const { id } = precedents[0]!;
+      if (state === 'withdrawn') await withdrawJudgment(store, GRANT, precedents[0]!, 'grace', NOW);
+      if (state === 'purged') await purgeJudgment(store, GRANT, precedents[0]!, 'grace', NOW);
+      const keep = { item: { summary: 'their zanzibar item' }, domain: 'content' };
+      await store.putPrediction!(
+        GRANT,
+        makePrediction({ id: 'mine', scope: SCOPE, precedentIds: [id], ...keep }),
+      );
+      await store.putPrediction!(
+        otherGrant,
+        makePrediction({ id: 'theirs', scope: other, precedentIds: [id], ...keep }),
+      );
+      return { store, m: (await store.get(GRANT, id))! };
+    }
+    async function untouched(store: MemoryStore) {
+      const input = { verdict: 'approved', by: 'ada' };
+      for (const [id, grant, scope] of [
+        ['mine', GRANT, SCOPE],
+        ['theirs', otherGrant, other],
+      ] as const) {
+        expect(words(await store.getPrediction!(grant, id)), id).toMatch(/zanzibar/);
+        const r = await resolvePrediction(id, input, { ...resolveDeps(store), grant, scope });
+        expect(r.changed, id).toBe(true);
+      }
+    }
+
+    for (const state of ['current', 'withdrawn', 'purged'] as const) {
+      it.each(Object.keys(calls) as (keyof typeof calls)[])(
+        `prediction.a-refused-%s-of-a-${state}-judgment-purges-nothing`,
+        async (how) => {
+          const { store, m } = await cited(state);
+          const before = JSON.stringify(m);
+          expect(await store.get(reader, m.id)).not.toBeNull();
+          if (how === 'forget') {
+            expect(await calls.forget(store, m)).toMatchObject({ forgotten: null });
+          } else {
+            await expect(calls[how](store, m)).rejects.toBeInstanceOf(GrantError);
+          }
+          expect(JSON.stringify(await store.get(GRANT, m.id))).toBe(before);
+          await untouched(store);
+        },
+      );
+    }
+
+    it.each(['withdraw', 'purge'] as const)(
+      'prediction.a-%s-goes-by-the-stored-judgment-not-the-copy-passed-in',
+      async (how) => {
+        const { store, m } = await cited('current');
+        // Each copy names its caller's own node. One of them reads the row, one does not see it.
+        const star = { level: 'agent', orgId: 'local', agentId: 'cursor' } as const;
+        await expect(
+          calls[how](store, { ...m, ...addressed(star, { agentId: 'cursor' }) }),
+        ).rejects.toBeInstanceOf(GrantError);
+        const theirs = { ...m, ...addressed(planetOf(other), { agentId: 'cursor' }) };
+        expect(await calls[how](store, theirs, otherGrant)).toBe(false);
+        await untouched(store);
+      },
+    );
+  });
 
   it('prediction.forgetting-a-precedent-or-the-item-leaves-no-text', async () => {
     const { store, deps, precedents, item } = await setup();
