@@ -604,7 +604,9 @@ function correctedValidity(
   const own = carriedInterval(m.source.decisions);
   let start = m.validFrom;
   let isOwnStart = statedBounds(m, 'validFrom').includes(start);
-  if (!isOwnStart && start === was.validFrom) start = to.validFrom;
+  // The prior's, as it is or moved back before an end this one states.
+  const taken = [was.validFrom, startBefore(was.validFrom, m.validTo)];
+  if (!isOwnStart && taken.includes(start)) start = to.validFrom;
   else if (!isOwnStart && own.validFrom !== undefined && dayBefore(m, [...ends.keys()])) {
     // Moved back before the end it took.
     start = own.validFrom;
@@ -677,16 +679,18 @@ async function redateAround(
   grant: Grant,
   was: Memory,
   to: Memory,
-  gone: string,
+  gone: Memory,
   now: Date,
 ): Promise<ForgetOutcome['notRewritten']> {
   const kept: ForgetOutcome['notRewritten'] = [];
   /** The end a text gave `m`: its own, or that of what it corrects. Null for the forgotten one's. */
   const statedEnd = async (m: Memory): Promise<string | null> => {
     let x: Memory | null = m;
-    for (let n = 0; x !== null && x.id !== gone && n <= MAX_CHAIN; n++) {
+    for (let n = 0; x !== null && x.id !== gone.id && n <= MAX_CHAIN; n++) {
       const { validTo } = carriedInterval(x.source.decisions);
       if (validTo !== undefined) return validTo;
+      // Linked past the forgotten one by now: it corrects what that did only if it corrected that.
+      if (x.id === gone.supersededBy && gone.endReason !== 'corrected') break;
       x = x.supersedes === null ? null : await store.get(grant, x.supersedes);
       if (x?.endReason !== 'corrected') break;
     }
@@ -1020,7 +1024,7 @@ export async function forgetMemory(
   for (const { was, to } of moved) {
     const at = was.id === id ? to : ((await store.get(grant, was.id)) ?? to);
     // Linked past the forgotten one: it is about to go, so nothing is written to it.
-    for (const x of await redateAround(store, grant, relinked(was), at, id, now)) {
+    for (const x of await redateAround(store, grant, relinked(was), at, target, now)) {
       if (!outcome.notRewritten.some((n) => n.id === x.id)) outcome.notRewritten.push(x);
     }
   }
