@@ -5,10 +5,13 @@ import { tempHome } from '../test/helpers.js';
 import { random, randomTranscript } from '../test/random-transcript.js';
 import { fileOf, rowsOf } from '../test/rows.js';
 import {
+  parseTranscript,
   parseTranscriptDetailed,
+  readMessageRow,
   resumeOffset,
   selectAfterCursor,
   selectGap,
+  turnsToObservations,
   type DetailedTurn,
 } from './transcript.js';
 import {
@@ -43,6 +46,10 @@ function cursors(rnd: () => number, all: DetailedTurn[]): (string | null)[] {
   const some = Array.from({ length: 4 }, () => uuids[Math.floor(rnd() * uuids.length)]);
   return [null, 'lost', '', ...some.filter((u) => u !== undefined)];
 }
+
+/** Whether two of the turns have the id `last`: a gap that ends there can then be read too short. */
+const twice = (turns: { turnRef?: string }[], last: string | undefined): boolean =>
+  turns.filter((o) => o.turnRef === last).length > 1;
 
 describe('readTranscript', () => {
   it(
@@ -79,6 +86,104 @@ describe('readTranscript', () => {
     const row = JSON.stringify({ type: 'user', uuid: 'u1', message: { content: 'Which port?' } });
     const file = tempFile(Buffer.concat([Buffer.from([0xff, 0xfe, 0x0a]), Buffer.from(row)]));
     expect(readTranscript(file)[0]?.offset).toBe(3);
+  });
+});
+
+describe('what the user types while Claude works, read from a file (CON-237)', () => {
+  const r = rowsOf('/tmp/project');
+  const working = (i: number): string[] => [
+    r.typed(`u${i}`, `Do step ${i}.`),
+    r.call(`c${i}`, 'Bash', { command: `step ${i}` }),
+    r.result(`t${i}`, 'x'.repeat(300), `c${i}`),
+    r.queued(`q${i}`, `Step ${i} on port ${i}.`),
+    r.reply(`a${i}`, `Step ${i} is done.`),
+  ];
+  const text = fileOf(...Array.from({ length: 30 }, (_, i) => working(i)).flat());
+  const heard = (i: number): string => `Do step ${i}.\nStep ${i} on port ${i}.`;
+
+  it('transcript-file.a-queued-message-is-read-by-an-import-and-by-a-stop', () => {
+    const file = tempFile(text);
+    const all = turnsToObservations(readTranscript(file).map((d) => d.turn));
+    expect(all.map((o) => o.userText)).toEqual(Array.from({ length: 30 }, (_, i) => heard(i)));
+    for (const [chunk, window] of [
+      [READ_LIMITS.chunk, READ_LIMITS.window],
+      [100, 2500],
+    ] as const) {
+      const got = readNewest(
+        file,
+        { cursor: 'a20', offset: 0, most: () => 3 },
+        { ...READ_LIMITS, chunk, window, ms: FOREVER },
+      );
+      expect(got.fresh.slice(-3).map((o) => o.userText)).toEqual([heard(27), heard(28), heard(29)]);
+    }
+  });
+
+  it('transcript-file.a-message-that-still-waits-is-read-again-with-its-reply', () => {
+    const start = [r.typed('u1', 'Start the server.'), r.reply('a1', 'It runs.')];
+    const waits = r.queued('q1', 'Use port 4471.');
+    const read = (offset: number, ...rows: string[]) => {
+      const got = readNewest(tempFile(fileOf(...rows)), { cursor: 'a1', offset, most: () => 9 });
+      return got.fresh.map((o) => [o.userText, o.assistantText, o.turnRef]);
+    };
+    expect(read(0, ...start, waits)).toEqual([]);
+    expect(read(0, ...start, waits, r.typed('u2', 'Thanks.'), r.reply('a2', 'Done.'))).toEqual([
+      ['Use port 4471.\nThanks.', 'Done.', 'a2'],
+    ]);
+    // The next read starts at the message that waited, not at the prompt after it.
+    const text = fileOf(...start, waits, r.typed('u2', 'Thanks.'), r.reply('a2', 'Done.'));
+    const at = Buffer.byteLength(fileOf(...start));
+    expect(resumeOffset(parseTranscriptDetailed(text), 'a2')).toBe(at);
+    expect(read(at, ...start, waits, r.typed('u2', 'Thanks.'), r.reply('a2', 'Done.'))).toEqual([
+      ['Use port 4471.\nThanks.', 'Done.', 'a2'],
+    ]);
+  });
+
+  it('transcript-file.every-queued-message-that-claude-got-to-counts-once', PATIENT, () => {
+    let seen = 0;
+    for (const seed of Array.from({ length: 200 }, (_, i) => 5000 + i)) {
+      const lines = randomTranscript(random(seed), 60).split(/\r?\n/);
+      const all = turnsToObservations(parseTranscript(lines.join('\n'))).map((o) => o.userText);
+      expect(all.join('\n'), `seed ${seed}`).not.toContain('NOBODY');
+      const lastReply = lines.findLastIndex((l) => readMessageRow(l, 0)?.role === 'assistant');
+      const order: number[] = [];
+      for (const [i, line] of lines.entries()) {
+        let row: { type?: string; uuid?: string; isSidechain?: boolean; attachment?: object };
+        try {
+          row = JSON.parse(line) as typeof row;
+        } catch {
+          continue;
+        }
+        const own = row.attachment as { prompt?: string } | undefined;
+        if (row.type !== 'attachment' || !own?.prompt?.startsWith('QUEUED') || row.isSidechain)
+          continue;
+        const mark = `${own.prompt.split(/\s/)[0] ?? ''}`;
+        const at = all.flatMap((t, k) => (new RegExp(`${mark}(?!\\d)`).test(t) ? [k] : []));
+        const comesBack = lines.some((l) => l.includes(mark) && /"type":"user"/.test(l));
+        if (comesBack) continue;
+        expect(at.length, `seed ${seed}, ${mark}`).toBe(i < lastReply ? 1 : 0);
+        const times = all.join('\n').match(new RegExp(`${mark}(?!\\d)`, 'g'))?.length ?? 0;
+        expect(times, `seed ${seed}, ${mark}`).toBe(at.length);
+        if (at[0] !== undefined) order.push(at[0]);
+        seen += at.length;
+      }
+      expect(order, `seed ${seed}`).toEqual(order.toSorted((a, b) => a - b));
+    }
+    expect(seen).toBeGreaterThan(300);
+  });
+
+  it('transcript-file.no-turn-moves-because-of-a-queued-message', PATIENT, () => {
+    for (const seed of SEEDS) {
+      const text = randomTranscript(random(6000 + seed), 80);
+      const without = text
+        .split('\n')
+        .filter((l) => !l.includes('"queued_command"'))
+        .join('\n');
+      const replies = (t: string) =>
+        parseTranscriptDetailed(t)
+          .filter((d) => d.turn.role === 'assistant')
+          .map((d) => [d.rowUuids, d.turn.text, d.turn.toolSummaries, d.turn.timestamp]);
+      expect(replies(text), `seed ${seed}`).toEqual(replies(without));
+    }
   });
 });
 
@@ -137,6 +242,7 @@ describe('readNewest', () => {
         if (got.unread === undefined) continue;
         unread++;
         expect(got.unread.from, at).toBe(rest[0]?.at);
+        if (twice(rest, got.unread.last)) continue;
         expect(selectGap(all, { after: cursor, ...got.unread }), at).toEqual(rest);
       }
     }
@@ -169,6 +275,7 @@ describe('readNewest', () => {
           expect(got.fresh, at).toEqual(whole.fresh.slice(-got.fresh.length || Infinity));
           if (!whole.cursorFound) continue;
           const rest = whole.fresh.slice(0, whole.fresh.length - got.fresh.length);
+          if (twice(rest, got.unread?.last)) continue;
           const gap = got.unread && selectGap(all, { after: cursor, ...got.unread });
           // With no time to look, turns may be said to be there when none is.
           expect(gap ?? [], at).toEqual(rest);

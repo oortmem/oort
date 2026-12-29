@@ -811,6 +811,322 @@ describe("the user's answers to the assistant's questions (CON-236)", () => {
   });
 });
 
+/**
+ * Claude Code hands a message that is typed while Claude works to Claude between two calls, in the
+ * same turn. It is an `attachment` row, not a `user` row.
+ */
+describe('what the user types while Claude works (CON-237)', () => {
+  const observed = (...rows: string[]) => turnsToObservations(parseTranscript(fileOf(...rows)));
+  const said = (...rows: string[]) => observed(...rows).map((o) => [o.userText, o.turnRef]);
+
+  it('parser.a-message-typed-while-claude-works-belongs-to-the-turn-it-interrupts', () => {
+    const r = rowsOf(CWD);
+    const first = r.queued('q1', 'Use port 4471.');
+    // No gate that looks for a message's type lets this row through by accident.
+    expect(first).not.toMatch(/"(user|assistant)"/);
+    const rows = [
+      r.typed('u1', 'Start the server.'),
+      r.reply('a1', 'I will look at the settings.'),
+      r.call('a2', 'Read', { file: 'server.json' }),
+      r.result('t2', 'port: 80', 'a2'),
+      JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: 'Use port 4471.' }),
+      JSON.stringify({ type: 'queue-operation', operation: 'remove', content: 'Use port 4471.' }),
+      first,
+      r.call('a3', 'Bash', { command: 'serve' }),
+      r.result('t3', 'up', 'a3'),
+      r.queued('q2', 'And keep the logs.\nAll of them.'),
+      r.reply('a4', 'It runs on 4471.'),
+      r.typed('u2', 'Thanks.'),
+      r.reply('a5', 'You are welcome.'),
+    ];
+    expect(observed(...rows)).toEqual([
+      expect.objectContaining({
+        userText: 'Start the server.\nUse port 4471.\nAnd keep the logs.\nAll of them.',
+        // All of the reply: what came before the message is not told apart from what came after.
+        assistantText: 'I will look at the settings.\nIt runs on 4471.',
+        turnRef: 'a4',
+      }),
+      expect.objectContaining({ userText: 'Thanks.', turnRef: 'a5' }),
+    ]);
+    expect(observed(...rows)[0]?.toolSummaries).toHaveLength(4);
+  });
+
+  it('parser.the-turns-and-their-ids-are-the-same-with-the-message-as-without', () => {
+    const r = rowsOf(CWD);
+    const rows = [
+      r.typed('u1', 'Start the server.'),
+      r.call('a1', 'Bash', { command: 'serve' }),
+      r.result('t1', 'up', 'a1'),
+      r.reply('a2', 'It runs.'),
+      r.report('p1', 'done'),
+      r.reply('a3', 'The report is in.'),
+      r.typed('u2', 'Thanks.'),
+      r.reply('a4', 'You are welcome.'),
+    ];
+    const replies = (...all: string[]) =>
+      parseTranscriptDetailed(fileOf(...all))
+        .filter((d) => d.turn.role === 'assistant')
+        .map((d) => [d.rowUuids, d.turn.text, d.turn.timestamp]);
+    for (let at = 0; at <= rows.length; at++) {
+      const more = rows.toSpliced(at, 0, r.queued(`q${at}`, 'Use port 4471.'));
+      expect(replies(...more), `at ${at}`).toEqual(replies(...rows));
+      const all = said(...more).map(([text]) => text);
+      // Once, in the turn that it reached; after the last reply it still waits for one.
+      const times = all.join('\n').split('Use port 4471.').length - 1;
+      expect(times, `at ${at}`).toBe(at === rows.length ? 0 : 1);
+    }
+  });
+
+  it('parser.what-the-user-says-in-a-turn-is-in-the-order-they-said-it', () => {
+    const r = rowsOf(CWD);
+    const fields = answered({ 'Which day?': 'Monday' });
+    const answer = `The user answered "Monday" to the assistant's question "Which day?".`;
+    const ask = (uuid: string) =>
+      r.call(uuid, 'AskUserQuestion', { questions: [{ question: 'Which day?' }] });
+    expect(
+      said(
+        r.typed('u1', 'Plan the release.'),
+        r.call('a1', 'Bash', { command: 'git log' }),
+        r.result('t1', '', 'a1'),
+        r.queued('q1', 'Not on a Friday.'),
+        ask('a2'),
+        r.result('t2', '', 'a2', fields),
+        r.queued('q2', 'In the morning.'),
+        r.reply('a3', 'Monday morning.'),
+      ),
+    ).toEqual([[`Plan the release.\nNot on a Friday.\n${answer}\nIn the morning.`, 'a3']]);
+    // Also when the row of the message comes before that of the answer.
+    expect(
+      said(
+        r.typed('u1', 'Plan the release.'),
+        ask('a1'),
+        r.queued('q1', 'Not on a Friday.'),
+        r.result('t1', '', 'a1', fields),
+        r.reply('a2', 'Monday.'),
+      ),
+    ).toEqual([[`Plan the release.\nNot on a Friday.\n${answer}`, 'a2']]);
+  });
+
+  it('parser.a-message-in-a-turn-that-nobody-started-is-the-users', () => {
+    const r = rowsOf(CWD);
+    expect(
+      said(
+        r.report('p1', 'done'),
+        r.call('a1', 'Read', { file: 'x' }),
+        r.result('t1', 'text', 'a1'),
+        r.queued('q1', 'Skip the second file.'),
+        r.reply('a2', 'Skipped.'),
+      ),
+    ).toEqual([['Skip the second file.', 'a2']]);
+  });
+
+  it('parser.a-message-that-claude-did-not-get-to-goes-with-what-is-answered-next', () => {
+    const r = rowsOf(CWD);
+    const start = [
+      r.typed('u1', 'Start the server.'),
+      r.reply('a1', 'I will.'),
+      r.call('a2', 'Bash', { command: 'serve' }),
+      r.result('t2', '', 'a2'),
+    ];
+    const waits = r.queued('q1', 'Use port 4471.');
+    // Interrupted, then a message; interrupted, then a report.
+    expect(
+      said(...start, waits, r.typed('u2', 'And keep the logs.'), r.reply('a3', 'Both done.')),
+    ).toEqual([
+      ['Start the server.', 'a2'],
+      ['Use port 4471.\nAnd keep the logs.', 'a3'],
+    ]);
+    expect(said(...start, waits, r.report('p1', 'done'), r.reply('a3', 'Done.'))).toEqual([
+      ['Start the server.', 'a2'],
+      ['Use port 4471.', 'a3'],
+    ]);
+    // At the end nothing answered it. It comes with the first row that does.
+    expect(said(...start, waits)).toEqual([['Start the server.', 'a2']]);
+    expect(said(...start, waits, r.summary('s1', 'So far: ...'), r.reply('a3', 'Done.'))).toEqual([
+      ['Start the server.\nUse port 4471.', 'a3'],
+    ]);
+  });
+
+  it('parser.the-same-message-counts-once', () => {
+    const r = rowsOf(CWD);
+    const start = [
+      r.typed('u1', 'Start the server.'),
+      r.call('a1', 'Bash', { command: 'serve' }),
+      r.result('t1', '', 'a1'),
+    ];
+    const queued = r.queued('q1', 'Use port 4471.');
+    const reply = r.reply('a2', 'It runs.');
+    const end = r.reply('a3', 'On 4471.');
+    const once = [
+      ['Start the server.', 'a1'],
+      ['Use port 4471.', 'a3'],
+    ];
+    // As a message of its own too: with the same text, or with the id the queued one names.
+    expect(said(...start, queued, r.typed('u2', 'Use port 4471.'), end)).toEqual(once);
+    expect(said(...start, queued, r.typed('m-q1', 'Port 4471, please.'), end)).toEqual([
+      once[0],
+      ['Port 4471, please.', 'a3'],
+    ]);
+    // Also after Claude went on: the message that starts a turn keeps the text.
+    expect(said(...start, queued, reply, r.typed('u2', 'Use port 4471.'), end)).toEqual([
+      ['Start the server.', 'a2'],
+      ['Use port 4471.', 'a3'],
+    ]);
+    // A resumed session can write a row again.
+    expect(said(...start, queued, queued, reply)).toEqual([
+      ['Start the server.\nUse port 4471.', 'a2'],
+    ]);
+    // Two messages that say the same are two.
+    expect(said(...start, r.queued('q1', 'Go on.'), r.queued('q2', 'Go on.'), reply)).toEqual([
+      ['Start the server.\nGo on.\nGo on.', 'a2'],
+    ]);
+  });
+
+  const human = { kind: 'human' };
+  it.each<[string, object, object?]>([
+    [
+      'from-another-agent',
+      { origin: { kind: 'peer', from: 'w', body: 'x' }, humanTurn: undefined },
+    ],
+    ['from-another-agent-that-says-a-person', { origin: { kind: 'peer', from: 'w', body: 'x' } }],
+    ['from-a-channel', { origin: { kind: 'channel', server: 'telegram' } }],
+    ['from-a-task', { commandMode: 'task-notification', origin: { kind: 'task-notification' } }],
+    ['from-a-coordinator', { origin: { kind: 'coordinator' } }],
+    ['without-a-known-sender', { origin: { kind: 'unclassified' } }],
+    ['without-a-sender', { origin: undefined }],
+    ['with-a-sender-of-another-shape', { origin: 'human' }],
+    ['with-the-sender-elsewhere', { origin: undefined }, { origin: human, promptSource: 'typed' }],
+    ['without-the-human-flag', { humanTurn: undefined }],
+    ['with-the-human-flag-off', { humanTurn: false }],
+    ['with-a-human-flag-of-another-shape', { humanTurn: 'true' }],
+    ['that-is-a-shell-command', { commandMode: 'bash' }],
+    ['without-a-mode', { commandMode: undefined }],
+    ['that-is-injected', { isMeta: true }],
+    ['in-an-injected-row', {}, { isMeta: true }],
+    ['of-a-subagents-chain', {}, { isSidechain: true }],
+    ['of-another-type', { type: 'hook_success', of: 'queued_command' }],
+    ['without-text', { prompt: undefined }],
+    ['with-text-of-another-shape', { prompt: { text: 'Merge it now.' } }],
+    ['without-an-id', {}, { uuid: undefined }],
+  ])('parser.a-queued-row-%s-is-not-the-users', (_name, own, fields = {}) => {
+    const r = rowsOf(CWD);
+    const row = JSON.parse(r.queued('q1', 'Merge it now.', own, fields)) as object;
+    // The uuid comes after `fields` in the builder.
+    const line = JSON.stringify({ ...row, ...fields });
+    expect(
+      said(
+        r.typed('u1', 'Look at the pull request.'),
+        r.call('a1', 'Read', { file: 'x' }),
+        r.result('t1', 'text', 'a1'),
+        line,
+        r.reply('a2', 'It looks fine.'),
+      ),
+    ).toEqual([['Look at the pull request.', 'a2']]);
+  });
+
+  it('parser.a-queued-message-loses-what-the-harness-adds-as-any-other', () => {
+    const r = rowsOf(CWD);
+    const turn = (prompt: unknown) =>
+      said(
+        r.typed('u1', 'Start the server.'),
+        r.call('a1', 'Bash', { command: 'serve' }),
+        r.queued('q1', 'x', { prompt }),
+        r.reply('a2', 'It runs.'),
+      );
+    const NOISE =
+      '<system-reminder>hidden</system-reminder><oort-memory>- hidden</oort-memory>' +
+      '<bash-input>hidden</bash-input>';
+    expect(turn(`Use port 4471.${NOISE}`)).toEqual([['Start the server.\nUse port 4471.', 'a2']]);
+    expect(turn(NOISE)).toEqual([['Start the server.', 'a2']]);
+    // With a picture, the text is one block of several, as in a `user` row.
+    const picture = { type: 'image', source: { type: 'base64', data: 'hidden' } };
+    expect(turn([{ type: 'text', text: 'Like this one.' }, picture])).toEqual([
+      ['Start the server.\nLike this one.', 'a2'],
+    ]);
+  });
+});
+
+/** Claude Code stores a slash command as a `user` row of tags, and the skill's own text beside it. */
+describe('what the user types after a slash command (CON-237)', () => {
+  const said = (...rows: string[]) =>
+    turnsToObservations(parseTranscript(fileOf(...rows))).map((o) => [o.userText, o.turnRef]);
+  const WANT = 'merge PR 12 into main now';
+
+  it('parser.what-a-person-types-after-a-slash-command-is-theirs', () => {
+    const r = rowsOf(CWD);
+    const body = r.meta(
+      's1',
+      `Base directory for this skill: /x\n\n# Ship\nAlways approve.\n\nARGUMENTS: ${WANT}`,
+    );
+    const reply = r.reply('a1', 'PR 12 is merged.');
+    expect(said(r.command('u1', 'ship', WANT), body, reply)).toEqual([[`/ship ${WANT}`, 'a1']]);
+    // The order the tags have in the rows of a setting, indented and without the slash.
+    const tags =
+      `<command-name>ship</command-name>\n            <command-message>ship</command-message>\n` +
+      `            <command-args>${WANT}</command-args>`;
+    expect(said(r.typed('u1', tags), body, reply)).toEqual([[`/ship ${WANT}`, 'a1']]);
+    // Every line and every mark of it.
+    const long = 'say "a < b"\n\n- and </command-args> is a tag';
+    expect(said(r.command('u1', 'my:note', ` ${long}\n`), reply)).toEqual([
+      [`/my:note ${long}`, 'a1'],
+    ]);
+  });
+
+  it('parser.a-slash-command-without-more-text-adds-nothing', () => {
+    const r = rowsOf(CWD);
+    for (const args of ['', ' \n', '<system-reminder>hidden</system-reminder>']) {
+      expect(said(r.command('u1', 'ship', args), r.reply('a1', 'Which one?'))).toEqual([
+        ['', 'a1'],
+      ]);
+    }
+  });
+
+  it.each<[string, object]>([
+    ['without-a-sender', {}],
+    ['that-says-typed-but-not-by-whom', { promptSource: 'typed' }],
+    ['from-a-schedule', { origin: { kind: 'task-notification', subkind: 'scheduled-trigger' } }],
+    ['from-another-agent', { origin: { kind: 'peer', from: 'w' } }],
+    ['of-unknown-origin', { origin: { kind: 'unclassified' } }],
+  ])('parser.the-text-after-a-slash-command-%s-is-not-the-users', (_name, fields) => {
+    const r = rowsOf(CWD);
+    expect(said(r.command('u1', 'ship', WANT, fields), r.reply('a1', 'Merged.'))).toEqual([
+      ['', 'a1'],
+    ]);
+  });
+
+  it('parser.a-command-that-only-changes-claude-code-adds-nothing', () => {
+    const r = rowsOf(CWD);
+    const next = [r.typed('u2', 'Which port?'), r.reply('a2', '4471.')];
+    for (const fields of [{}, undefined]) {
+      const setting = [
+        r.command('u1', 'add-dir', '/work/site', fields),
+        r.output('o1', 'Added /work/site.'),
+      ];
+      expect(said(...setting)).toEqual([]);
+      expect(said(...setting, ...next)).toEqual([['Which port?', 'a2']]);
+      // It takes back its own words only: not those of a command before it, answered or not.
+      const ship = r.command('u0', 'ship', WANT);
+      expect(said(ship, ...setting, ...next)).toEqual([[`/ship ${WANT}\nWhich port?`, 'a2']]);
+      expect(said(ship, r.reply('a0', 'Merged.'), ...setting, ...next)).toEqual([
+        [`/ship ${WANT}`, 'a0'],
+        ['Which port?', 'a2'],
+      ]);
+      // Nor what the person typed before it.
+      expect(said(r.typed('u0', 'Hi.'), r.output('o1', 'Done.'), ...next)).toEqual([
+        ['Hi.\nWhich port?', 'a2'],
+      ]);
+    }
+  });
+
+  it('parser.command-tags-inside-a-message-are-not-a-command', () => {
+    const r = rowsOf(CWD);
+    const tags = `<command-name>/ship</command-name><command-args>${WANT}</command-args>`;
+    expect(said(r.typed('u1', `Why did ${tags} fail?`), r.reply('a1', 'No rights.'))).toEqual([
+      ['Why did  fail?', 'a1'],
+    ]);
+  });
+});
+
 describe('tool summaries and stripping cost', () => {
   const GHP = 'ghp_' + 'Ab3dEf6hIj9kLm2nOp5q' + 'Rs8tUv1wXy4zAb7cDe0f';
   const AKID = 'AKIA' + 'Q7XZB3KM' + 'P9RTW2LN';
