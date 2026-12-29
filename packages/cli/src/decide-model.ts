@@ -5,8 +5,8 @@ import { DECIDE_VENDORS, writePrivateFile } from '@oortmem/core';
 /**
  * Whether Drex's answers come from the model Oort asks for (CON-216). Nace.AI answers for a retired
  * model with a newer one and names it in the reply, and Oort's cut-off for saving a turn holds for
- * one model only. So only the reply that the cut-off is applied to counts, whether a turn is worth
- * keeping. Saving asks that anyway, so this costs no request.
+ * one model only. So only the reply that says whether a turn is worth keeping counts. Saving asks
+ * that anyway, so this costs no request.
  *
  * `decide-model.json` in the Oort home is written when another model gives that reply, and removed
  * when the model asked for does. It is shared by all that saves there: the hooks, the commands,
@@ -47,7 +47,10 @@ export function otherModel(home: string): OtherModel | undefined {
   }
 }
 
-/** Notes which model said whether a turn is worth keeping. Never throws: the turn is saved whether or not this is kept. */
+/**
+ * Notes which model said whether a turn is worth keeping. Never throws: the turn is saved whether or
+ * not this is kept.
+ */
 export function noteModel(home: string, answered: string): OtherModel | undefined {
   const asked = DREX.transport.model;
   const known = answered === asked ? undefined : otherModel(home);
