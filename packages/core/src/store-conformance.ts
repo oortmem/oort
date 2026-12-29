@@ -32,7 +32,6 @@ import { isCurrent, type Decision, type Memory, type Scope } from './model.js';
 import type { NearQuery, Place, SpatialFilter } from './place.js';
 import type { Occurrence } from './event-time.js';
 import type { Feedback } from './feedback.js';
-import { forgetMemory } from './forget.js';
 import {
   confirmJudgment,
   labelOrigin,
