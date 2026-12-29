@@ -460,21 +460,28 @@ type Dates = Validity & Partial<Pick<Memory, 'endReason'>>;
 const holdsAt = (v: Validity, t: number): boolean =>
   Date.parse(v.validFrom) <= t && (v.validTo === null || t < Date.parse(v.validTo));
 
+/** The time a memory that held at no time is given, in ms: `oort import` reads none that has 0. */
+const NO_TIME = 1;
+
+/** Whether a memory held at no time: `staysEnded` gave it none, or it ended where it starts. */
+const neverHeld = (v: Validity): boolean =>
+  v.validTo !== null && Date.parse(v.validTo) - Date.parse(v.validFrom) <= NO_TIME;
+
 /**
  * `next` in place of `was`, for a forget at `now` that took a date away: it never makes a memory
  * hold that did not. One that would hold again stays ended, but not on the day that is forgotten:
  * from when it was said (`said`) if it had ended by then, or was still to begin, else from the
- * forget. One that had ended when it was said is given no time it held (its start is a
- * millisecond before): on which days it did is not known, and `oort import` reads no memory that
- * ends where it starts.
+ * forget. Those two are given no time they held (`neverHeld`): the first did on days that are not
+ * known any more, the second never did.
  */
 function staysEnded(was: Validity, next: Validity, said: number, now: number): Validity {
   if (holdsAt(was, now) || !holdsAt(next, now)) return next;
   const old = Date.parse(was.validTo ?? '');
   const start = Date.parse(next.validFrom);
   const end = Math.max(old > said && old <= now ? now : Math.min(said, now), start);
+  const waited = Date.parse(was.validFrom) > now;
   return {
-    validFrom: start < end ? next.validFrom : new Date(end - 1).toISOString(),
+    validFrom: start < end && !waited ? next.validFrom : new Date(end - NO_TIME).toISOString(),
     validTo: new Date(end).toISOString(),
   };
 }
@@ -610,7 +617,8 @@ interface Change {
 /**
  * The validity of a correction whose prior went from `was` to `to`. It took each bound its own
  * text does not set from the prior (`observe`'s CORRECT), and the start too when the prior was
- * current and its own still ahead. What it still has as it took it becomes the prior's new one.
+ * current and its own still ahead. What it still has as it took it becomes the prior's new one,
+ * but one that took no end gets none: an end that only the prior's new text shows did not end it.
  * `end` is the end a text gives it now, `next` where the fact that superseded it starts, and
  * `after` where the next one that keeps a start does (`redateAround`).
  */
@@ -633,7 +641,7 @@ function correctedValidity(
     start = own.validFrom;
     isOwnStart = true;
   }
-  const took = own.validTo === undefined && ends.has(m.validTo);
+  const took = own.validTo === undefined && m.validTo !== null && ends.has(m.validTo);
   const isStated = took || (m.validTo !== null && m.validTo === own.validTo);
   let until = isSuperseded(m) && !isStated ? null : m.validTo;
   if (took && !isOwnStart) until = ends.get(m.validTo) ?? null;
@@ -645,9 +653,9 @@ function correctedValidity(
 /**
  * The validity of a memory whose successor `was` now starts at `to`, when it was closed where that
  * started, or did before a refine. As `observe` closes it (`closedBy`), it ends where the next one
- * after it starts (`after`). One that had ended, or that nothing follows any more (null), ends
- * where the successor now starts; at `end` when it held and that change was still ahead, so it
- * went with its date (`asItHeld`).
+ * after it starts (`after`). With none (null), or when it had ended, it ends where the successor
+ * now starts. But when that change was still ahead, it went with its date, and only `end` ends the
+ * one before: one that held still does (`asItHeld`), and one still to begin still is.
  */
 function closedValidity(
   m: Memory,
@@ -660,6 +668,9 @@ function closedValidity(
   if (m.validTo === null) return m;
   if (![was.validFrom, ...statedBounds(was, 'validFrom')].includes(m.validTo)) return m;
   if (ownBounds(m, 'validTo', rewriteTurnOf(m)).includes(m.validTo)) return m;
+  if (after === null && m.expiredAt === null && Date.parse(m.validFrom) > now.getTime()) {
+    return { validFrom: m.validFrom, validTo: endAfter(m.validFrom, end), endReason: null };
+  }
   const next = { validFrom: m.validFrom, validTo: closedBy(m.validFrom, end, after ?? to) };
   return asItHeld(m, next, end, after, now);
 }
@@ -722,25 +733,27 @@ async function redateAround(
     }
     return null;
   };
-  /** Whether `x` starts where it does by its own text: one that could not be changed can still have
-   *  the start it took from the forgotten one. */
-  const hasOwnStart = (x: Memory): boolean =>
-    ![gone.validFrom, ...statedBounds(gone, 'validFrom')].includes(x.validFrom) ||
-    statedBounds(x, 'validFrom').includes(x.validFrom);
+  const goneStarts = [gone.validFrom, ...statedBounds(gone, 'validFrom')];
   /**
    * Where the next one after `m` starts, once linked past the forgotten one; null when none does,
-   * or when `m` had ended. A corrected one is passed over, and so is one that was still to begin
-   * and lost its start: it went to the history with the forgotten text.
+   * or when `m` had ended. Passed over are a corrected one, one that never held (with this forget
+   * or an earlier one it lost its start), and one that could not be changed and still has the start
+   * it took from the forgotten one. That start counts when its own text states it, or that of a
+   * corrected one it can have taken it from.
    */
   const nextStart = async (m: Memory): Promise<string | null> => {
     const t = now.getTime();
     if (m.validTo === null || m.expiredAt !== null || Date.parse(m.validTo) <= t) return null;
+    const stated: string[] = [];
     let x: Memory | null = m;
     for (let n = 0; x !== null && x.supersededBy !== null && n <= MAX_CHAIN; n++) {
       x = await store.get(grant, x.supersededBy);
-      if (x === null || x.id === gone.id || x.endReason === 'corrected') continue;
+      if (x === null || x.id === gone.id) continue;
+      stated.push(...statedBounds(x, 'validFrom'));
+      if (x.endReason === 'corrected' || neverHeld(x)) continue;
       const hasStart = begun.has(x.id) || Date.parse(x.validFrom) > t;
-      if (hasStart && hasOwnStart(x)) return x.validFrom;
+      const isOwn = !goneStarts.includes(x.validFrom) || stated.includes(x.validFrom);
+      if (hasStart && isOwn) return x.validFrom;
     }
     return null;
   };

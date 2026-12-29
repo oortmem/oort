@@ -645,8 +645,9 @@ export function forgetDatesConformance(
         expect(validity(await s.get(c))).toEqual(validity(await s.get(a)));
         const r = await s.forget(a, AHEAD, { [text]: next });
         expect(r.rewritten).toEqual([{ id: c, text: next }]);
-        // It waited, and nothing says any more when it begins: not the day before its new end.
-        expect(validity(await s.get(c))).toEqual([before(A), C]);
+        // It waited, and nothing says any more when it begins: not the day before its new end. It
+        // held at no time, also not from when the plan was said.
+        expect(validity(await s.get(c))).toEqual([before(C), C]);
         expect(isCurrent(await s.get(c), new Date('2026-12-02T12:00:00.000Z'))).toBe(false);
       });
 
@@ -831,6 +832,20 @@ export function forgetDatesConformance(
           expect(await current(r.s, r.ids, at)).toEqual([r.ids[1]]);
         });
 
+        it('forget-dates.it-does-not-come-back-when-the-one-after-has-ended', async () => {
+          const past = 'it is port 4001 from 2026-10-14 to 2026-10-20.';
+          const r = await planned('The dev server runs on port 3000.', [`Correction: ${past}`]);
+          expect(r.before).toEqual([r.ids[0]]);
+          expect(validity(r.first)).toEqual(['2026-09-02T10:00:00.000Z', began]);
+          expect(await current(r.s, r.ids, at)).toEqual([]);
+          // Saved with no plan in between, it is the same (CON-249).
+          const s = await story();
+          const a = await s.say('The dev server runs on port 3000.', '2026-09-02T10:00:00.000Z');
+          const b = await s.say(`Now ${past}`, '2026-11-02T18:30:00.000Z', 'SUPERSEDE', a);
+          expect(validity(await s.get(a))).toEqual(validity(r.first));
+          expect(await current(s, [a, b], at)).toEqual([]);
+        });
+
         it('forget-dates.one-that-waited-with-the-plan-has-not-begun', async () => {
           const waits = 'Correction: it is port 4002.';
           const alone = await planned('The dev server runs on port 3000.', [waits]);
@@ -884,6 +899,127 @@ export function forgetDatesConformance(
           await s.store.upsertMany(TG, [{ ...was, validTo: '2026-11-25T00:00:00.000Z' }]);
           await s.forget(p, at);
           expect((await s.get(a)).validTo).toBe(said);
+        });
+
+        it.each([
+          ['no-date', 'Correction: it is port 5001.'],
+          ['an-end-of-its-own', 'Correction: it is port 5001 until 2027-01-10.'],
+        ])('forget-dates.one-that-never-held-ends-nothing-%s', async (_, text) => {
+          const s = await story();
+          const a = await s.say('The dev server runs on port 3000.', '2026-09-02T10:00:00.000Z');
+          const p = await s.say(plan, '2026-09-03T10:00:00.000Z', 'SUPERSEDE', a);
+          const second = 'The dev server runs on port 5000 since 2026-12-10.';
+          const q = await s.say(second, '2026-09-04T10:00:00.000Z', 'SUPERSEDE', p);
+          const c = await s.say(text, '2026-09-05T10:00:00.000Z', 'CORRECT', q);
+          await s.forget(q, at);
+          // It waited, and went to the history with the start it took: it held on no day.
+          for (const day of ['2026-09-04T12:00:00.000Z', '2026-09-05T09:00:00.000Z', at]) {
+            expect([day, asOf(await s.get(c), at, day)]).toEqual([day, false]);
+          }
+          await s.forget(p, '2026-11-03T09:00:00.000Z');
+          expect(validity(await s.get(a))).toEqual(['2026-09-02T10:00:00.000Z', null]);
+          expect(await current(s, [a, c], NOW)).toEqual([a]);
+        });
+
+        it('forget-dates.one-that-ends-where-it-starts-ends-nothing', async () => {
+          const s = await story();
+          const a = await s.say('The dev server runs on port 3000.', '2026-09-02T10:00:00.000Z');
+          const p = await s.say(plan, '2026-09-03T10:00:00.000Z', 'SUPERSEDE', a);
+          const b = await s.say(own, '2026-10-20T10:00:00.000Z', 'CORRECT', p);
+          const later = 'The dev server runs on port 5000 since 2026-12-10.';
+          const c = await s.say(later, '2026-10-21T10:00:00.000Z', 'SUPERSEDE', b);
+          // As one whose next started earlier: it held at no time.
+          await s.store.upsertMany(TG, [{ ...(await s.get(b)), validTo: began }]);
+          await s.forget(p, at);
+          expect((await s.get(a)).validTo).toBe((await s.get(c)).validFrom);
+        });
+
+        it('forget-dates.a-start-taken-from-a-corrected-one-that-states-it-counts', async () => {
+          const same = 'The dev server runs on port 4001 since November 25, 2026.';
+          const r = await planned('The dev server runs on port 3000.', [
+            same,
+            'Correction: it is port 4002.',
+          ]);
+          const start = '2026-11-25T00:00:00.000Z';
+          expect(validity(r.first)).toEqual(['2026-09-02T10:00:00.000Z', start]);
+          expect(await current(r.s, r.ids, start)).toEqual([r.ids[2]]);
+        });
+
+        it('forget-dates.a-start-taken-from-a-corrected-one-that-restated-it-does-not', async () => {
+          const s = await story();
+          const text = 'The dev server, still since 2026-11-25, runs on port 4001.';
+          const next = 'The dev server runs on port 4001.';
+          const a = await s.say('The dev server runs on port 3000.', '2026-09-02T10:00:00.000Z');
+          const p = await s.say(plan, '2026-09-03T10:00:00.000Z', 'SUPERSEDE', a);
+          const b = await s.say(text, '2026-09-04T10:00:00.000Z', 'CORRECT', p);
+          const c = await s.say(
+            'Correction: it is port 4002.',
+            '2026-09-05T10:00:00.000Z',
+            'CORRECT',
+            b,
+          );
+          expect((await s.get(c)).validFrom).toBe('2026-11-25T00:00:00.000Z');
+          const r = await s.forget(p, at, { [text]: next });
+          expect(r.rewritten).toEqual([{ id: b, text: next }]);
+          expect(validity(await s.get(a))).toEqual(['2026-09-02T10:00:00.000Z', null]);
+          expect(await current(s, [a, b, c], NOW)).toEqual([a]);
+        });
+
+        it.each([
+          ['alone', []],
+          ['with-a-correction-of-the-plan', ['Correction: it is port 4001.']],
+        ])('forget-dates.one-that-waits-too-keeps-waiting-%s', async (_, later) => {
+          const start = '2026-11-10T00:00:00.000Z';
+          const r = await planned('The dev server runs on port 3000 since 2026-11-10.', later);
+          expect([...validity(r.first), r.first.endReason]).toEqual([start, null, null]);
+          expect(await current(r.s, r.ids, at)).toEqual([]);
+          expect(await current(r.s, r.ids, start)).toEqual([r.ids[0]]);
+        });
+
+        it('forget-dates.one-that-waits-too-goes-back-to-the-end-it-states-itself', async () => {
+          const s = await story();
+          const first = 'The dev server runs on port 3000 since 2026-11-10.';
+          const a = await s.say(first, '2026-09-01T10:00:00.000Z');
+          const refined = 'The dev server runs on port 3000 until December 1.';
+          await s.say(refined, '2026-09-02T10:00:00.000Z', 'REFINE', a);
+          const ends = (m: Memory) => [...validity(m), m.endReason, m.expiredAt];
+          const saved = ends(await s.get(a));
+          const start = '2026-11-10T00:00:00.000Z';
+          expect(saved).toEqual([start, '2026-12-02T00:00:00.000Z', null, null]);
+          const p = await s.say(plan, '2026-09-03T10:00:00.000Z', 'SUPERSEDE', a);
+          expect(validity(await s.get(a))).toEqual([start, '2026-11-25T00:00:00.000Z']);
+          await s.forget(p, at);
+          // As it was saved, before the plan.
+          expect(ends(await s.get(a))).toEqual(saved);
+        });
+
+        it('forget-dates.one-that-waited-and-was-replaced-on-its-own-day-stays-replaced', async () => {
+          const s = await story();
+          const first = 'The dev server runs on port 3000 since 2026-11-25.';
+          const a = await s.say(first, '2026-09-02T10:00:00.000Z');
+          const p = await s.say(plan, '2026-09-03T10:00:00.000Z', 'SUPERSEDE', a);
+          const ends = (m: Memory) => [...validity(m), m.endReason, m.expiredAt];
+          const was = ends(await s.get(a));
+          // The plan starts that day too, so it was closed at once.
+          const start = '2026-11-25T00:00:00.000Z';
+          expect(was).toEqual([start, start, 'superseded', '2026-09-03T10:01:00.000Z']);
+          await s.forget(p, at);
+          expect(ends(await s.get(a))).toEqual(was);
+        });
+
+        it('forget-dates.one-that-waited-ends-nothing-when-its-new-text-has-a-past-end', async () => {
+          const s = await story();
+          const text =
+            'The dev server, still since 2026-11-25, runs on port 4001 until 2026-10-20.';
+          const next = 'The dev server runs on port 4001 until 2026-10-20.';
+          const a = await s.say('The dev server runs on port 3000.', '2026-09-02T10:00:00.000Z');
+          const p = await s.say(plan, '2026-09-03T10:00:00.000Z', 'SUPERSEDE', a);
+          const b = await s.say(text, '2026-10-15T10:00:00.000Z', 'CORRECT', p);
+          expect(Date.parse((await s.get(b)).validFrom)).toBeGreaterThan(Date.parse(at));
+          const r = await s.forget(p, at, { [text]: next });
+          expect(r.rewritten).toEqual([{ id: b, text: next }]);
+          expect(validity(await s.get(a))).toEqual(['2026-09-02T10:00:00.000Z', null]);
+          expect(await current(s, [a, b], at)).toEqual([a]);
         });
 
         it('forget-dates.one-that-waits-too-ends-where-the-next-plan-starts', async () => {
@@ -966,6 +1102,29 @@ export function forgetDatesConformance(
         expect(was).toEqual(['2026-12-10T00:00:00.000Z', null]);
         const r = await s.forget(a, AHEAD, { [text]: next });
         expect(r.rewritten).toEqual([{ id: b, text: next }]);
+        expect(validity(await s.get(c))).toEqual(was);
+        // Nor does it end there when the plan that was to replace it is forgotten.
+        const said = '2026-11-19T10:00:00.000Z';
+        const p = await s.say('The freeze is off since 2026-12-15.', said, 'SUPERSEDE', c);
+        expect((await s.get(c)).validTo).toBe('2026-12-15T00:00:00.000Z');
+        await s.forget(p, '2026-11-20T09:00:00.000Z');
+        expect(validity(await s.get(c))).toEqual(was);
+      });
+
+      it('forget-dates.a-correction-that-took-no-end-gets-none-when-a-rewrite-shows-one', async () => {
+        const s = await story();
+        // Two ends in one text set none; the new text has one, still ahead.
+        const text = 'The freeze, planned until 2026-12-05, blocks hotfixes until 2026-12-20.';
+        const next = 'The freeze blocks hotfixes until 2026-12-20.';
+        const a = await s.say('The freeze starts on 2026-12-05.', A);
+        const b = await s.say(text, SAID, 'SUPERSEDE', a);
+        const c = await s.say('Correction: it blocks merges since October 5.', C, 'CORRECT', b);
+        const was = validity(await s.get(c));
+        expect(was).toEqual(['2026-10-05T00:00:00.000Z', null]);
+        const r = await s.forget(a, AHEAD, { [text]: next });
+        expect(r.rewritten).toEqual([{ id: b, text: next }]);
+        expect((await s.get(b)).validTo).toBe('2026-12-21T00:00:00.000Z');
+        // A save would take the end from b. A forget gives a current memory no end it never had.
         expect(validity(await s.get(c))).toEqual(was);
       });
 
@@ -1224,32 +1383,113 @@ export function forgetDatesConformance(
           await consolidateGrant(TG, { store: s.store, config: s.config, now: forgetAt });
           steps.push('consolidated');
         }
-        const all = () => s.store.list(TG, { validOnly: false });
-        for (const m of await all()) {
+        for (const m of await s.store.list(TG, { validOnly: false })) {
           if (m.tier === 'cold' || m.id === target || rng.int(5) > 0) continue;
           await s.store.coldPut(TG, { ...m, embedding: vec(1, 2, 3, 4) });
           steps.push(`cold: ${m.text}`);
         }
+        // On a share of the chains one more of the same chain is forgotten, a day later.
+        const again = rng.int(3) === 0;
+        return { s, target, stated, forgetAt, steps, again, pick: rng.pick };
+      }
+
+      /** Forgets `target` of a chain `run` made, with what was stored before it and after. */
+      async function forgetIn(
+        { s, stated, steps }: Awaited<ReturnType<typeof run>>,
+        target: string,
+        forgetAt: Date,
+      ) {
+        const all = () => s.store.list(TG, { validOnly: false });
         const was = new Map((await all()).map((m) => [m.id, m]));
         const answers = Object.fromEntries(
-          // Always another text: one left as it was is reported, not rewritten.
-          [...was.values()].map((m) => [m.text, m.text.replace(RESTATED, '').replace(/\.$/, '')]),
+          // Always another text, also the second time: one left as it was is reported, not rewritten.
+          [...was.values()].map((m) => [
+            m.text,
+            m.text.replace(RESTATED, '').replace(/^The |\.$/, ''),
+          ]),
         );
         steps.push(`forget at ${forgetAt.toISOString()}: ${was.get(target)!.text}`);
-        /** The days only the forgotten memory's turns stated. */
-        const others = [...stated].filter(([id]) => id !== target).flatMap(([, days]) => [...days]);
+        /** The days only the forgotten memory's turns stated, of those still stored. */
+        const others = [...stated]
+          .filter(([id]) => id !== target && was.has(id))
+          .flatMap(([, days]) => [...days]);
         const gone = [...stated.get(target)!].filter((d) => !others.includes(d));
-        const kept = opts.raw?.(s.store);
-        if (kept !== undefined) expect(gone.filter((d) => !kept.includes(d))).toEqual([]);
+        const raw = opts.raw?.(s.store);
         const r = await s.forget(target, forgetAt.toISOString(), answers);
-        return { s, r, was, target, stated, gone, forgetAt, steps, after: await all() };
+        const isInChain = (m: Memory): boolean =>
+          [m, ...following(m, [...was.values()])].some((x) => x.id === target) ||
+          following(was.get(target)!, [...was.values()]).some((x) => x.id === m.id);
+        return {
+          s,
+          r,
+          was,
+          target,
+          stated,
+          gone,
+          raw,
+          forgetAt,
+          steps,
+          isInChain,
+          after: await all(),
+        };
+      }
+
+      /** Why `m`, current at `d` before the forget, is not after it; undefined for no known reason. */
+      function whyNot(
+        m: Memory,
+        old: Memory,
+        d: Date,
+        { was, after, forgetAt }: Awaited<ReturnType<typeof forgetIn>>,
+      ): string | undefined {
+        const own = carriedInterval(m.source.decisions);
+        if (own.validTo !== undefined && m.validTo === own.validTo && new Date(own.validTo) <= d) {
+          return 'its own text ended it';
+        }
+        const waited = new Date(old.validFrom) > forgetAt;
+        if (waited && own.validFrom === undefined) return 'it lost its start with the plan';
+        // Closed when it was saved, with the fact before it: a fault of saving (CON-256).
+        const isClosedAtSave = (x: Memory) =>
+          was.get(x.id)!.expiredAt !== null &&
+          x.source.decisions.some((q) => q.answer.startsWith('out-of-order'));
+        if (following(m, after).some((x) => isClosedAtSave(x) && x.validFrom === m.validTo)) {
+          return 'a turn that replaced a waiting change was closed when it was saved';
+        }
+        // It ends where that one starts, as a save closes it, and does not come back (CON-249).
+        const next = following(m, after).find((x) => x.validFrom === m.validTo);
+        if (next !== undefined && next.validTo !== null && new Date(next.validFrom) <= forgetAt) {
+          const { validTo } = carriedInterval(next.source.decisions);
+          if (validTo === next.validTo && new Date(validTo) <= d) {
+            return 'the next one had begun, and its own text has ended it';
+          }
+        }
+        return undefined;
       }
 
       it('forget-dates.no-forgotten-date-is-left-and-nothing-comes-back', async () => {
         let [rewritten, redated, ended, heldBack, repeated] = [0, 0, 0, 0, 0];
         const chains = opts.chains ?? 600;
-        for (let seed = 0; seed < chains; seed++) {
-          const { s, r, was, target, stated, gone, forgetAt, steps, after } = await run(seed);
+        /** In how many forgets nothing is current any more at a moment something was, by reason. */
+        const missing = new Map<string, number>();
+        const forgets = async function* () {
+          for (let seed = 0; seed < chains; seed++) {
+            const chain = await run(seed);
+            const first = await forgetIn(chain, chain.target, chain.forgetAt);
+            // The days to look for are there before.
+            if (first.raw !== undefined) {
+              expect(first.gone.filter((d) => !first.raw!.includes(d))).toEqual([]);
+            }
+            yield { seed, ...first };
+            const left = first.after.filter((m) => first.isInChain(first.was.get(m.id)!));
+            if (chain.again && left.length > 0) {
+              let at = chain.forgetAt.getTime() + DAY;
+              while (near(at)) at += DAY;
+              yield { seed, ...(await forgetIn(chain, chain.pick(left).id, new Date(at))) };
+            }
+            for (const store of open.splice(0)) await store.close();
+          }
+        };
+        for await (const forget of forgets()) {
+          const { seed, s, r, was, target, stated, gone, forgetAt, steps, after } = forget;
           const told = (m: Memory) =>
             `seed ${seed}\n${steps.join('\n')}\n${m.text}\n${JSON.stringify(validity(was.get(m.id)!))} -> ${JSON.stringify(validity(m))}`;
           expect(r.notRewritten, `seed ${seed}\n${steps.join('\n')}`).toEqual([]);
@@ -1280,10 +1520,12 @@ export function forgetDatesConformance(
             ).toEqual([]);
             // Not current before: not after either. Current before: still, unless its text ends it.
             // One exception: one after it had begun, and only the forgotten date kept both current.
-            // It ends where that one starts.
+            // It ends where that one starts. One that holds at no time ends nothing.
             const next = after.find((x) => x.id === m.supersededBy)?.validFrom;
             const begun = following(m, after).find(
-              (x) => Date.parse(was.get(x.id)!.validFrom) <= forgetAt.getTime(),
+              (x) =>
+                Date.parse(was.get(x.id)!.validFrom) <= forgetAt.getTime() &&
+                !(Date.parse(x.validTo ?? '9999') <= Date.parse(x.validFrom) + 1),
             );
             const isOver =
               begun !== undefined &&
@@ -1358,8 +1600,26 @@ export function forgetDatesConformance(
             if (isRedated(m)) redated++;
             if (!then && isRewritten(m)) ended++;
           }
-          for (const store of open.splice(0)) await store.close();
+
+          // Nothing true goes missing: where one of the chain was current, not counting the
+          // forgotten one, one still is, or the chain says why not.
+          const reasons = new Set<string>();
+          for (const d of moments) {
+            const held = [...was.values()].filter(
+              (m) => m.id !== target && forget.isInChain(m) && isCurrent(m, d),
+            );
+            if (after.some((m) => forget.isInChain(was.get(m.id)!) && isCurrent(m, d))) continue;
+            for (const old of held) {
+              const m = after.find((x) => x.id === old.id)!;
+              const why = whyNot(m, old, d, forget);
+              expect(why, `at ${d.toISOString()} nothing is current\n${told(m)}`).toBeDefined();
+              reasons.add(why!);
+            }
+          }
+          for (const why of reasons) missing.set(why, (missing.get(why) ?? 0) + 1);
         }
+        if (process.env['FORGET_REASONS'] !== undefined)
+          console.log(name, Object.fromEntries(missing));
         // The chains do reach the cases this is about.
         const seen = Math.min(rewritten, redated, ended, heldBack, repeated);
         expect(seen).toBeGreaterThan(chains / 60);

@@ -3005,10 +3005,11 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    text sets none, the start is the time it was said and there is no end, or, when another memory
    has replaced it, the start of that one. A plan that the new text still states stays current.
 
-   A forget never makes a memory current that was not. When the end that goes is already past, the
-   memory stays ended: from the time it was said if it had ended by then ("the freeze ran from
-   2026-10-01 to 2026-10-08", said in November), else from the time of the forget. A memory whose
-   start was still ahead ends too, because nothing says any more when it begins.
+   A forget never makes a memory current that was neither current nor planned. When the end that
+   goes is already past, the memory stays ended: from the time it was said if it had ended by then
+   ("the freeze ran from 2026-10-01 to 2026-10-08", said in November), else from the time of the
+   forget. A memory whose start goes while it is still ahead ends too, because nothing says any more
+   when it begins.
 
    A rewrite only reuses the memory's own words, but it can still change what they say (drop a
    "not", or join two parts the wrong way), so read the line `oort forget` prints for it.
@@ -3023,8 +3024,8 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    earlier, so a recall as of a day in between finds the earlier memory. One that was to end at a
    start still ahead now ends where the next memory in the chain starts, whether that has passed or
    is still ahead. With no next one, a current memory stays current, and one that was itself still
-   to begin never does. One that kept changing meanwhile, or that this agent may not change, keeps
-   its date and is named like a memory that was not rewritten.
+   to begin does so on its own day. One that kept changing meanwhile, or that this agent may not
+   change, keeps its date and is named like a memory that was not rewritten.
 
 A later memory is one written after the forgotten one. A turn saved late can have put it in front
 in the chain, as history; it is checked in the same way.
