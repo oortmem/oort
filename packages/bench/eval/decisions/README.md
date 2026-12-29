@@ -293,8 +293,8 @@ again from the rule alone, in another order and without the first labels. No lab
 - four guesses beside a small fact, such as what a file does not say;
 - two what-ifs answered with a claim about the software.
 
-One more is left out because it named a real person. Two other language models then labelled the 435
-that remained from a short version of the rule, without the labels or the kinds. One agreed on all
+One more is left out because it named a real person. Two blind labellers then labelled the 435 that
+remained from a short version of the rule, without seeing the labels or the kinds. One agreed on all
 435, the other on 431. The four it differed on (`g210`, `g242`, `g285`, `g444`) all say which version
 runs where at the moment, which it took for passing state. Their labels stay as they are: `LABELS.md`
 counts a status or a version as worth storing and marks it `volatile`, and the short version had left
