@@ -389,8 +389,9 @@ describe('observe: a turn saved after a newer one', () => {
       expect(lateTexts(now).map(([, text]) => text)).toEqual(['auth on port 3000']);
       // Forgotten meanwhile: it does not come back.
       t.whileWriting(() => t.store.forget(TG, m.id));
-      await t.say('auth on port 2000', day(1), action);
+      const r = await t.say('auth on port 2000', day(1), action);
       expect(await t.all()).toEqual([]);
+      expect(r).toMatchObject({ outcome: 'skipped', reason: 'forgotten', memoryId: m.id });
     }
   });
 

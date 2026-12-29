@@ -24,15 +24,15 @@ const withRecall = (r: Partial<ResolvedConfig['recall']>): ResolvedConfig => ({
 /** The decision model answers the question (opt-in: it is a model call on the read path). */
 const asking = withRecall({ adaptiveStop: 'decide' });
 
-/** A store that records hydrations (upserts during recall). */
+/** A store that records hydrations (guarded writes during recall). */
 function counting(inner: MemoryStore): MemoryStore & { upserts: string[] } {
   const upserts: string[] = [];
   return {
     ...inner,
     upserts,
-    upsert: (grant, m) => {
-      upserts.push(m.id);
-      return inner.upsert(grant, m);
+    upsertAllIfUnchanged: (grant, ms, was) => {
+      upserts.push(...ms.map((m) => m.id));
+      return inner.upsertAllIfUnchanged!(grant, ms, was);
     },
   };
 }

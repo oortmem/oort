@@ -680,13 +680,17 @@ with Oort() as root:
 The same rules as TypeScript. In agent role (the default) `by` must be an expert listed in the
 home config's `judge.experts`, records count against the shared daily cap, and they are stored
 unconfirmed. Expert role (`judge_role="expert"`) is for host code where a person really decided;
-`judge.confirm` needs it. In Python, judgments live in the local engine only (`refused`,
+`judge.confirm` needs it, and so do `forget`, `pin` and `unpin` of a judgment (newer than
+0.12.0; `refused`, `expert-only` in agent role). In Python, judgments live in the local engine only (`refused`,
 `local-only` in cloud mode). This is unchanged: judgments in Oort Cloud are TypeScript only for
 now (see [In Oort Cloud](sdk.md#in-oort-cloud)).
 
 `judge.apply` keeps each answer as a prediction (`r.prediction_id`). `judge.resolve` records what
 the expert then decided, and `judge.eval_live` reports agreement and calibration, as in
-[TypeScript](sdk.md#predictions-and-what-the-expert-decided).
+[TypeScript](sdk.md#predictions-and-what-the-expert-decided), where the whole loop is shown. Newer
+than 0.12.0: `judge.apply` takes `verdicts`, the labels a person may choose from; `ResolveResult`
+has `recorded` (whether a judgment was recorded), `not_recorded` (`agreed` or `no-reason`) and
+`changed`; and the same `judge.resolve` sent again returns the first answer with `changed` false.
 
 <!-- example: examples/python/judgments.py -->
 

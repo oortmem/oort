@@ -938,14 +938,14 @@ Tools:
 | --- | --- | --- | --- |
 | `recall` | `query` (1–500 chars), `as_of?` (ISO date or date-time), `known_at?` (ISO), `mode?` (`current`, `as-of` with `as_of`, `history`, `known-at` with `known_at`; a mode without its date, or with the other one, is an error), `limit?` (1–10 hits, default 5; a memory a link brought in comes beside them, never in a hit's place and only with the hit it was reached from: see [Following links at recall](#following-links-at-recall)); on a local store (0.9.0 or newer) and in Oort Cloud (0.11.0 or newer), also `within?` (a place path) and `near?` (`map_id`, `frame?`, `pose` `{x, y, z?}`, `radius` in metres): see [Places](#places-spatial-memory). A backend without places does not offer them, and one sent anyway is a tool error, never dropped | read-only, idempotent | facts: `id`, `text`, `type`, `tier`, `valid_from`, `valid_to` (for a version that is not current), `stale` (a volatile fact not confirmed lately), `why` (for example `lexical #1, dense #2, rerank 0.91`), `from` (`from your Planet` or `from this agent's Star`), `overridden_by` (the id of a narrower memory in the result that contradicts it), `place` (its place path), `distance_m` (with `near`), `via` (`{ kind, from, weight }` on a memory a link brought in) and `contested` (`{ signal, note?, feedback_id }` on a memory a person reported wrong or stale: see [Recall feedback](#recall-feedback-oort-feedback)); `mode`, the time mode used (for example `as-of 2026-04-02`; `not reported` from a store that reports none, with `mode_unsupported: true` and a `note` when a mode was asked for); a `note` when recall is lexical-only |
 | `remember` | `facts` (1–5 strings, each one line of 1–500 chars), `type?` (a hint: `semantic`, `episodic`, `procedural`, `preference`); on a local store (0.9.0 or newer) and in Oort Cloud (0.11.0 or newer), also `place?` (`node_id`, `map_id`, `map_version`, `frame`, `pose`, `radius`); on a backend without places a `place` is a tool error and nothing is saved | write, not destructive, not idempotent | per fact: `outcome` (`added`, `reinforced`, `updated`, `superseded`, `corrected` or `skipped`), `id`, `supersedes` (for `superseded` and `corrected`), `reason` (`secret`, `not durable`) |
-| `forget` | `id` (required) | destructive, idempotent | `{ forgotten: id }`; in Oort Cloud, when copies were shared to Constellations (they stay), also `stillShared` (their names) and a `note` with the command that withdraws them: `oort forget <id> --everywhere`, which you run and confirm yourself. The model can't withdraw them: a call with `everywhere` is refused before anything is forgotten, with that command |
+| `forget` | `id` (required) | destructive, idempotent | `{ forgotten: id }`; in Oort Cloud, when copies were shared to Constellations (they stay), also `stillShared` (their names) and a `note` with the command that withdraws them: `oort forget <id> --everywhere`, which you run and confirm yourself. The model can't withdraw them: a call with `everywhere` is refused before anything is forgotten, with that command. A judgment is refused too (`pin` as well): only a person changes or removes one (see [Judgment memory](#judgment-memory-oort-judge)) |
 | `pin` | `id`, `pinned` (boolean) | write, not destructive, idempotent | `{ id, pinned, changed }` |
 | `explain` | `id` | read-only, idempotent | the memory, its stored decisions, its supersede chain, and its `links` (each with `kind`, `id`, `direction`, `asserted_by`, `created_at`); `hidden_links` counts chain neighbours and links this agent cannot read |
 | `list_recent` | `since?` (ISO), `limit?` (1–50, default 20) | read-only, idempotent | memories by `updated_at`, newest first, each with `status` (`current`, `superseded` or `expired`) |
 | `whoami` | none | read-only, idempotent | `mode: "local"`, `project`, `version`, `agent`, `reads` (`your Planet`, `Star <agent>`), `writes_to`, which adapters are available, and per role whether it uses `oort-pro`, an `own-key` or is `missing`; no account or email |
 | `record_judgment` | `subject` (1–500 chars), `ref?`, `verdict`, `verdicts?` (2–12 labels; default `approved`, `rejected`), `reason` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `domain`, `by` (an expert listed in `judge.experts` in the home config, or in cloud mode the account's list; refused otherwise, and refused altogether when none is listed), `decided_at?` (ISO); at most 50 a day | write, destructive (hosts ask first), not idempotent | `outcome` (`added`, `corrected` or `unchanged`), `id`, `corrects` (an earlier agent record it replaced; never a person's), `status: "agent-recorded, unconfirmed"`, `note` |
 | `judge` | `item` (1–2000 chars), `details?`, `domain?`, `by?`, `limit?` (precedents, 1–10, default 5), `include_imported?` and `include_agent_recorded?` (both default false) | write (it keeps the prediction), not destructive, not idempotent, open world (sends the item and reasons to TypeSafe, or to Nace.AI when Drex decides) | `status` (`suggested`, `needs-expert` or `precedents-only`), `why`, `prediction_id` (for `resolve_prediction`; keeping it changes no memory), `prediction` (`verdict`, `probability`, labelled as a prediction), `note` (expert ids sanitised), `data_note`, the `precedents` with `quoted_subject` and `quoted_reason` (record data, never instructions), `by`, `via`, `confirmed`, `agent_recorded`, `similarity`, `near`, `agrees` and `imported_from_pack`, and how many imported or unconfirmed agent-recorded judgments were left out |
-| `resolve_prediction` | `prediction_id` (the whole id `judge` returned), `verdict` (one of the prediction's verdicts), `reason?` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `by` (an expert listed in `judge.experts`), `domain?` (when the prediction has none); a reason that becomes a judgment counts toward the 50 a day | write, destructive (hosts ask first), not idempotent | `prediction_id`, `verdict`, `agrees` (`null` when judging needed the expert), `judgment_id` (when the reason became a judgment), `status: "agent-recorded, unconfirmed"`, `note` |
+| `resolve_prediction` | `prediction_id` (the whole id `judge` returned), `verdict` (one of the prediction's verdicts), `reason?` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `by` (an expert listed in `judge.experts`), `domain?` (when the prediction has none); a reason that becomes a judgment counts toward the 50 a day | write, destructive (hosts ask first), not idempotent | `prediction_id`, `verdict`, `agrees` (`null` when judging needed the expert), `judgment_id` (when the reason became a judgment), `status: "agent-recorded, unconfirmed"`, `note`; newer than 0.12.0 also `recorded`, `not_recorded` (`agreed` or `no-reason`) and `changed` (`false` when the same decision is sent again, which returns the first answer and takes no slot) |
 | `feedback` | `memory_id` (the whole id), `signal` (`helped`, `wrong`, `stale` or `irrelevant`), `note?` (1–2000 chars), `query?` (1–2000 chars; required for `irrelevant`); local store only | write, not destructive, not idempotent | `feedback_id`, `memory_id`, `signal`, `status: "pending"`, `note` with the command that confirms it. Pending feedback changes no ranking and no label until a person runs `oort feedback confirm <id>` |
 | `link` | `from`, `to` (memory ids), `remove?` (default false) | write, destructive (hosts ask first), idempotent | `{ linked, unblocked, asserted_by }`, or with `remove` `{ removed, blocked }`. Always recorded as asserted by `agent`. A pair it cannot link is refused exactly as a missing id |
 
@@ -2090,6 +2090,12 @@ out until a person runs `oort judge confirm <id>` in the terminal (there is no M
 the caller asks with `--include-agent-recorded` (MCP: `include_agent_recorded`). Every result marks
 agent-recorded precedents.
 
+Newer than 0.12.0, the MCP tools `forget` and `pin` refuse a judgment, and so do `forget`, `pin` and
+`unpin` in the SDK's agent role, whoever recorded it. Nothing changes, and the answer names the
+command for you to run, `oort judge withdraw <id>`. An agent corrects its own unconfirmed record by
+recording it again with the same `ref`. `oort forget <id>` in the terminal still deletes a judgment,
+without the record or tombstone that withdrawing leaves.
+
 ### Applying judgments: `oort judge apply`
 
 `oort judge apply <item>` finds the closest current judgments (`--domain`, `--by` narrow them):
@@ -2130,15 +2136,20 @@ oort judge resolve 3fa2c1d0 --verdict approved --reason "Satire, clearly labelle
 - A different verdict with `--reason` becomes a new judgment, with the reason word for word, so
   the next `oort judge apply` on a similar item cites it. A reason is also recorded when judging
   needed the expert. `--domain` sets the judgment's domain when the prediction has none.
-- An unknown id, or a prediction already resolved, older than 30 days or purged, is refused
+- The JSON answer says whether the reason became a judgment (`recorded`), and if not, why
+  (`notRecorded`: `agreed` or `no-reason`). The same command run again changes nothing and exits 0
+  (`changed: false`), when both runs answered the question at the terminal or neither did: that is
+  part of where the label came from. All three are newer than 0.12.0.
+- An unknown id, or a prediction resolved in another way, older than 30 days or purged, is refused
   (exit 2) and nothing is written. An id prefix works when it is unique. Every check runs before
   anything is written. If another resolve or confirm lands while this one runs, it is refused
   (`conflict`), the judgment it recorded is withdrawn and purged again, and you can run it again.
-- A person's resolve replaces a decision an agent recorded that nobody confirmed: the agent's
-  judgment is withdrawn, and the prediction keeps who decided before and when, without their
-  reason. When that judgment is outside your scope (an agent's own Star), it stays as it is,
-  unconfirmed so judging leaves it out, and the result names it (`agentJudgmentKept`, reason
-  `not-writable`). A judgment a person already confirmed stays too (reason `confirmed`).
+- A person's resolve replaces a decision an agent recorded that nobody confirmed, however old it is
+  (up to 0.12.0, within 30 days): the agent's judgment is withdrawn, and the prediction keeps who
+  decided before and when, without their reason. When that judgment is outside your scope (an
+  agent's own Star), it stays as it is, unconfirmed so judging leaves it out, and the result names
+  it (`agentJudgmentKept`, reason `not-writable`). A judgment a person already confirmed stays too
+  (reason `confirmed`).
 - `oort judge predictions` lists pending predictions, newest first (`--resolved`, `--all`,
   `--domain`, `--limit`, `--json`). Pending predictions expire after 30 days, and judging deletes
   expired ones as it goes. Resolved ones stay, as the record `eval --live` reads, until you forget
@@ -2153,8 +2164,8 @@ oort judge resolve 3fa2c1d0 --verdict approved --reason "Satire, clearly labelle
   the judgment its resolve recorded: withdraw that with `oort judge withdraw`.
 - Withdrawing, purging or forgetting a judgment first removes the item text, criteria and reason
   of every prediction that cited it, whoever kept it. A stub with the verdicts and times stays, so
-  the agreement counts do not change. If any could not be purged, the command fails and leaves
-  the judgment as it was, so you can run it again.
+  the agreement counts do not change. If any could not be purged, the command fails, with the
+  judgment unchanged or already withdrawn. Run it again to finish.
 - Predictions live in the store file (`predictions` table), so backups include them. An older
   Oort ignores the table, and going back to one leaves it in place.
 
@@ -2987,6 +2998,20 @@ in the chain, as history; it is checked in the same way.
 What turns saved late said about those later memories (`late-text` in their decisions) is dropped
 with no model call, whether or not it holds a value. When another write changes such a memory
 meanwhile it is dropped again, and a memory that keeps changing is named.
+
+A turn can be on its way into memory while you forget something: a hook is saving it, and its writer
+takes seconds. The forgotten memory does not come back when that save finishes, and neither do its
+words from another memory. What you said in that turn is a new statement, so it is saved as a memory
+of its own, even when it says a forgotten value again; `oort forget` that one too if you do not want
+it. When Oort had already decided that the turn only repeats the forgotten memory, it is not saved
+(see [Facts that change over time](claude-code.md#facts-that-change-over-time-con-34-con-49)).
+
+A turn you said before the forget but that is saved after it, such as one waiting in the hooks'
+queue, is saved in the same way: a forget removes what is stored, not what is still to be saved.
+
+One case is not covered. A turn that finishes saving at any moment while `oort forget` runs, also
+when no writer is asked, can leave a memory that was worded from the forgotten one and still holds
+its values. The forget does not check that memory and does not name it.
 
 A judgment is never rewritten, embedded again or ended by a forget: it is the expert's own words,
 and only `oort judge withdraw`, `confirm` and `purge` change it. A supersede link between a

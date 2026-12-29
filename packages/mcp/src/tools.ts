@@ -403,7 +403,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'forget',
     title: 'Forget a memory',
     description:
-      'Permanently delete one memory by id, from every storage tier. Copies shared to team Constellations stay; the result says how the person can withdraw them.',
+      'Permanently delete one memory by id, from every storage tier. Copies shared to team Constellations stay; the result says how the person can withdraw them. Judgments are refused: only a person can.',
     annotations: {
       title: 'Forget a memory',
       readOnlyHint: false,
@@ -415,7 +415,8 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'pin',
     title: 'Pin or unpin a memory',
-    description: 'Keep a memory always available (never moved to cold storage), or release it.',
+    description:
+      'Keep a memory always available (never moved to cold storage), or release it. Judgments are refused: only a person can.',
     annotations: {
       title: 'Pin or unpin a memory',
       readOnlyHint: false,

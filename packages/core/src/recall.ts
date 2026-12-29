@@ -8,6 +8,7 @@ import type {
 } from './adapters.js';
 import type { ResolvedConfig } from './config.js';
 import { activation } from './activation.js';
+import { writeAllUnchanged } from './guarded.js';
 import { fuse, isVisible, type TemporalView } from './fusion.js';
 import { addressOf, nodeKey, nodeOf, type NodeRef } from './address.js';
 import {
@@ -976,7 +977,8 @@ export async function recall(q: RecallQuery, deps: RecallDeps): Promise<RecallRe
           embedding: blob.embedding,
           tier: 'warm',
         };
-        await store.upsert(grant, hydrated);
+        // Forgotten or changed since it was read: that stands, and this answer shows what it read.
+        if (!(await writeAllUnchanged(store, grant, [hydrated], [live]))) return m;
         return { ...hydrated, explanation: { ...explanation, hydrated: true } };
       } catch {
         hydrateFailed = true;

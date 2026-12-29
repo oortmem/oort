@@ -5,6 +5,7 @@ import {
   consolidateGrant,
   forgetMemory,
   grantWrites,
+  isJudgment,
   observe as coreObserve,
   type Memory,
   type MemoryOutcomeKind,
@@ -81,13 +82,22 @@ export async function findLocal(ctx: Ctx, ref: string): Promise<Memory> {
 }
 
 /** Refuses a change the grant cannot make (a Planet memory, for an agent whose home is its Star). */
-function writable(ctx: Ctx, m: Memory): void {
+export function writable(ctx: Ctx, m: Memory): void {
   if (!grantWrites(ctx.principal.grant, m)) {
     throw new OortRefusedError(
       'This agent keeps its memories in its own Star: it reads the Planet but cannot change it.',
       { reason: 'scope-denied' },
     );
   }
+}
+
+/** Refuses an agent changing a judgment (`forget`, `pin`, `unpin`), as `judge.withdraw` does. */
+function refuseAgentOnJudgment(ctx: Ctx, m: Memory): void {
+  if (ctx.judge.role === 'expert' || !isJudgment(m)) return;
+  throw new OortRefusedError(
+    `This memory is a judgment: only a person changes or removes it. Nothing was changed. Ask them to run \`oort judge withdraw ${m.id}\` to take it back or \`oort forget ${m.id}\` to delete it, or create the handle with judge: { role: "expert" } in a code path where a person decided.`,
+    { reason: 'expert-only', fix: `oort judge withdraw ${m.id}` },
+  );
 }
 
 /** The write path's adapters, or `needs-key` for the first role with no key or local model. */
@@ -282,6 +292,7 @@ export async function forget(ctx: Ctx, id: string, everywhere: boolean): Promise
   }
   const m = await findLocal(ctx, id);
   writable(ctx, m);
+  refuseAgentOnJudgment(ctx, m);
   const e = ctx.engine;
   // The later memories that restate it are rewritten to their current fact (CON-144).
   const r = await forgetMemory(
@@ -304,6 +315,7 @@ export async function forget(ctx: Ctx, id: string, everywhere: boolean): Promise
 export async function pin(ctx: Ctx, id: string, pinned: boolean): Promise<PinResult> {
   const m = await findLocal(ctx, id);
   writable(ctx, m);
+  refuseAgentOnJudgment(ctx, m);
   if (m.pinned === pinned) return { id: m.id, pinned, changed: false };
   await storeOf(ctx).upsert(ctx.principal.grant, {
     ...m,

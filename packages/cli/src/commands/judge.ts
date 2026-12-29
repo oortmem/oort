@@ -756,24 +756,27 @@ export async function judgeWithdrawCommand(
     personInCloud(w, 'withdraws');
     const m = await findJudgment(w, id);
     const grant = writeGrantFor(w, m);
-    if (m.judgment.withdrawn !== undefined) {
-      ctx.io.out(`${short(m.id)} was already withdrawn.\n`);
-      if (jsonMode(ctx)) emit(ctx, { id: m.id, withdrawn: true, changed: false, by: null });
-      return 0;
-    }
-    const ok = await confirm(
-      ctx.io,
-      `Withdraw ${short(m.id)}: ${judgmentLine(m.judgment)}?`,
-      o.yes === true,
-      'withdraw it',
-      { json: jsonMode(ctx) },
-    );
+    const by = operatorOf(w, o.by);
+    const already = m.judgment.withdrawn !== undefined;
+    const ok =
+      already ||
+      (await confirm(
+        ctx.io,
+        `Withdraw ${short(m.id)}: ${judgmentLine(m.judgment)}?`,
+        o.yes === true,
+        'withdraw it',
+        { json: jsonMode(ctx) },
+      ));
     if (!ok) {
       ctx.io.out('Kept.\n');
       return 0;
     }
-    const by = operatorOf(w, o.by);
-    await withdrawJudgment(w.store, grant, m, by);
+    // Also when it was already withdrawn: this finishes one that failed to purge a prediction.
+    if (!(await refusing(() => withdrawJudgment(w.store, grant, m, by)))) {
+      ctx.io.out(`${short(m.id)} was already withdrawn${already ? '' : ' or forgotten'}.\n`);
+      if (jsonMode(ctx)) emit(ctx, { id: m.id, withdrawn: true, changed: false, by: null });
+      return 0;
+    }
     ctx.io.out(
       `Withdrew ${short(m.id)} (recorded as withdrawn by ${shown(by)}). Judging, recall, export and packs leave it out from now on, and no import brings the same decision back. Its record and text stay in this store (\`oort judge list --all\`); \`oort judge purge ${short(m.id)}\` removes the text.\n`,
     );
@@ -838,7 +841,11 @@ export async function judgeConfirmCommand(
       ctx.io.out('Not confirmed.\n');
       return 0;
     }
-    await confirmJudgment(w.store, grant, m, by, new Date(), label);
+    if (!(await refusing(() => confirmJudgment(w.store, grant, m, by, new Date(), label)))) {
+      throw new Refusal(`${short(m.id)} changed meanwhile, so this did not confirm it.`, {
+        code: 'refused',
+      });
+    }
     ctx.io.out(`Confirmed ${short(m.id)} (by ${shown(by)}): it counts when judging now.\n`);
     if (jsonMode(ctx)) emit(ctx, { id: m.id, confirmed: true, changed: true, by });
     return 0;
@@ -855,24 +862,27 @@ export async function judgePurgeCommand(
     localOnly(w);
     const m = await findJudgment(w, id);
     const grant = writeGrantFor(w, m);
-    if (m.judgment.purged !== undefined) {
-      ctx.io.out(`${short(m.id)} was already purged.\n`);
-      if (jsonMode(ctx)) emit(ctx, { id: m.id, purged: true, changed: false, by: null });
-      return 0;
-    }
     const by = operatorOf(w, o.by);
-    const ok = await confirm(
-      ctx.io,
-      `Purge ${short(m.id)}: ${judgmentLine(m.judgment)}? Its subject, link, reason and embedding are removed for good; an audit stub stays.`,
-      o.yes === true,
-      'purge it',
-      { json: jsonMode(ctx) },
-    );
+    const already = m.judgment.purged !== undefined;
+    const ok =
+      already ||
+      (await confirm(
+        ctx.io,
+        `Purge ${short(m.id)}: ${judgmentLine(m.judgment)}? Its subject, link, reason and embedding are removed for good; an audit stub stays.`,
+        o.yes === true,
+        'purge it',
+        { json: jsonMode(ctx) },
+      ));
     if (!ok) {
       ctx.io.out('Kept.\n');
       return 0;
     }
-    await purgeJudgment(w.store, grant, m, by);
+    // Also when it was already purged: this finishes one that failed on a prediction.
+    if (!(await refusing(() => purgeJudgment(w.store, grant, m, by)))) {
+      ctx.io.out(`${short(m.id)} was already purged${already ? '' : ' or forgotten'}.\n`);
+      if (jsonMode(ctx)) emit(ctx, { id: m.id, purged: true, changed: false, by: null });
+      return 0;
+    }
     ctx.io.out(
       `Purged ${short(m.id)}: only the expert, domain, verdict, times and who withdrew and purged it are left. Copies made earlier (exports, packs, backups) are not touched.\n`,
     );
@@ -1191,6 +1201,7 @@ export async function judgeResolveCommand(
           via: 'cli',
           harness: 'cli',
           label,
+          ...(w.config.judge.operator !== undefined && { operator: w.config.judge.operator }),
         },
       );
     });
@@ -1202,6 +1213,9 @@ export async function judgeResolveCommand(
       emit(ctx, {
         prediction: plainPrediction(r.prediction, now),
         agrees: r.agrees,
+        changed: r.changed,
+        recorded: r.recorded,
+        ...(r.notRecorded !== undefined && { notRecorded: r.notRecorded }),
         ...(r.judgment !== undefined && {
           judgment: { outcome: r.judgment.outcome, id: r.judgment.memory.id },
         }),
@@ -1214,6 +1228,12 @@ export async function judgeResolveCommand(
     }
     const p = r.prediction;
     const verdict = shown(p.resolution!.verdict);
+    if (!r.changed) {
+      ctx.io.out(
+        `Prediction ${short(p.id)} is already resolved like this, as ${verdict}. Nothing changed.\n`,
+      );
+      return 0;
+    }
     const head =
       r.agrees === null
         ? `Resolved ${short(p.id)} as ${verdict}; judging had made no prediction.`
