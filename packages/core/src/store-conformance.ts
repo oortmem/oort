@@ -2746,6 +2746,56 @@ export function predictionsConformance(name: string, make: () => Promise<MemoryS
       expect(more.filter((w) => w === true)).toHaveLength(1);
     });
 
+    it('predictions.a-new-one-citing-a-withdrawn-or-missing-judgment-is-refused', async () => {
+      const judgment = {
+        subject: { summary: 'Post claims a cure' },
+        verdict: 'rejected',
+        verdicts: ['approved', 'rejected'],
+        reason: 'No cited source.',
+        criteria: [],
+        domain: 'content',
+        by: 'ada',
+        decidedAt: '2026-01-01T00:00:00.000Z',
+        via: 'cli' as const,
+      };
+      const recorded = (id: string, over = {}) =>
+        makeMemory({
+          id,
+          scope: localScope(undefined),
+          type: 'judgment',
+          judgment: { ...judgment, ...over },
+        });
+      await store.upsert(TG, recorded('stands'));
+      await store.upsert(
+        TG,
+        recorded('withdrawn', { withdrawn: { at: '2026-02-01T00:00:00.000Z', by: 'ada' } }),
+      );
+      await store.upsert(TG, makeMemory({ id: 'no-judgment', scope: localScope(undefined) }));
+      const put = (id: string, precedentIds: string[]) =>
+        s.putPrediction(
+          TG,
+          makePrediction({ id, precedentIds }),
+          { revision: null },
+          { citedStand: true },
+        );
+      expect(await put('none', [])).toBe(true);
+      expect(await put('one', ['stands'])).toBe(true);
+      for (const gone of ['withdrawn', 'missing', 'no-judgment']) {
+        expect(await put(gone, ['stands', gone]), gone).toBe(false);
+        expect(await s.getPrediction(TG, gone)).toBeNull();
+      }
+      // Only a new one: a record that is there already is still resolved and purged.
+      await s.putPrediction(TG, makePrediction({ id: 'old', precedentIds: ['withdrawn'] }));
+      expect(
+        await s.putPrediction(
+          TG,
+          makePrediction({ id: 'old', precedentIds: ['withdrawn'], revision: 1 }),
+          { revision: 0 },
+          { citedStand: true },
+        ),
+      ).toBe(true);
+    });
+
     it('predictions.are-not-memories', async () => {
       await s.putPrediction(TG, makePrediction({ id: 'p1', item: { summary: 'zebra quokka' } }));
       expect(await store.get(TG, 'p1')).toBeNull();

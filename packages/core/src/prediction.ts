@@ -14,6 +14,7 @@ import {
   JUDGMENT_LIMITS,
   labelOf,
   normaliseJudgment,
+  PREDICTION_LIMITS,
   recordJudgment,
   undoRecordedJudgment,
   withdrawJudgment,
@@ -79,6 +80,8 @@ export interface PredictionResolution extends LabelProvenance {
   at: string;
   /** How the decision was recorded (`mcp`: by an agent, unconfirmed until a person confirms it). */
   via: JudgmentVia;
+  /** A person's resolve: who handed it in (`by` is whose decision it is), when that was said. */
+  operator?: string;
   /** The person chose the predicted verdict. Null when judging predicted none. */
   agrees: boolean | null;
   /** The judgment this resolve recorded (a different verdict with a reason). */
@@ -359,6 +362,18 @@ export interface ResolveResult {
   prediction: Prediction;
   /** The person chose the predicted verdict; null when judging predicted none. */
   agrees: boolean | null;
+  /**
+   * False when this is the same resolve sent again (`sameResolve`): nothing was written, and this
+   * is the first answer, its `judgment` as `unchanged`.
+   */
+  changed: boolean;
+  /** A judgment holds this decision, so judging can cite it. */
+  recorded: boolean;
+  /**
+   * With `recorded: false`: the person agreed with the prediction, so there was nothing to teach
+   * (`agreed`, with a reason or without), or gave no reason (`no-reason`).
+   */
+  notRecorded?: 'agreed' | 'no-reason';
   /** The judgment the resolve recorded: a verdict other than the predicted one, with a reason. */
   judgment?: RecordJudgmentResult;
   /**
@@ -391,43 +406,8 @@ export function resolveRecordsJudgment(
   }
 }
 
-/** True for a resolve an agent recorded that no person has confirmed. */
-function unconfirmedAgentResolve(r: PredictionResolution | undefined): boolean {
-  return r !== undefined && isAgentVia(r.via) && r.confirmed === undefined;
-}
-
-/**
- * Records a person's decision on prediction `id` (an exact id). When their verdict is not the
- * predicted one (or judging predicted none) and they give a reason, the reason is recorded as a
- * new judgment of the item, verbatim, by `input.by`, so the next judging call can cite it.
- * `deps.via` says how it was recorded: `mcp` (an agent) leaves both the resolve and the judgment
- * unconfirmed.
- *
- * Everything is checked before anything is written: `PredictionError` (`not-found`, `purged`,
- * `already-resolved`, `expired`, `unsupported`) or `JudgmentInputError`. Then the judgment is
- * recorded, and one guarded write sets the resolution with the judgment's id. When that write
- * loses a race the judgment is withdrawn and purged and the call fails `conflict`.
- *
- * A person's resolve (any `via` but `mcp`) replaces an agent's unconfirmed one: the agent's
- * resolve moves to `superseded`, and the judgment it recorded is withdrawn, before the person's
- * is recorded.
- */
-export async function resolvePrediction(
-  id: string,
-  input: ResolveInput,
-  deps: RecordJudgmentDeps & { via: JudgmentVia },
-): Promise<ResolveResult> {
-  const store = predictionsOf(deps.store);
-  const now = deps.now ?? new Date();
-  let p = await store.getPrediction(deps.grant, id);
-  if (p === null) throw fail('not-found');
-  if (p.purged !== undefined) throw fail('purged');
-  const supersede = !isAgentVia(deps.via) && unconfirmedAgentResolve(p.resolution);
-  if (p.resolution !== undefined && !supersede) throw fail('already-resolved');
-  if (Date.parse(p.expiresAt) <= now.getTime()) throw fail('expired');
-  // Checked now, so the guarded writes below never fail on the grant after a change.
-  if (!grantWrites(deps.grant, p)) throw new GrantError();
-
+/** `input` as a resolution of `p` stores it: labels lowercased, text trimmed, secrets redacted. */
+function decisionOf(input: ResolveInput, p: Prediction) {
   if (typeof input !== 'object' || input === null) {
     throw new JudgmentInputError('a resolve must be an object');
   }
@@ -447,11 +427,142 @@ export async function resolvePrediction(
     throw new JudgmentInputError(`criteria has more than ${JUDGMENT_LIMITS.criteria} entries`);
   }
   const criteria = [...new Set((input.criteria ?? []).map((c) => judgmentCriterion(c)))];
-  const label = labelOf(deps.label, isAgentVia(deps.via));
+  return { verdict, ...(reason !== undefined && { reason }), criteria, by };
+}
+
+/** The domain a judgment of `p` is recorded in. */
+const domainOf = (input: ResolveInput, p: Prediction): string | undefined =>
+  input.domain !== undefined ? judgmentDomain(input.domain) : (p.domain ?? p.item.domain);
+
+type ResolveDeps = RecordJudgmentDeps & { via: JudgmentVia; operator?: string };
+
+/** How a resolve arrived, as the resolution stores it. An agent names no operator. */
+function arrivalOf(deps: ResolveDeps) {
+  const agent = isAgentVia(deps.via);
+  return {
+    via: deps.via,
+    ...labelOf(deps.label, agent),
+    ...(!agent &&
+      deps.operator !== undefined && {
+        operator: scrub(judgmentField('operator', deps.operator, JUDGMENT_LIMITS.by)).text,
+      }),
+  };
+}
+
+/**
+ * True when `b` is resolve `a` sent again, as by a caller that lost the answer. Compared as they
+ * are stored: the same verdict, the same reason, the same criteria in any order, the same expert
+ * (`by`), and the same person behind it, arrived the same way (`via`, `operator`, `origin`,
+ * `reviewer`, `upstream`). Two people who decide the same thing are two decisions, not a retry,
+ * so any difference in who makes this false.
+ *
+ * An agent's resolve names nobody behind it, and a person's confirm replaces its origin, so for
+ * an agent only `via` counts.
+ */
+function sameResolve(
+  a: Omit<PredictionResolution, 'at' | 'agrees'>,
+  b: Omit<PredictionResolution, 'at' | 'agrees'>,
+): boolean {
+  const key = (r: typeof a) =>
+    JSON.stringify([
+      r.verdict,
+      r.reason,
+      [...r.criteria].sort(),
+      r.by,
+      r.via,
+      ...(isAgentVia(r.via)
+        ? []
+        : [r.operator, r.origin, r.reviewer, r.upstream?.system, r.upstream?.actor]),
+    ]);
+  return key(a) === key(b);
+}
+
+/** Whether resolution `r` recorded a judgment, and why not. */
+const recordedFields = (
+  r: Pick<PredictionResolution, 'agrees' | 'judgmentId'>,
+): Pick<ResolveResult, 'recorded' | 'notRecorded'> =>
+  r.judgmentId !== undefined
+    ? { recorded: true }
+    : { recorded: false, notRecorded: r.agrees === true ? 'agreed' : 'no-reason' };
+
+/** The first answer to the resolve of `p`, when `input` is that resolve sent again; else null. */
+async function firstAnswer(
+  p: Prediction & { resolution: PredictionResolution },
+  input: ResolveInput,
+  deps: ResolveDeps,
+): Promise<ResolveResult | null> {
+  const r = p.resolution;
+  const m = r.judgmentId === undefined ? null : await deps.store.get(deps.grant, r.judgmentId);
+  try {
+    if (!sameResolve(r, { ...decisionOf(input, p), ...arrivalOf(deps) })) return null;
+    if (m?.judgment !== undefined && domainOf(input, p) !== m.judgment.domain) return null;
+  } catch (e) {
+    // What could never have been stored is not what was.
+    if (e instanceof JudgmentInputError) return null;
+    throw e;
+  }
+  const replaced = isAgentVia(r.via) ? undefined : p.superseded?.at(-1);
+  const { kept } = replaced === undefined ? {} : await replacedJudgment(deps, replaced);
+  return {
+    prediction: p,
+    agrees: r.agrees,
+    changed: false,
+    ...recordedFields(r),
+    ...(m !== null && { judgment: { outcome: 'unchanged', memory: m, redacted: [] } }),
+    ...keptFields(kept),
+  };
+}
+
+/** True for a resolve an agent recorded that no person has confirmed. */
+function unconfirmedAgentResolve(r: PredictionResolution | undefined): boolean {
+  return r !== undefined && isAgentVia(r.via) && r.confirmed === undefined;
+}
+
+/**
+ * Records a person's decision on prediction `id` (an exact id). When their verdict is not the
+ * predicted one (or judging predicted none) and they give a reason, the reason is recorded as a
+ * new judgment of the item, verbatim, by `input.by`, so the next judging call can cite it.
+ * `deps.via` says how it was recorded: `mcp` (an agent) leaves both the resolve and the judgment
+ * unconfirmed. `deps.operator` is the person who hands it in, when that is not `input.by`.
+ *
+ * The same resolve sent again (`sameResolve`) writes nothing and returns the first answer, with
+ * `changed: false`; any other decision on a resolved prediction is `already-resolved`.
+ *
+ * Everything is checked before anything is written: `PredictionError` (`not-found`, `purged`,
+ * `already-resolved`, `expired`, `unsupported`) or `JudgmentInputError`. Then the judgment is
+ * recorded, and one guarded write sets the resolution with the judgment's id. When that write
+ * loses a race the judgment is withdrawn and purged and the call fails `conflict`.
+ *
+ * A person's resolve (any `via` but `mcp`) replaces an agent's unconfirmed one, however old the
+ * prediction is: the agent's resolve moves to `superseded`, and the judgment it recorded is
+ * withdrawn, before the person's is recorded.
+ */
+export async function resolvePrediction(
+  id: string,
+  input: ResolveInput,
+  deps: ResolveDeps,
+): Promise<ResolveResult> {
+  const store = predictionsOf(deps.store);
+  const now = deps.now ?? new Date();
+  let p = await store.getPrediction(deps.grant, id);
+  if (p === null) throw fail('not-found');
+  if (p.purged !== undefined) throw fail('purged');
+  const supersede = !isAgentVia(deps.via) && unconfirmedAgentResolve(p.resolution);
+  if (p.resolution !== undefined && !supersede) {
+    const first = await firstAnswer({ ...p, resolution: p.resolution }, input, deps);
+    if (first === null) throw fail('already-resolved');
+    return first;
+  }
+  if (!supersede && Date.parse(p.expiresAt) <= now.getTime()) throw fail('expired');
+  // Checked now, so the guarded writes below never fail on the grant after a change.
+  if (!grantWrites(deps.grant, p)) throw new GrantError();
+
+  const decision = decisionOf(input, p);
+  const { verdict, reason, criteria, by } = decision;
+  const arrival = arrivalOf(deps);
   const agrees = p.verdict === null ? null : verdict === p.verdict;
   const records = reason !== undefined && agrees !== true;
-  const domain =
-    input.domain !== undefined ? judgmentDomain(input.domain) : (p.domain ?? p.item.domain);
+  const domain = domainOf(input, p);
   if (records && domain === undefined) {
     throw new JudgmentInputError(
       'domain is needed to record the reason as a judgment: the prediction has none',
@@ -482,13 +593,9 @@ export async function resolvePrediction(
   const done: Prediction = {
     ...p,
     resolution: {
-      verdict,
-      ...(reason !== undefined && { reason }),
-      criteria,
-      by,
+      ...decision,
       at: iso,
-      via: deps.via,
-      ...label,
+      ...arrival,
       agrees,
       ...(judgment !== undefined && { judgmentId: judgment.memory.id }),
     },
@@ -507,11 +614,10 @@ export async function resolvePrediction(
   return {
     prediction: done,
     agrees,
+    changed: true,
+    ...recordedFields({ agrees, judgmentId: judgment?.memory.id }),
     ...(judgment !== undefined && { judgment }),
-    ...(kept !== undefined && {
-      agentJudgmentKept: kept.id,
-      agentJudgmentKeptReason: kept.reason,
-    }),
+    ...keptFields(kept),
   };
 }
 
@@ -519,6 +625,27 @@ export async function resolvePrediction(
 interface Kept {
   id: string;
   reason: AgentJudgmentKeptReason;
+}
+
+const keptFields = (
+  k: Kept | undefined,
+): Pick<ResolveResult, 'agentJudgmentKept' | 'agentJudgmentKeptReason'> =>
+  k === undefined ? {} : { agentJudgmentKept: k.id, agentJudgmentKeptReason: k.reason };
+
+/** What a person replacing agent resolve `s` does with the judgment it recorded, if anything. */
+async function replacedJudgment(
+  deps: RecordJudgmentDeps,
+  s: SupersededResolution,
+): Promise<{ withdraw?: Memory; kept?: Kept }> {
+  const id = s.judgmentId;
+  if (id === undefined) return {};
+  const m = await deps.store.get(deps.grant, id);
+  if (m !== null && m.judgment?.withdrawn !== undefined) return {};
+  if (m === null || !grantWrites(deps.grant, m)) return { kept: { id, reason: 'not-writable' } };
+  if (m.judgment === undefined || !isUnconfirmedAgentJudgment(m.judgment)) {
+    return { kept: { id, reason: 'confirmed' } };
+  }
+  return { withdraw: m };
 }
 
 /**
@@ -554,24 +681,16 @@ async function supersedeAgentResolve(
   const withdraw: Memory[] = [];
   let kept: Kept | undefined;
   for (const s of history) {
-    if (s.judgmentId === undefined) continue;
-    const latest = s === history[history.length - 1];
-    const m = await deps.store.get(deps.grant, s.judgmentId);
-    if (m !== null && m.judgment?.withdrawn !== undefined) continue;
-    if (m === null || !grantWrites(deps.grant, m)) {
-      if (latest) kept = { id: s.judgmentId, reason: 'not-writable' };
-      continue;
-    }
-    if (m.judgment === undefined || !isUnconfirmedAgentJudgment(m.judgment)) {
-      if (latest) kept = { id: s.judgmentId, reason: 'confirmed' };
-      continue;
-    }
-    withdraw.push(m);
+    const replaced = await replacedJudgment(deps, s);
+    if (replaced.withdraw !== undefined) withdraw.push(replaced.withdraw);
+    if (s === history.at(-1)) kept = replaced.kept;
   }
   const { resolution: _r, ...rest } = p;
   const reopened: Prediction = {
     ...rest,
     superseded: history,
+    // It waits for a person again. Past its first expiry it would be pruned before theirs lands.
+    expiresAt: new Date(now.getTime() + PREDICTION_LIMITS.ttlDays * 86_400_000).toISOString(),
     revision: p.revision + 1,
     updatedAt: iso,
   };

@@ -409,16 +409,20 @@ function labels(field: string, v: unknown, max: number): string[] | undefined {
   return v as string[];
 }
 
+/** The verdicts one decision is chosen from, normalised: at least two labels. */
+function verdictSet(v: unknown): string[] {
+  const raw = labels('verdicts', v, JUDGMENT_LIMITS.verdicts) ?? DEFAULT_VERDICTS;
+  const verdicts = [...new Set(raw.map((x) => judgmentLabel('verdicts', x)))];
+  if (verdicts.length < 2) throw new JudgmentInputError('verdicts needs at least two labels');
+  return verdicts;
+}
+
 /** Checks and normalises `input` (labels lowercased, text trimmed). Throws `JudgmentInputError`. */
 export function normaliseJudgment(input: JudgmentInput, now: Date): JudgmentCore {
   if (typeof input !== 'object' || input === null) {
     throw new JudgmentInputError('a judgment must be an object');
   }
-  const rawVerdicts = labels('verdicts', input.verdicts, JUDGMENT_LIMITS.verdicts);
-  const verdicts = [
-    ...new Set((rawVerdicts ?? DEFAULT_VERDICTS).map((v) => judgmentLabel('verdicts', v))),
-  ];
-  if (verdicts.length < 2) throw new JudgmentInputError('verdicts needs at least two labels');
+  const verdicts = verdictSet(input.verdicts);
   const verdict = judgmentLabel('verdict', input.verdict);
   if (!verdicts.includes(verdict)) {
     throw new JudgmentInputError(`verdict must be one of: ${verdicts.join(', ')}`);
@@ -1022,6 +1026,8 @@ export async function withdrawJudgment(
     validTo: closeAt(full, now),
     updatedAt: iso,
   });
+  // Again, for one that judging kept in between; from here on the store refuses them.
+  await purgePredictionsCiting(store, grant, [m.id], by, now);
   return true;
 }
 
@@ -1101,6 +1107,8 @@ export async function purgeJudgment(
     validTo: closeAt(full, now),
     updatedAt: iso,
   });
+  // Again, as `withdrawJudgment` does.
+  await purgePredictionsCiting(store, grant, [m.id], by, now);
   return true;
 }
 
@@ -1191,7 +1199,7 @@ export const PREDICTION_LIMITS = Object.freeze({
 /**
  * Predictions that still cite a judgment that was withdrawn, purged or forgotten: their text
  * could not be purged (`leftover`). The judgment was left as it was, so the same call can be
- * tried again.
+ * tried again; only one that judging kept while the call ran can fail after it changed.
  */
 export class PredictionPurgeError extends Error {
   override readonly name = 'PredictionPurgeError';
@@ -1291,6 +1299,8 @@ function predictionRecord(
   ctx: Pick<Prediction, 'scope' | 'address' | 'author'> & {
     item: Prediction['item'];
     used: Judgment[];
+    /** The caller's own set (`JudgeOptions.verdicts`), normalised. */
+    verdicts?: string[];
     now: Date;
     ttlDays: number;
   },
@@ -1301,10 +1311,15 @@ function predictionRecord(
   // Over the cap, the predicted verdict goes first, so the cap never drops it.
   const cited = [...new Set(ctx.used.flatMap((j) => j.verdicts))];
   const predicted = r.prediction?.verdict;
-  const verdicts = firstLabels(
+  const fromCited =
     predicted !== undefined && cited.length > JUDGMENT_LIMITS.verdicts && cited.includes(predicted)
       ? [predicted, ...cited]
-      : cited,
+      : cited;
+  // The caller's set first, whole; the predicted verdict too, so a person can agree with it.
+  const verdicts = firstLabels(
+    ctx.verdicts === undefined
+      ? fromCited
+      : [...ctx.verdicts, ...(predicted === undefined ? [] : [predicted])],
     JUDGMENT_LIMITS.verdicts,
   );
   const { item } = ctx;
@@ -1380,6 +1395,13 @@ export interface JudgeOptions {
    * recorded anything in an expert's name.
    */
   includeAgentRecorded?: boolean;
+  /**
+   * The verdicts a person may decide this item with, at least two, for the kept prediction.
+   * Default: those of the cited precedents, or approved and rejected when there are none. They do
+   * not change what is predicted: a predicted verdict they lack is added (up to
+   * `JUDGMENT_LIMITS.verdicts` in all).
+   */
+  verdicts?: readonly string[];
   /** Leave these out (evaluation: an item never counts as its own precedent). */
   exclude?: (m: Memory & { judgment: Judgment }) => boolean;
 }
@@ -1560,6 +1582,8 @@ export async function judge(
   const k = Math.max(1, Math.min(opts.k ?? JUDGE_DEFAULTS.k, 20));
   const threshold = opts.threshold ?? JUDGE_DEFAULTS.threshold;
   const minAgreement = opts.minAgreement ?? JUDGE_DEFAULTS.minAgreement;
+  // Checked here: a bad set must not end as a prediction that could not be kept.
+  const allowed = opts.verdicts === undefined ? undefined : verdictSet(opts.verdicts);
   const summary = scrub(item.summary).text;
   const details = item.details === undefined ? undefined : scrub(item.details).text;
   const every = (
@@ -1667,13 +1691,15 @@ export async function judge(
           ...(item.by !== undefined && { by: item.by }),
         },
         used,
+        ...(allowed !== undefined && { verdicts: allowed }),
         // The item is the caller's project data: the prediction is read where that project is.
         ...projectPlacement(keep.scope, deps.grant, keep.scope.projectId),
         now,
         ttlDays: keep.ttlDays ?? PREDICTION_LIMITS.ttlDays,
       });
       await store.pruneExpiredPredictions?.(now, PREDICTION_LIMITS.prune);
-      // Both caps are counted by the store, in the write's transaction.
+      // Checked by the store, in the write's transaction: a judgment can be withdrawn while the
+      // decider runs, and its purge would have missed this prediction.
       const written = await store.putPrediction(
         deps.grant,
         p,
@@ -1681,6 +1707,7 @@ export async function judge(
         {
           pendingCap: PREDICTION_LIMITS.pending,
           addressPendingCap: PREDICTION_LIMITS.pendingAddress,
+          citedStand: true,
         },
       );
       if (written === 'pending-cap') return { ...r, kept: false, notKept: 'pending-cap' };

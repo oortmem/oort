@@ -520,5 +520,9 @@ export async function forgetMemory(
     }
   }
   await store.forget(grant, id);
+  // Again, for a prediction that judging kept in between; from here on the store refuses them.
+  if (target.type === 'judgment') {
+    await purgePredictionsCiting(store, grant, [id], 'forget', deps.now ?? new Date());
+  }
   return outcome;
 }

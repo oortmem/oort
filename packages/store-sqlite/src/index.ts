@@ -74,6 +74,7 @@ import {
   type Feedback,
   type FeedbackWrite,
   type PendingCaps,
+  type PredictionInsertChecks,
   type Provenance,
   type SpatialFilter,
   type Tier,
@@ -1441,6 +1442,11 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       `SELECT id FROM ${FEEDBACK_TABLE} INDEXED BY ${FEEDBACK_TABLE}_helped
        WHERE helped_key = ? AND id <> ?`,
     ),
+    /** A judgment that no one withdrew (a purge withdraws it too). */
+    judgmentStands: db.prepare<[string], { one: number }>(
+      `SELECT 1 AS one FROM memories
+       WHERE id = ? AND judgment IS NOT NULL AND json_extract(judgment, '$.withdrawn') IS NULL`,
+    ),
     feedbackMemoryHeld: db.prepare<[string], { one: number }>(
       'SELECT 1 AS one FROM memories WHERE id = ?',
     ),
@@ -2762,15 +2768,20 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       grant: Grant,
       p: Prediction,
       expect: { revision: number | null } | undefined,
-      caps: PendingCaps | undefined,
+      checks: PredictionInsertChecks | undefined,
     ): boolean | 'pending-cap' => {
       const was = predictionRow(p.id);
       if (was !== undefined && (!grantWrites(grant, was) || !sameRecordAddress(was, p))) {
         return false;
       }
       if (expect !== undefined && (was?.revision ?? null) !== expect.revision) return false;
-      if (was === undefined && p.resolution === undefined && caps !== undefined) {
-        if (overCap(p, caps, q.predictionPendingAt, q.predictionPendingNode)) return 'pending-cap';
+      if (was === undefined && checks?.citedStand === true) {
+        if (p.precedentIds.some((id) => q.judgmentStands.get(id) === undefined)) return false;
+      }
+      if (was === undefined && p.resolution === undefined && checks !== undefined) {
+        if (overCap(p, checks, q.predictionPendingAt, q.predictionPendingNode)) {
+          return 'pending-cap';
+        }
       }
       writePrediction(p);
       return true;
@@ -2927,11 +2938,11 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
 
     predictions: true,
 
-    async putPrediction(grant, p, expect, caps) {
+    async putPrediction(grant, p, expect, checks) {
       open();
       assertGrant(grant);
       if (!grantWrites(grant, p)) throw new GrantError();
-      const ok = putPredictionTx.immediate(grant, p, expect, caps);
+      const ok = putPredictionTx.immediate(grant, p, expect, checks);
       // A purge replaced the text: leave none of it in the WAL.
       if (ok === true && p.purged !== undefined) truncateWal();
       return ok;

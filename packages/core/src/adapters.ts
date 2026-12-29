@@ -159,6 +159,12 @@ export interface PendingCaps {
   addressPendingCap?: number;
 }
 
+/** What a new prediction must pass, checked in the write's transaction. */
+export interface PredictionInsertChecks extends PendingCaps {
+  /** Refuse it when a judgment it cites was withdrawn, purged or forgotten. */
+  citedStand?: true;
+}
+
 export interface MemoryStore {
   /**
    * True when the store keeps `Memory.place` and applies `SearchOptions.spatial` (spatial memory,
@@ -234,18 +240,20 @@ export interface MemoryStore {
    * Writes the prediction `p` (insert or replace). With `expect`, only when the stored record's
    * `revision` is `expect.revision` (`null`: only when no record has `p.id`). Resolves to false,
    * writing nothing, when that guard fails, or when a record with `p.id` exists at another
-   * address or outside the grant. With `caps`, a new unresolved prediction is not written, and
-   * the call resolves to `'pending-cap'`, when its author already keeps `caps.pendingCap`
-   * unresolved predictions at `p`'s node (any project), or all authors together keep
-   * `caps.addressPendingCap` there; both are counted in the same transaction as the write.
-   * Without `caps` it resolves to a boolean only. Rejects with `GrantError` when `p`'s address
-   * and author are outside `grant.write`.
+   * address or outside the grant. `checks` are made in the same transaction as the write. A new
+   * unresolved prediction is not written, and the call resolves to `'pending-cap'`, when its
+   * author already keeps `checks.pendingCap` unresolved predictions at `p`'s node (any project),
+   * or all authors together keep `checks.addressPendingCap` there; without either cap it resolves
+   * to a boolean only. With `checks.citedStand`, a new prediction is not written, and the call
+   * resolves to false, when one of its `precedentIds` is withdrawn or not held here: the purge
+   * that removes such a prediction's text has been and gone. Rejects with `GrantError` when `p`'s
+   * address and author are outside `grant.write`.
    */
   putPrediction?(
     grant: Grant,
     p: Prediction,
     expect?: { revision: number | null },
-    caps?: PendingCaps,
+    checks?: PredictionInsertChecks,
   ): Promise<boolean | 'pending-cap'>;
   /** The prediction `id`, or null when it is unknown or outside the grant. */
   getPrediction?(grant: Grant, id: string): Promise<Prediction | null>;

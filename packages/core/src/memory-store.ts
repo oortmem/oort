@@ -356,7 +356,7 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
 
     predictions: true,
 
-    async putPrediction(grant, p, expect, caps) {
+    async putPrediction(grant, p, expect, checks) {
       open();
       assertGrant(grant);
       if (!grantWrites(grant, p)) throw new GrantError();
@@ -365,9 +365,16 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
         return false;
       }
       if (expect !== undefined && (was?.revision ?? null) !== expect.revision) return false;
-      if (was === undefined && p.resolution === undefined && caps !== undefined) {
+      if (was === undefined && checks?.citedStand === true) {
+        const stands = (id: string) => {
+          const j = (main.get(id) ?? cold.get(id))?.judgment;
+          return j !== undefined && j.withdrawn === undefined;
+        };
+        if (!p.precedentIds.every(stands)) return false;
+      }
+      if (was === undefined && p.resolution === undefined && checks !== undefined) {
         const unresolved = [...predictions.values()].filter((x) => x.resolution === undefined);
-        if (overCap(unresolved, p, caps)) return 'pending-cap';
+        if (overCap(unresolved, p, checks)) return 'pending-cap';
       }
       predictions.set(p.id, structuredClone(p));
       return true;
