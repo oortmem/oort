@@ -1,0 +1,262 @@
+/**
+ * A fact that only confirms a memory is stored nowhere else, so it is lost when another fact of the
+ * same turn ends that memory, or rewrites it without what the first one says.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { ReconcileAction, WrittenMemory } from './adapters.js';
+import { resolveConfig } from './config.js';
+import { createMemoryStore } from './memory-store.js';
+import type { Memory } from './model.js';
+import { observe } from './observe.js';
+import { localScope } from './scope.js';
+import { makeMemory, TG, vec } from './store-conformance.js';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-observe-confirmed-'));
+const config = resolveConfig(home, { OORT_HOME: home }, { projectConfig: false });
+fs.rmSync(home, { recursive: true });
+const NOW = new Date('2026-11-05T10:00:00.000Z');
+const START = '2026-10-01T10:00:00.000Z';
+
+const MEMORY = 'CI runs on Node 20 and takes 12 minutes.';
+const TIME = 'CI takes 12 minutes.';
+const NODE = 'CI runs on Node 22 since this week.';
+
+const written = (text: string): WrittenMemory => ({
+  text,
+  stub: text,
+  entities: [],
+  type: 'semantic',
+});
+
+/** What the decision model says of the one memory each time it is asked about this fact. */
+type Fact = [text: string, ...answers: ReconcileAction[]];
+
+function world(texts: string[] = [MEMORY]) {
+  const store = createMemoryStore({ d: config.activation.d, now: () => NOW });
+  const ready = Promise.all(
+    texts.map((text, i) =>
+      store.upsert(
+        TG,
+        makeMemory({
+          id: `m${i + 1}`,
+          scope: localScope(),
+          text,
+          embedding: vec(100, 0, 0, 0),
+          validFrom: START,
+          createdAt: START,
+          updatedAt: START,
+        }),
+      ),
+    ),
+  );
+  const live = async (): Promise<string[]> =>
+    (await store.list(TG))
+      .filter((m) => m.expiredAt === null && (m.validTo === null || m.validTo > NOW.toISOString()))
+      .map((m) => m.text)
+      .sort();
+  return {
+    live,
+    get: (id: string): Promise<Memory | null> => store.get(TG, id),
+    /**
+     * One turn that is split into `facts`, or is one fact, `whole`. `meanwhile` runs once, while the
+     * model is asked.
+     */
+    async save(
+      facts: Fact[],
+      o: { at?: string; meanwhile?: () => Promise<unknown>; whole?: boolean } = {},
+    ) {
+      await ready;
+      let waiting = o.meanwhile;
+      const asked = new Map<string, number>();
+      return observe(
+        {
+          userText: facts.map(([t]) => t).join(' '),
+          assistantText: '',
+          toolSummaries: [],
+          at: o.at ?? NOW.toISOString(),
+        },
+        localScope(),
+        {
+          store,
+          config,
+          now: NOW,
+          embed: { dimension: 4, embed: async (xs) => xs.map(() => vec(100, 0, 0, 0)) },
+          decide: {
+            gate: async () => ({ shouldStore: 1, salience: 0.5, types: {}, decisions: [] }),
+            reconcile: async (obs, candidates) => {
+              const [text, ...answers] = facts.find(([t]) => t === obs.userText) as Fact;
+              const n = asked.get(text) ?? 0;
+              asked.set(text, n + 1);
+              const action = answers[Math.min(n, answers.length - 1)] as ReconcileAction;
+              const run = waiting;
+              waiting = undefined;
+              await run?.();
+              if (candidates.length === 0)
+                return [{ candidateId: null, action: 'ADD', probability: 0.9, decisions: [] }];
+              return candidates.map((c, i) => ({
+                candidateId: c.id,
+                action: i === 0 ? action : 'NOOP',
+                probability: 0.9,
+                decisions: [
+                  { stage: 'reconcile', question: text, answer: action, probability: 0.9 },
+                ],
+              }));
+            },
+          },
+          write: {
+            write: async () => written(facts[0]![0]),
+            ...(o.whole !== true && { writeMany: async () => facts.map(([t]) => written(t)) }),
+          },
+        },
+      );
+    },
+  };
+}
+
+const CLAIMED = {
+  stage: 'write',
+  question: 'prior-claimed',
+  answer: 'add-instead',
+  probability: 1,
+};
+
+describe('observe: a fact confirms a memory that another fact of its turn changes', () => {
+  const orders = ['confirmed first', 'confirmed last'] as const;
+  const inOrder = (order: (typeof orders)[number], confirm: Fact, other: Fact): Fact[] =>
+    order === 'confirmed first' ? [confirm, other] : [other, confirm];
+
+  for (const order of orders) {
+    it.each(['SUPERSEDE', 'CORRECT'] as const)(
+      `confirmed.stays-current-when-the-memory-is-ended (%s, ${order})`,
+      async (action) => {
+        const w = world();
+        const facts = inOrder(order, [TIME, 'REINFORCE'], [NODE, action]);
+        const r = await w.save(facts);
+        expect(await w.live()).toEqual([NODE, TIME]);
+        const ended = (await w.get('m1'))!;
+        expect(ended.expiredAt).not.toBeNull();
+        // It was not confirmed: neither as said again, nor as used.
+        expect(ended.lastConfirmedAt).toBeNull();
+        expect(ended.accessLog.count).toBe(0);
+        // Results and decisions are in the order of the facts, whichever was applied first.
+        const done = action === 'SUPERSEDE' ? 'superseded' : 'corrected';
+        expect(r.memories.map((m) => m.outcome)).toEqual(
+          facts.map(([, a]) => (a === 'REINFORCE' ? 'added' : done)),
+        );
+        expect(r.outcome).toBe(r.memories[0]!.outcome);
+        const asked = r.decisions.filter((d) => d.question === 'fact' || d.stage === 'reconcile');
+        expect(asked.map((d) => d.answer)).toEqual(['1/2', facts[0]![1], '2/2', facts[1]![1]]);
+        const own = r.memories[facts.findIndex(([, a]) => a === 'REINFORCE')]!;
+        expect((await w.get(own.memoryId!))!.source.decisions).toContainEqual(CLAIMED);
+      },
+    );
+
+    it(`confirmed.stays-current-when-the-memory-is-rewritten-without-it (${order})`, async () => {
+      const w = world();
+      const node = 'CI runs on Node 20.11 on every push.';
+      await w.save(inOrder(order, [TIME, 'REINFORCE'], [node, 'REFINE']));
+      expect(await w.live()).toEqual([node, TIME].sort());
+    });
+
+    it(`confirmed.is-not-stored-twice-when-the-rewritten-memory-still-says-it (${order})`, async () => {
+      const w = world();
+      const all = 'CI runs on Node 20 on every push and takes 12 minutes.';
+      const r = await w.save(inOrder(order, [TIME, 'REINFORCE'], [all, 'REFINE']));
+      expect(await w.live()).toEqual([all]);
+      expect(r.counts).toMatchObject({ updated: 1, reinforced: 1 });
+    });
+
+    it(`confirmed.outlives-a-memory-that-ends-later (${order})`, async () => {
+      const w = world();
+      const later = 'From 1 December 2026 CI runs on Node 22.';
+      await w.save(inOrder(order, [TIME, 'REINFORCE'], [later, 'SUPERSEDE']));
+      const old = (await w.get('m1'))!;
+      expect([old.expiredAt, old.supersededBy === null]).toEqual([null, false]);
+      expect(await w.live()).toContain(TIME);
+    });
+
+    it(`confirmed.a-late-turn-that-leaves-the-memory-current-confirms-it (${order})`, async () => {
+      const w = world();
+      const facts = inOrder(order, [TIME, 'REINFORCE'], ['CI runs on Node 18.', 'SUPERSEDE']);
+      const r = await w.save(facts, { at: '2026-09-01T10:00:00.000Z' });
+      expect(await w.live()).toEqual([MEMORY]);
+      expect(r.memories.map((m) => m.outcome).sort()).toEqual(['reinforced', 'superseded']);
+      expect((await w.get('m1'))!.lastConfirmedAt).toBe(NOW.toISOString());
+    });
+  }
+
+  it('confirmed.every-fact-that-confirms-it-is-kept', async () => {
+    const w = world(['CI runs on Node 20, takes 12 minutes and mails the team.']);
+    const mail = 'CI mails the team.';
+    await w.save([
+      [TIME, 'REINFORCE'],
+      [NODE, 'SUPERSEDE'],
+      [mail, 'REINFORCE'],
+    ]);
+    expect(await w.live()).toEqual([mail, NODE, TIME]);
+  });
+
+  it('confirmed.a-memory-that-nothing-changes-is-confirmed-as-before', async () => {
+    const w = world();
+    const r = await w.save([
+      [TIME, 'REINFORCE'],
+      ['CI runs on Node 20.', 'REINFORCE'],
+    ]);
+    expect(await w.live()).toEqual([MEMORY]);
+    expect(r.memories.map((m) => [m.outcome, m.memoryId])).toEqual([
+      ['reinforced', 'm1'],
+      ['reinforced', 'm1'],
+    ]);
+    expect((await w.get('m1'))!.lastConfirmedAt).toBe(NOW.toISOString());
+  });
+});
+
+describe('observe: another turn ends the memory while a fact that confirms it waits', () => {
+  it.each(['ADD', 'NOOP'] as const)(
+    'confirmed.is-kept-when-nothing-is-about-it-any-more (%s)',
+    async (then) => {
+      const w = world();
+      const r = await w.save([[TIME, 'REINFORCE', then]], {
+        meanwhile: () => w.save([[NODE, 'SUPERSEDE']]),
+      });
+      expect(r.outcome).toBe('added');
+      expect(await w.live()).toEqual([NODE, TIME]);
+    },
+  );
+
+  it.each([
+    ['ADD', [NODE, TIME]],
+    // Nothing is about the turn any more, and nothing in it is known to be new: a turn of one fact
+    // is skipped then, as it is when it is saved after the change. So what it confirmed is lost.
+    ['NOOP', [NODE]],
+  ] as const)('confirmed.a-turn-of-one-fact-is-decided-again (%s)', async (then, live) => {
+    const w = world();
+    await w.save([[TIME, 'REINFORCE', then]], {
+      whole: true,
+      meanwhile: () => w.save([[NODE, 'SUPERSEDE']]),
+    });
+    expect(await w.live()).toEqual(live);
+  });
+
+  it('confirmed.a-fact-decided-again-as-a-repeat-is-not-lost-to-the-next-fact', async () => {
+    // The first fact had a change to make, another turn made it, and now it only confirms that.
+    const w = world();
+    const both = 'CI runs on Node 22 and takes 9 minutes.';
+    const nine = 'CI takes 9 minutes.';
+    let head: string | undefined;
+    await w.save(
+      [
+        [nine, 'SUPERSEDE', 'REINFORCE'],
+        ['CI runs on Node 24.', 'SUPERSEDE'],
+      ],
+      { meanwhile: async () => (head = (await w.save([[both, 'SUPERSEDE']])).memoryId) },
+    );
+    const live = await w.live();
+    expect((await w.get(head!))!.text).toBe(both);
+    expect(live.some((t) => t.includes('9 minutes'))).toBe(true);
+    expect(live).toContain('CI runs on Node 24.');
+  });
+});
