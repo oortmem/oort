@@ -220,7 +220,8 @@ rejects it, and every store rejects it at run time with a `TypeError`.
   The guard sees only a write that changes `updatedAt` or `tier`. An access record and an expiry
   (`expireMany`) change neither, so the list overwrites them, and a write that changes what a memory
   says must give it a new `updatedAt`.
-  `observe` uses the method for every change to a stored memory, and `recall` to restore a cold one.
+  `observe` uses the method for a change to a stored memory, and `recall` to restore a cold one. A
+  late turn, which only adds a decision to a memory, goes through `upsertManyIfUnchanged`.
   Without it a change to one memory goes through `upsertManyIfUnchanged`, and a change to several is
   compared just before `upsertMany`, which leaves that short gap.
 
