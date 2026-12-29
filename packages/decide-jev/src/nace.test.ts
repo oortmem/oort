@@ -171,6 +171,40 @@ describe('drexDecider', () => {
     expect(g.salience).toBeCloseTo(0.7);
   });
 
+  describe('drex.says-which-model-answered', () => {
+    async function told(...models: unknown[]): Promise<string[]> {
+      const names: string[] = [];
+      let n = 0;
+      const f = (async (_u: unknown, init?: RequestInit) => {
+        const { questions } = JSON.parse(String(init?.body)) as { questions: Questions };
+        return json({ model: models[n++], answers: answersTo(questions) });
+      }) as typeof fetch;
+      const drex = drexDecider({ apiKey: KEY, fetch: f, onModel: (m) => void names.push(m) });
+      for (const _ of models) expect((await drex.gate(obs)).shouldStore).toBe(0.9);
+      return names;
+    }
+
+    it('by the name in each reply', async () => {
+      expect(await told('drex-max-v2.5', 'drex-max-v3')).toEqual(['drex-max-v2.5', 'drex-max-v3']);
+    });
+
+    it('and nothing when the reply names none that can be shown', async () => {
+      const unusable = [undefined, 7, '', 'jev-1', 'drex-\u001b[2J', `drex-${'x'.repeat(100)}`];
+      expect(await told(...unusable)).toEqual([]);
+    });
+
+    it('not from a reply that failed', async () => {
+      const names: string[] = [];
+      const { fetchFn } = fakeNace(() =>
+        json({ model: 'drex-max-v3' }, 529, { 'retry-after-ms': '1' }),
+      );
+      await drexDecider({ apiKey: KEY, fetch: fetchFn, onModel: (m) => void names.push(m) }).gate(
+        obs,
+      );
+      expect(names).toEqual(['drex-max-v2.5']);
+    });
+  });
+
   describe('drex.the-cut-off-for-saving-a-turn', () => {
     /** Every yes or no question answered with `p`. */
     const sure = (p: number, sent: { body?: string } = {}) =>
