@@ -2967,16 +2967,24 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    dates (the dates its text says things happened, which recall uses for time questions) are read
    again from the new text, against the turn it was first written in, so a date only the old text
    stated is removed; the day it was said stays. Its validity dates are kept when they did not
-   come from its text (such as the end a later fact gave it). A start or end its text set ("moved
-   from 2026-10-01 to 2026-10-08") is read again from the new text in the same way; when the new
-   text sets none, the start is the time it was first written and there is no end. A memory that
-   corrected it and took that start or end, stating none of its own, gets the new one too, with
-   its own text left as it was, unless a later fact has since replaced that correction.
+   come from its text (such as the end a later fact gave it). A start or end its text set ("since
+   2026-10-01", "until 2026-12-01") is read again from the new text in the same way; when the new
+   text sets none, the start is the time it was said and there is no end.
+
+   A forget never makes a memory current that was not. When the end that goes is already past, the
+   memory stays ended: from the time it was said if it had ended by then ("moved from 2026-10-01
+   to 2026-10-08", said in November), else from the time of the forget. A memory whose start was
+   still ahead ends too, because nothing says any more when it begins.
+
    A rewrite only reuses the memory's own words, but it can still change what they say (drop a
    "not", or join two parts the wrong way), so read the line `oort forget` prints for it.
 4. The chain is re-linked over the gap, and the rewrites land only if no other write changed those
    memories meanwhile. One command rewrites at most 64 later memories; any later still that holds
    a value is named.
+5. The memories next to a rewritten one, and next to the forgotten one, lose the dates they took
+   from it. Only their dates change. One that corrected it and took its start or end gets the new
+   one. One that ended where it started now ends where it was said, so a recall as of a day in
+   between finds the earlier memory. One that was current until a start still ahead stays current.
 
 A later memory is one written after the forgotten one. A turn saved late can have put it in front
 in the chain, as history; it is checked in the same way.
