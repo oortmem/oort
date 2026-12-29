@@ -74,10 +74,11 @@ const FROM_NOW =
  */
 const writtenDatesFirst: chrono.Refiner = {
   refine(context, results) {
-    const isTime = (r: chrono.ParsedResult) => r.tags().has(TIME_TAG);
-    const isLength = (r: chrono.ParsedResult) => r.tags().has(LENGTH_TAG);
+    // `tags()` builds a set on each call, so once per result.
+    const tagged = (tag: string) => new Set(results.filter((r) => r.tags().has(tag)));
+    const [times, lengths] = [tagged(TIME_TAG), tagged(LENGTH_TAG)];
     const endOf = (r: chrono.ParsedResult) => r.index + r.text.length;
-    const dates = results.filter((r) => !isTime(r) && !isLength(r) && namesDay(r.start));
+    const dates = results.filter((r) => namesDay(r.start));
     for (const r of dates) {
       const half = FIRST_HALF.exec(r.text)?.[0].length;
       if (half === undefined || r.end === undefined || r.end === null) continue;
@@ -89,14 +90,14 @@ const writtenDatesFirst: chrono.Refiner = {
       delete r.end;
     }
     return results.filter((r) => {
-      if (isLength(r)) {
+      if (lengths.has(r)) {
         const isNext = (d: chrono.ParsedResult) =>
           d.index > endOf(r) && context.text.slice(endOf(r), d.index).trim() === '';
         return FROM_NOW.test(r.text) || dates.some(isNext);
       }
       const isRange = r.end !== undefined && r.end !== null;
       const cut = dates.find((d) =>
-        isTime(r)
+        times.has(r)
           ? r.index < endOf(d) && d.index < endOf(r)
           : isRange && r.index < d.index && d.index < endOf(r) && endOf(r) < endOf(d),
       );
@@ -115,28 +116,28 @@ export const namesDay = (c: chrono.ParsedComponents): boolean =>
 
 /**
  * chrono's parse, loading chrono only for a text with a date cue. The last few results
- * are kept, so a text read twice the same way is parsed once. `datesFirst` reads it with
- * `writtenDatesFirst`, as the validity bounds do.
+ * are kept, so a text read twice the same way is parsed once. `asBounds` reads it with
+ * `writtenDatesFirst`.
  */
 export function chronoParse(
   text: string,
   reference: chrono.ParsingReference,
-  option: chrono.ParsingOption & { datesFirst?: true },
+  asBounds = false,
 ): chrono.ParsedResult[] {
   if (!mayHaveDateCue(text)) return [];
   const instant = reference.instant instanceof Date ? reference.instant.getTime() : '';
-  const key = `${instant}|${String(reference.timezone)}|${option.forwardDate === true}|${option.datesFirst === true}|${text}`;
+  const key = `${instant}|${String(reference.timezone)}|${asBounds}|${text}`;
   const hit = cache.find((c) => c.key === key);
   if (hit !== undefined) return hit.out;
   let reader: Pick<chrono.Chrono, 'parse'> = loadChrono();
-  if (option.datesFirst === true) {
+  if (asBounds) {
     if (datesFirst === undefined) {
       datesFirst = loadChrono().casual.clone();
       datesFirst.refiners.unshift(writtenDatesFirst);
     }
     reader = datesFirst;
   }
-  const out = reader.parse(text, reference, option);
+  const out = reader.parse(text, reference);
   cache.unshift({ key, out });
   cache.length = Math.min(cache.length, CACHE_SIZE);
   return out;
@@ -555,11 +556,10 @@ function findTimes(text: string, ref: number, offset: number, forQuery: boolean)
     }
   }
   const chronoFound: Found[] = [];
-  for (const r of chronoParse(
-    text,
-    { instant: new Date(ref), timezone: offset },
-    { forwardDate: false },
-  ).slice(0, MAX_MATCHES)) {
+  for (const r of chronoParse(text, { instant: new Date(ref), timezone: offset }).slice(
+    0,
+    MAX_MATCHES,
+  )) {
     if (overlaps(out, r.index, r.text.length)) continue;
     const f = fromChrono(r, text, ref, offset, forQuery);
     if (f === undefined) continue;
