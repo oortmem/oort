@@ -15,6 +15,7 @@ import {
   scrub,
   type MemoryType,
   type MemoryWriter,
+  type Observation,
   type WrittenMemory,
 } from '@oortmem/core';
 import {
@@ -24,6 +25,7 @@ import {
   buildRewritePrompt,
   buildWriterManyPrompt,
   buildWriterPrompt,
+  noUserWords,
 } from './prompt.js';
 
 export {
@@ -256,6 +258,15 @@ function scrubbed(o: WriterOutput): {
   };
 }
 
+/**
+ * A preference is the user's, so a turn without their words holds none, whatever the model says.
+ * The type is all that code can check here: who a claim's text is about cannot be told in every
+ * language, so that is left to the prompt.
+ */
+function typed(w: WrittenMemory, obs: Observation): WrittenMemory {
+  return w.type === 'preference' && noUserWords(obs) ? { ...w, type: 'semantic' } : w;
+}
+
 /** A MemoryWriter over any AI SDK language model. Only this package talks to a provider. */
 export function aiSdkWriter(opts: {
   model: LanguageModel;
@@ -318,7 +329,7 @@ export function aiSdkWriter(opts: {
       if (action !== 'ADD' && prior === undefined) {
         throw new TypeError(`MemoryWriter.write: ${action} requires a prior memory`);
       }
-      return one(buildWriterPrompt(obs, action, prior), WRITER_SYSTEM_PROMPT);
+      return typed(await one(buildWriterPrompt(obs, action, prior), WRITER_SYSTEM_PROMPT), obs);
     },
 
     async rewriteCurrent(memory) {
@@ -338,7 +349,7 @@ export function aiSdkWriter(opts: {
             WRITER_MANY_SYSTEM_PROMPT,
             schema,
           )
-        ).memories.map(scrubbed);
+        ).memories.map((m) => typed(scrubbed(m), obs));
       let retry: string;
       try {
         return await run();

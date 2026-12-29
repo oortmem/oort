@@ -49,7 +49,12 @@ export const DECIDERS: Record<'jev' | 'drex', Decider> = {
       sdk: 'none: fetch',
       settings: `${DREX.transport.timeoutMs / 1000} s for the whole call, 1 retry`,
     }),
-    open: async (o) => (await import('@oortmem/decide-jev')).drexDecider(o),
+    // Another model has no cut-off yet. This eval reads the probabilities, so any will do here.
+    open: async (o) =>
+      (await import('@oortmem/decide-jev')).drexDecider({
+        ...o,
+        ...(o.model !== DREX.transport.model && { storeAt: 0.5 }),
+      }),
   },
 };
 

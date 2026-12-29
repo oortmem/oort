@@ -215,6 +215,9 @@ importers:
       '@huggingface/tokenizers':
         specifier: 0.2.0
         version: 0.2.0
+      '@oortmem/claude-code':
+        specifier: workspace:*
+        version: link:../claude-code
       '@oortmem/core':
         specifier: workspace:*
         version: link:../core

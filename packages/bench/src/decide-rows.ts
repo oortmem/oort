@@ -3,8 +3,9 @@ import type { Memory, MemoryType, Observation, ReconcileAction } from '@oortmem/
 
 /**
  * The labelled decision questions (`eval/decisions/rows.jsonl`): turns for the gate, facts beside
- * stored memories for reconcile, facts with no memory beside them. The labelling rule is
- * `eval/decisions/LABELS.md`.
+ * stored memories for reconcile, facts with no memory beside them. `gate-tuning.jsonl` and
+ * `gate-test.jsonl` hold more turns, to choose a gate threshold and to judge it. The labelling rule
+ * is `eval/decisions/LABELS.md`.
  */
 
 /** The reconcile answers a row is labelled with; `UPDATE` is read as `REFINE`. */
@@ -29,6 +30,8 @@ export const replaces = (a: Action): boolean => EFFECT[a] === 'rewrite' || EFFEC
 export interface GateRow {
   id: string;
   kind: 'gate';
+  /** What sort of turn it is, in the two gate sets. The model is not told. */
+  group?: string;
   lang: string;
   user: string;
   assistant: string;

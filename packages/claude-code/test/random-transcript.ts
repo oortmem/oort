@@ -1,4 +1,5 @@
 import { SESSION } from './helpers.js';
+import { answered } from './rows.js';
 
 /** A seeded generator (mulberry32): the same seed gives the same numbers. */
 export function random(seed: number): () => number {
@@ -10,6 +11,9 @@ export function random(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+/** What marks a subagent's report: a row that nobody typed and that the next reply answers. */
+const REPORT = { isMeta: true, promptSource: 'system', origin: { kind: 'peer', from: 'worker-1' } };
 
 /** `n` rows of a made-up transcript with everything a real one can hold, broken rows included. */
 export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/project'): string {
@@ -31,6 +35,7 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
     content: chance(0.1) ? 'r'.repeat(20_000) : [{ type: 'text', text: text(60) }],
   });
   const rows: string[] = [];
+  const asked: string[] = [];
   for (let i = 0; i < n; i++) {
     const role = chance(0.45) ? 'user' : 'assistant';
     // Now and then a uuid comes twice, as in a session that was resumed.
@@ -47,6 +52,7 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
         [result()],
         [result(), { type: 'text', text: chance(0.5) ? reminder : text(8) }],
         reminder,
+        `<task-notification>${text(9)}</task-notification>`,
         `${reminder}${text(8)}`,
       ]);
     } else {
@@ -54,13 +60,23 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
         [{ type: 'text', text: text(20) }],
         [{ type: 'text', text: text(20) }],
         [{ type: 'tool_use', name: 'Bash', input: { command: text(40) } }],
+        [{ type: 'tool_use', id: `ask-${i}`, name: 'AskUserQuestion', input: { questions: [] } }],
         [{ type: 'thinking', thinking: text(20) }],
       ]);
     }
+    const report = role === 'user' && chance(0.15);
+    if (report) content = text(12);
+    // An answer to the last question, or now and then to an older one.
+    const ask = chance(0.8) ? asked.at(-1) : asked.at(-2);
+    const answer = role === 'user' && !report && ask !== undefined && chance(0.4);
+    if (answer) content = [{ type: 'tool_result', tool_use_id: ask, content: text(9) }];
+    if (JSON.stringify(content).includes('AskUserQuestion')) asked.push(`ask-${i}`);
     const row = JSON.stringify({
       parentUuid: uuids.at(-1) ?? null,
       ...(chance(0.05) && { isSidechain: true }),
       ...(chance(0.05) && { isMeta: true }),
+      ...(report && REPORT),
+      ...(answer && answered({ [`Q${i}?`]: `ANSWER-${i}` })),
       type: role,
       uuid,
       ...time(),

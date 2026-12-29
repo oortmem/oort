@@ -200,6 +200,7 @@ function clockFrom(now: Date): Clock {
 }
 
 const DAY_MS = 86_400_000;
+/** For a controller that names no cut-off of its own (`GateDecision.storeAt`). */
 const GATE_THRESHOLD = 0.5;
 const HOT_SALIENCE = 0.8;
 /** How many live matches a turn is compared with. */
@@ -944,7 +945,7 @@ export async function observe(
   const g = await decide.gate(obs);
   const text = `${obs.userText}\n${obs.assistantText}`;
 
-  if (g.shouldStore < GATE_THRESHOLD) {
+  if (g.shouldStore < (g.storeAt ?? GATE_THRESHOLD)) {
     // Lexical search ignores validity, so look past superseded rows for a live one.
     const turnText = `${obs.userText} ${obs.assistantText}`;
     const turn = new Set(tokenizeLexical(turnText));
