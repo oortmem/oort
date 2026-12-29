@@ -29,21 +29,24 @@ item the CLI uses. A saved file holds answers, not scores, so a corrected label 
 `report` and `compare` refuse a file when a question has changed since, or when a row is missing,
 repeated or unknown in any run.
 
-A gate threshold has its own commands ([the rule](#choosing-a-gate-threshold)):
+A gate threshold has its own commands ([the rule](#choosing-a-gate-threshold)). Here Jev is A, the
+model in use, and Drex is B, the candidate:
 
 ```sh
-pnpm eval decisions run --set gate-tuning --out tuning.jsonl     # 139 rows a run
-pnpm eval decisions thresholds tuning.jsonl                      # the errors at every threshold, and the one to use
-pnpm eval decisions run --set gate-test --out test.jsonl         # 296 rows a run
-pnpm eval decisions gate a.jsonl test.jsonl --at 0.5 --at 0.35   # may B at 0.35 replace A at 0.5?
-pnpm eval decisions gate test.jsonl --at 0.35                    # one model's errors, by kind and language
+pnpm eval decisions run --decider drex --set gate-tuning --out b-tuning.jsonl   # 139 rows, three times
+pnpm eval decisions thresholds b-tuning.jsonl   # the errors at every threshold, the one to use, the file's hash
+pnpm eval decisions run --decider drex --set gate-test --out b-test.jsonl       # 296 rows, three times
+pnpm eval decisions run --decider jev --set gate-test --out a-test.jsonl
+pnpm eval decisions gate a-test.jsonl b-test.jsonl --tuned-on b-tuning.jsonl    # may B replace A?
+pnpm eval decisions gate b-test.jsonl --at 0.35   # one file at any threshold, by kind and language; no verdict
 ```
 
-A run makes one call a row, and each `run` command one more before the first: 418 calls for three
-runs of the tuning set and 889 for three of the test set, plus retries. The saved answers hold the
-probability as the model gave it, so another threshold needs no new calls. `thresholds` reads only
-answers to the tuning set and `gate` only answers to the test set. The model in use is asked the test
-set too, for `a.jsonl`. When B is the same model at another threshold, give the same file twice.
+Each `run` makes one call a row in each of its three runs and one more before the first: 418 calls
+for the tuning set and 889 for the test set, plus retries. The saved answers hold the probability as
+the model gave it, so another threshold needs no new calls. `thresholds` reads only answers to the
+tuning set and `gate` only answers to the test set. When B is the same model as A at another
+threshold, give its test file twice. Name a fixed model with `--model` where the default is an alias,
+as `jev-latest` is: when it comes to mean another model between B's two files, `gate` refuses them.
 
 To add a model, give it an entry in `packages/bench/src/deciders.ts`: a `DecisionController` that
 sends its requests through the `fetch` it is given, which is where the eval reads the answering
@@ -131,54 +134,71 @@ labelled by the same rule before it is asked.
 The gate gives a probability that a turn is worth storing, and core stores the turn when it is at
 least 0.5 (`GATE_THRESHOLD` in `packages/core/src/observe.ts`). Another model may need another
 threshold. It is chosen on one set of turns and judged on another, both labelled by the rule in
-`LABELS.md`. The rule below, up to "The rows", was committed before the rows of either set were
-written and before any model was asked them.
+`LABELS.md`.
 
 **What an error costs.** A skipped turn is lost for good. A needless one is noise that recall can
-still rank below the rest. A skipped turn therefore counts as three needless ones, here and in the
-verdict. The ratio follows the margins above: 3 points for a new fact that is lost, 10 points for a
-turn stored or skipped wrongly.
+still rank below the rest. When a threshold is chosen, a skipped turn therefore counts as three
+needless ones. The ratio follows the margins above: 3 points for a new fact that is lost, 10 points
+for a turn stored or skipped wrongly.
+
+**Three runs.** Every file used here holds exactly three runs: B's answers to the tuning set, B's to
+the test set and A's to the test set. `run`, `thresholds` and `gate` refuse any other number.
 
 **How the threshold is chosen**, from saved answers to `gate-tuning.jsonl`:
 
 1. Every threshold from 0.01 to 0.99 in steps of 0.01 is tried. A turn is stored when its
    probability is at least the threshold. As everywhere here, a row counts as wrong when it is wrong
-   in at least half of its runs, and a failed call is wrong at every threshold.
+   in at least half of its runs, so in two of the three, and a failed call is wrong at every
+   threshold.
 2. The cost of a threshold is 3 x the turns it skips that are worth storing, plus the turns it stores
    that are not.
 3. Neighbouring thresholds that make the same errors are one stretch. The stretch with the lowest
    cost wins; of several, the widest; of those, the lowest. The threshold is its middle, rounded down
    to a hundredth. The middle leaves the most room on both sides for turns that are not in the set.
 
-`thresholds` does this and prints every stretch, so nothing is left to judgement. Write the threshold
-down, with the saved file, before the test set is asked.
+`thresholds` does this and prints every stretch, so nothing is left to judgement. It also prints the
+sha256 of the file.
 
-**The verdict**, from saved answers to `gate-test.jsonl`. A is the model and threshold in use, today
-Jev at 0.5. B is the candidate at the threshold chosen above; it may be the same model. B may replace
-A as the gate when, with 95% confidence (one-sided, paired by row, the same interval as above), B is
-worse by less than:
+**The verdict**, from saved answers to `gate-test.jsonl`. A is the model in use, today Jev, read at
+0.5, the threshold core uses. B is the candidate; it may be the same model. `gate` takes B's answers
+to the tuning set too and works out B's threshold from them, so none can be given by hand. It refuses
+when B's two files name different models or different instructions. B may replace A as the gate when,
+with 95% confidence (one-sided, paired by row, the same interval as above), B is worse by less than:
 
-| Check                              | Margin    | Rows it is measured on           |
-| ---------------------------------- | --------- | -------------------------------- |
-| skipped a turn worth storing       | 5 points  | the turns that should be stored  |
-| stored a turn that is not worth it | 15 points | the turns that should be skipped |
+| Check                              | Margin    | Measured on                      | Why                                                                                                                                         |
+| ---------------------------------- | --------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| skipped a turn worth storing       | 5 points  | the turns that should be stored  | The turn is lost, as with `lostFact`. This margin is wider than the 3 points there only because of the number of rows: 152 here, 316 there. |
+| stored a turn that is not worth it | 10 points | the turns that should be skipped | It is noise. `wrongStore` allows 10 points, and this verdict should not be looser.                                                          |
 
 Both must pass. `gate` prints one of the same three verdicts as `compare`, and "not shown" means keep
 A. This verdict is about the gate alone. The rule above still decides the rest, unchanged; its
 `wrongStore` is scored at 0.5, so for a model that runs at another threshold this verdict is the one
 that says how its gate does.
 
-**The test set is used once for each candidate.** After its answers have been seen, that candidate
-gets no other threshold and no other wording, and no row is dropped or relabelled because of what a
-model said. A candidate changed afterwards needs new rows. The threshold belongs to a model together
-with its wording: the tuning file and the test file must name the same model and the same
-instructions, which both commands print.
+**Each set is asked once for each candidate.**
+
+- The first complete file of each set counts. `run` saves nothing when it stops early or when more
+  than 1% of its calls fail, and may then be started again. A saved file is not replaced by asking
+  again, with one exception: `gate` refuses a file of A's in which a call failed, so A is asked again.
+- The threshold and the hash of the tuning file are committed before the test set is asked. `gate`
+  prints the hash of the file it used, so that anyone can see it is the same one.
+- After its answers to the test set have been seen, a candidate gets no other threshold and no other
+  wording, and no row is dropped or relabelled because of what a model said. A candidate that is
+  changed afterwards needs new rows.
+- After "not shown", turns that are added form a new set, which is asked and judged alone. Adding them
+  to this one would mean asking until the answer suits.
+
+**When this rule was fixed.** It was first committed before the rows of either set were written. An
+independent review then changed it on 2026-12-29, when the rows existed but no decision model had been
+asked either set: the margin for needless turns went from 15 points to 10, the number of runs was
+fixed at three, `gate` got B's threshold from the tuning file instead of by hand, and the first and
+the last point of the list above were added.
 
 **The rows.** Both sets are one pool of turns, split by `splitGate` in `decide-gate.ts` with the seed
 20261229: within each kind, label, and English or not, every third row in a drawn order went to the
 tuning set. A third of the rows are not in English: Swedish, German and Spanish, then Japanese, and a
-few each in thirteen other languages. Given the paths of both files, `pnpm eval decisions split` writes
-the same two files again, as long as no label has changed.
+few each in thirteen other languages. A test splits both files together again and expects the same two
+files.
 
 | Kind           | Label | Tuning | Test | What the turn is                                             |
 | -------------- | ----- | ------ | ---- | ------------------------------------------------------------ |
@@ -244,7 +264,7 @@ of the time when they differ on 6 turns. With 152 it may miss 3 more, and 4 more
 | 18                                            | 24%                         | 59%      |
 
 These rates assume that both models also miss the same 5% of the turns. On the turns to skip, the
-candidate may store 14 more. The tuning set has 72 and 67 turns, so one turn is about 1.5 points: it
+candidate may store 8 more. The tuning set has 72 and 67 turns, so one turn is about 1.5 points: it
 shows where a threshold is far off, and neighbouring stretches often differ by a turn or two. How
 good the threshold is, only the test set says.
 

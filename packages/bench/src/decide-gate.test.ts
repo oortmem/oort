@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { DecisionController } from '@oortmem/core';
@@ -5,15 +6,20 @@ import { describe, expect, it } from 'vitest';
 import {
   chooseThreshold,
   gateStretches,
+  parseGate,
   renderGate,
   renderGateCompare,
   renderThresholds,
   splitGate,
-  type GateSide,
+  SPLIT_SEED,
+  type GateFile,
 } from './decide-gate.js';
+import { decisionsMain } from './decide-main.js';
+import { DECIDERS } from './deciders.js';
 import { parseDecisionRows, questionsHash, type GateRow } from './decide-rows.js';
 import {
   askRows,
+  instructionsHash,
   parseSaved,
   toSaved,
   type RowAnswer,
@@ -46,7 +52,11 @@ const asked = (xs: [string, boolean, number][]): [GateRow[], RowAnswer[]] => [
   xs.map(([id, , p]) => ({ run: 1, id, store: p })),
 ];
 
-const saved = (rows: readonly GateRow[], answers: RowAnswer[]): Saved => {
+const saved = (
+  rows: readonly GateRow[],
+  answers: RowAnswer[],
+  over: Partial<SavedHeader> = {},
+): Saved => {
   const runs = [...new Set(answers.map((a) => a.run))];
   const info = { startedAt: '', wallMs: 1, load: [1, 1] as [number, number], calls: rows.length };
   const header: SavedHeader = {
@@ -68,9 +78,18 @@ const saved = (rows: readonly GateRow[], answers: RowAnswer[]): Saved => {
       wireBytes: 1,
       models: ['m-1'],
     })),
+    ...over,
   };
   return { header, answers };
 };
+/** The same answers in each of `runs` runs. */
+const repeated = (answers: readonly RowAnswer[], runs = 3): RowAnswer[] =>
+  Array.from({ length: runs }, (_, i) => answers.map((a) => ({ ...a, run: i + 1 }))).flat();
+const fileOf = (
+  rows: readonly GateRow[],
+  answers: readonly RowAnswer[],
+  over?: Partial<SavedHeader>,
+): GateFile => parseGate(toSaved(saved(rows, repeated(answers), over)), 'f', rows);
 
 describe('asking the gate', () => {
   it('gate.the-raw-probability-is-saved', async () => {
@@ -139,12 +158,27 @@ describe('choosing a threshold', () => {
       ['a', true, 0.9],
       ['b', false, 0.1],
     ]);
-    const out = renderThresholds(saved(rows, answers), rows);
+    const out = renderThresholds(fileOf(rows, answers), rows);
     expect(out).toContain('Threshold: 0.50');
     expect(out).toContain('instructions w');
     expect(out).toMatch(/\| 0\.01 to 0\.10 \| 0 \| 1 \| 1 \|/);
     expect(out).toMatch(/\| 0\.11 to 0\.90 \| 0 \| 0 \| 0 \|/);
     expect(out).toMatch(/\| 0\.91 to 0\.99 \| 1 \| 0 \| 3 \|/);
+  });
+
+  it('gate.the-report-names-the-file-as-shasum-does', () => {
+    const [rows, answers] = asked([['å', true, 0.9]]);
+    const text = toSaved(saved(rows, repeated(answers)));
+    const sum = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+    expect(renderThresholds(parseGate(text, 'f', rows), rows)).toContain(`sha256 ${sum}`);
+  });
+
+  it('gate.any-number-of-runs-but-three-is-refused', () => {
+    const [rows, answers] = asked([['a', true, 0.9]]);
+    const text = (runs: number) => toSaved(saved(rows, repeated(answers, runs)));
+    for (const runs of [1, 2, 4])
+      expect(() => parseGate(text(runs), 'f', rows)).toThrow(`f: ${runs} run(s)`);
+    expect(parseGate(text(3), 'f', rows).saved.header.runs).toHaveLength(3);
   });
 
   it('gate.answers-to-the-test-set-cannot-choose-a-threshold', () => {
@@ -163,7 +197,11 @@ describe('choosing a threshold', () => {
 describe('the verdict on the test set', () => {
   const rows = Array.from({ length: 300 }, (_, i) => row(`x${i}`, i % 2 === 0));
   /** Right everywhere, but for `missed` and `needless` rows of each label, from the `from`th on. */
-  const side = (missed: number, needless: number, at = 0.5, from = 0): GateSide => {
+  const side = (
+    missed: number,
+    needless: number,
+    { at = 0.5, from = 0, ...over }: { at?: number; from?: number } & Partial<SavedHeader> = {},
+  ): GateFile => {
     const wrong = new Set([
       ...rows.filter((r) => r.expect.store).slice(from, from + missed),
       ...rows.filter((r) => !r.expect.store).slice(from, from + needless),
@@ -173,14 +211,27 @@ describe('the verdict on the test set', () => {
       id: r.id,
       store: r.expect.store !== wrong.has(r) ? at : at - 0.01,
     }));
-    return { saved: saved(rows, answers), at };
+    return fileOf(rows, answers, over);
   };
-  const verdict = (a: GateSide, b: GateSide) => renderGateCompare(a, b, rows);
+  const tuning = [row('t0', true), row('t1', false)];
+  /** A tuning file whose cheapest stretch has `at` in the middle. */
+  const tunedAt = (at: number, over?: Partial<SavedHeader>): GateFile =>
+    fileOf(
+      tuning,
+      [
+        { run: 1, id: 't0', store: at + 0.1 },
+        { run: 1, id: 't1', store: at - 0.11 },
+      ],
+      over,
+    );
+  const verdict = (a: GateFile, b: GateFile, tunedOn = tunedAt(0.5)) =>
+    renderGateCompare(a.saved, b.saved, tunedOn, { tuning, test: rows });
 
   it('gate.scored-at-the-threshold-by-label-kind-and-language', () => {
-    const { saved: s } = side(3, 1, 0.3);
+    const { saved: s } = side(3, 1, { at: 0.3 });
     const out = renderGate(s, rows, 0.3);
     expect(out).toContain('stores a turn at 0.3 and above');
+    expect(out).toContain('No verdict');
     expect(out).toMatch(/skipped a turn worth storing \| 150 \| 3 \| 2\.0% \|/);
     expect(out).toMatch(/stored a turn not worth it \| 150 \| 1 \| 0\.7% \|/);
     expect(out).toMatch(/\| fact \| store \| 150 \| 3 \|/);
@@ -190,17 +241,37 @@ describe('the verdict on the test set', () => {
     expect(renderGate(s, rows, 0.5)).toMatch(/worth storing \| 150 \| 150 \|/);
   });
 
-  it('gate.each-side-at-its-own-threshold', () => {
-    const out = verdict(side(2, 2, 0.5), side(2, 2, 0.2));
+  it('gate.a-is-read-at-one-half-and-b-at-what-its-tuning-file-gives', () => {
+    const tunedOn = tunedAt(0.2);
+    const out = verdict(side(2, 2), side(2, 2, { at: 0.2 }), tunedOn);
     expect(out).toContain('B may replace A as the gate');
     expect(out).toMatch(/A: .* at 0\.5\n/);
     expect(out).toMatch(/B: .* at 0\.2\n/);
+    expect(out).toContain(`sha256 ${tunedOn.sha256}`);
+    // The same answers, read where another tuning file puts the threshold.
+    expect(verdict(side(2, 2), side(2, 2, { at: 0.2 }))).toContain('B may not replace A');
   });
 
-  it('gate.missed-turns-weigh-more-than-needless-ones', () => {
+  it('gate.a-tuning-file-of-another-model-or-wording-is-refused', () => {
+    const [a, b] = [side(0, 0), side(0, 0, { models: ['m-2'], instructions: 'v' })];
+    const same = { models: ['m-2'], instructions: 'v' };
+    expect(verdict(a, b, tunedAt(0.5, same))).toContain('B may replace A');
+    for (const [over, what] of [
+      [{ ...same, models: ['m-1'] }, /model: m-1 .* m-2/],
+      [{ ...same, instructions: 'w' }, /instructions: w .* v/],
+      [{ ...same, decider: 'drex' }, /decider: drex .* jev/],
+    ] as const)
+      expect(() => verdict(a, b, tunedAt(0.5, { ...over, models: [...over.models] }))).toThrow(
+        what,
+      );
+  });
+
+  it('gate.five-points-of-missed-turns-and-ten-of-needless-ones', () => {
     const a = side(5, 5);
-    expect(verdict(a, side(5, 17))).toContain('B may replace A as the gate');
-    const worse = verdict(a, side(17, 5));
+    expect(verdict(a, side(8, 13))).toContain('B may replace A as the gate');
+    expect(verdict(a, side(9, 5))).not.toContain('B may replace A as the gate, by');
+    expect(verdict(a, side(5, 14))).not.toContain('B may replace A as the gate, by');
+    const worse = verdict(a, side(17, 13));
     expect(worse).toContain('B may not replace A');
     expect(worse).toMatch(/skipped a turn worth storing \|.*\| fail: B is worse \|/);
     expect(worse).toMatch(/stored a turn not worth it \|.*\| pass \|/);
@@ -211,14 +282,35 @@ describe('the verdict on the test set', () => {
   });
 
   it('gate.as-many-misses-on-other-turns-is-not-shown', () => {
-    expect(verdict(side(12, 5), side(12, 5, 0.5, 12))).toContain('Not shown that B may replace A');
+    const b = side(12, 5, { from: 12 });
+    expect(verdict(side(12, 5), b)).toContain('Not shown that B may replace A');
   });
 
   it('gate.a-baseline-with-a-failed-call-is-refused', () => {
-    const a = side(0, 0);
-    a.saved.answers[0] = { run: 1, id: 'x0', error: 'timeout' };
-    expect(() => verdict(a, side(0, 0))).toThrow(/1 failed call.*run it again/);
-    expect(verdict(side(0, 0), a)).toContain('A 0, B 1');
+    const failed = side(0, 0);
+    failed.saved.answers[0] = { run: 1, id: 'x0', error: 'timeout' };
+    expect(() => verdict(failed, side(0, 0))).toThrow(/1 failed call.*run it again/);
+    expect(verdict(side(0, 0), failed)).toContain('A 0, B 1');
+  });
+});
+
+describe('the commands', () => {
+  // Refused before a file is read, a key is looked up or anything is sent.
+  it('gate.a-verdict-takes-no-threshold-by-hand', async () => {
+    const gate = (...args: string[]) => decisionsMain(['gate', ...args]);
+    await expect(gate('a', 'b', '--at', '0.4')).rejects.toThrow(/--tuned-on/);
+    await expect(gate('a', 'b', '--tuned-on', 't', '--at', '0.4')).rejects.toThrow(/--at/);
+    await expect(gate('a', '--tuned-on', 't')).rejects.toThrow(/--at/);
+    await expect(gate('a', '--at', '1')).rejects.toThrow(/between 0 and 1/);
+  });
+
+  it('gate.the-gate-sets-are-asked-three-times', async () => {
+    const run = ['run', '--set', 'gate-test', '--out', 'x', '--runs', '2'];
+    await expect(decisionsMain(run)).rejects.toThrow(/--runs 3/);
+  });
+
+  it('gate.no-command-writes-the-sets', async () => {
+    await expect(decisionsMain(['split', 'pool.jsonl'])).rejects.toThrow(/^usage/);
   });
 });
 
@@ -250,6 +342,22 @@ describe('the gate rows', () => {
   it('gate.the-questions-of-the-first-set-are-unchanged', () => {
     // Saved answers to rows.jsonl are refused when this moves.
     expect(questionsHash(old)).toBe('f040fb56d2df1bf3');
+  });
+
+  it('gate.both-files-are-the-split-of-their-union', () => {
+    expect(splitGate(all, SPLIT_SEED)).toEqual(sets);
+  });
+
+  it('gate.both-sets-are-asked-in-the-same-words', async () => {
+    // Else the verdict would refuse every tuning file.
+    for (const decider of Object.values(DECIDERS)) {
+      const hash = (rows: GateRow[]) =>
+        instructionsHash(
+          (offline) => decider.open({ apiKey: 'k', model: decider.defaultModel, fetch: offline }),
+          rows,
+        );
+      expect(await hash(sets.tuning), decider.vendor).toBe(await hash(sets.test));
+    }
   });
 
   it('gate.both-sets-have-the-same-mix', () => {

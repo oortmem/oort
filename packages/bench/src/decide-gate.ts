@@ -12,22 +12,42 @@ import {
   type Side,
 } from './decide-report.js';
 import type { GateRow } from './decide-rows.js';
-import type { RowAnswer, Saved } from './decide-run.js';
-import { pairedLines, splitOn, wilson } from './decide-score.js';
+import { parseSaved, type RowAnswer, type Saved } from './decide-run.js';
+import { pairedLines, splitOn, STORE_AT, wilson } from './decide-score.js';
 
 /**
  * The gate at a threshold of its own: choosing it on `gate-tuning.jsonl`, and the verdict on
  * `gate-test.jsonl`. The rule is "Choosing a gate threshold" in `eval/decisions/README.md`.
  */
 
+/** Every saved file of this rule holds this many runs, so a row is wrong when two of them are. */
+export const GATE_RUNS = 3;
+
 /** A skipped turn is lost and a needless one is noise, so one skipped counts as this many. */
 const MISSED_COST = 3;
 
-/** B is worse by less than this share of the turns with each label, in the same ratio. */
+/** B is worse by less than this share of the turns with each label. */
 const GATE_CHECKS = [
   { name: LABEL['missedStore'] as string, store: true, margin: 0.05 },
-  { name: LABEL['falseStore'] as string, store: false, margin: 0.05 * MISSED_COST },
+  { name: LABEL['falseStore'] as string, store: false, margin: 0.1 },
 ];
+
+/** Saved answers to one of the two sets. */
+export interface GateFile {
+  saved: Saved;
+  /** Of the file, as `shasum -a 256` prints it. */
+  sha256: string;
+}
+
+export function parseGate(text: string, where: string, rows: readonly GateRow[]): GateFile {
+  const saved = parseSaved(text, where, rows);
+  const runs = saved.header.runs.length;
+  if (runs !== GATE_RUNS)
+    throw new Error(
+      `${where}: ${runs} run(s); a gate threshold is chosen and judged on ${GATE_RUNS}`,
+    );
+  return { saved, sha256: createHash('sha256').update(text).digest('hex') };
+}
 
 /** Wrong in at least half of its runs, as `splitOn` counts it. */
 const isWrong = (l: PairedLine): boolean => (l.metrics['wrongStore'] as number) >= 0.5;
@@ -80,15 +100,17 @@ const about = (s: Saved, rows: readonly GateRow[]): string =>
   `${s.header.decider}: answered by ${s.header.models.join(', ')}, ${s.header.date}, instructions ${s.header.instructions}. ` +
   `Runs: ${s.header.runs.length}, of ${rows.length} rows. Failed calls: ${failures(s)} (scored as wrong answers).`;
 
-export function renderThresholds(s: Saved, rows: readonly GateRow[]): string {
-  const all = gateStretches(rows, s.answers);
+export function renderThresholds({ saved, sha256 }: GateFile, rows: readonly GateRow[]): string {
+  const all = gateStretches(rows, saved.answers);
   const { from, to } = cheapest(all);
   const at = (hundredths: number): string => (hundredths / 100).toFixed(2);
   return [
-    about(s, rows),
+    about(saved, rows),
     '',
     `Threshold: ${chooseThreshold(all).toFixed(2)}, the middle of ${at(from)} to ${at(to)}, where the errors cost least.`,
-    `A skipped turn counts as ${MISSED_COST} needless ones. Write it down before the test set is asked.`,
+    `A skipped turn counts as ${MISSED_COST} needless ones.`,
+    `This file: sha256 ${sha256}`,
+    'Commit the threshold and the hash before this model is asked the test set.',
     '',
     table(
       ['Thresholds', 'Skipped, worth storing', 'Stored, not worth it', 'Cost'],
@@ -104,7 +126,7 @@ export function renderThresholds(s: Saved, rows: readonly GateRow[]): string {
 
 const label = (r: GateRow): string => (r.expect.store ? 'store' : 'skip');
 
-/** One saved file on the test set, scored at `at`. */
+/** One saved file on the test set, read at any threshold: to look at, not to decide by. */
 export function renderGate(s: Saved, rows: readonly GateRow[], at: number): string {
   const lines = pairedLines(s.header.decider, rows, s.answers, at);
   const tally = (keep: (r: GateRow) => boolean): [rows: number, wrong: number] => {
@@ -115,7 +137,7 @@ export function renderGate(s: Saved, rows: readonly GateRow[], at: number): stri
   const langs = [...new Set(rows.map((r) => r.lang))].sort();
   return [
     about(s, rows),
-    `It stores a turn at ${at} and above.`,
+    `No verdict: this only shows what goes wrong when it stores a turn at ${at} and above.`,
     '',
     table(
       ['Error', 'Rows', 'Wrong', 'Rate', '95% interval'],
@@ -147,27 +169,46 @@ export function renderGate(s: Saved, rows: readonly GateRow[], at: number): stri
   ].join('\n');
 }
 
-/** Saved answers on the test set and the threshold they are read at. */
-export interface GateSide {
-  saved: Saved;
-  at: number;
+/** The threshold B is read at, from its own answers to the tuning set. */
+function tunedThreshold(b: Saved, { saved }: GateFile, tuning: readonly GateRow[]): number {
+  const [on, of] = [saved.header, b.header];
+  for (const [what, x, y] of [
+    ['decider', on.decider, of.decider],
+    ['model', on.models.join(', '), of.models.join(', ')],
+    ['instructions', on.instructions, of.instructions],
+  ] as const)
+    if (x !== y)
+      throw new Error(
+        `B's two files differ in ${what}: ${x} on the tuning set, ${y} on the test set`,
+      );
+  return chooseThreshold(gateStretches(tuning, saved.answers));
 }
 
-/** May B, at its threshold, replace A at its own? */
-export function renderGateCompare(a: GateSide, b: GateSide, rows: readonly GateRow[]): string {
-  const sideOf = ({ saved, at }: GateSide): Side => {
+/**
+ * May B replace A as the gate? A is read at the threshold core uses, B at the one its tuning file
+ * gives.
+ */
+export function renderGateCompare(
+  a: Saved,
+  b: Saved,
+  tunedOn: GateFile,
+  sets: { tuning: readonly GateRow[]; test: readonly GateRow[] },
+): string {
+  const rows = sets.test;
+  const sideOf = (saved: Saved, at: number): Side => {
     const { decider, models, date, instructions } = saved.header;
     const name = `${decider} ${models.join(', ')} (${date}) at ${at}`;
     const lines = pairedLines(name, rows, saved.answers, at);
     return { label: name, lines, answers: saved.answers, instructions };
   };
-  const [x, y] = [sideOf(a), sideOf(b)];
+  const [x, y] = [sideOf(a, STORE_AT), sideOf(b, tunedThreshold(b, tunedOn, sets.tuning))];
   const checks = GATE_CHECKS.map(({ name, store, margin }) => {
     const of = (s: Side): PairedLine[] => linesOf(rows, s.lines, (r) => r.expect.store === store);
     return judge(name, splitOn('wrongStore', of(x), of(y)), margin);
   });
   return [
     ...compareHead(x, y),
+    `B's threshold comes from the tuning file with sha256 ${tunedOn.sha256}.`,
     '',
     verdictOn(checks, {
       may: 'B may replace A as the gate, by the rule in eval/decisions/README.md.',
