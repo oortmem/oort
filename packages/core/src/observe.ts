@@ -232,6 +232,12 @@ function clockFrom(now: Date): Clock {
   };
 }
 
+/** Every word of `text` is in `m`, so `m` most likely says it. */
+function says(m: Memory, text: string): boolean {
+  const own = new Set(tokenizeLexical(m.text));
+  return tokenizeLexical(text).every((t) => own.has(t));
+}
+
 /** For a controller that names no cut-off of its own (`GateDecision.storeAt`). */
 const GATE_THRESHOLD = 0.5;
 const HOT_SALIENCE = 0.8;
@@ -331,16 +337,26 @@ async function currentOf(
   return [...found];
 }
 
-/** The highest-probability decision that is not NOOP, or undefined. */
-function bestOf(
-  rs: ReconcileDecision[],
-): (ReconcileDecision & { action: Exclude<ReconcileAction, 'NOOP'> }) | undefined {
-  let best: (ReconcileDecision & { action: Exclude<ReconcileAction, 'NOOP'> }) | undefined;
-  for (const r of rs) {
-    if (r.action === 'NOOP') continue;
-    if (best === undefined || r.probability > best.probability) best = { ...r, action: r.action };
-  }
-  return best;
+/** How sure an answer that acts on a memory must be to be applied before a more probable ADD. */
+export const ACT_THRESHOLD = 0.8;
+
+/**
+ * The one answer `observe` applies, or undefined when they are all NOOP. Each answer is about one
+ * memory: an ADD says the fact is something other than that memory, which does not contradict an
+ * answer that confirms, rewrites or ends another. So the most probable of those is applied first,
+ * from `ACT_THRESHOLD` up. Below it the most probable answer that is not NOOP is: a memory
+ * replaced by mistake is hidden, while one missed is still there beside the new fact.
+ */
+export function answerToApply<T extends { action: ReconcileAction; probability: number }>(
+  answers: readonly T[],
+): (T & { action: Exclude<ReconcileAction, 'NOOP'> }) | undefined {
+  type Other = T & { action: Exclude<ReconcileAction, 'NOOP'> };
+  const others = answers.filter((a): a is Other => a.action !== 'NOOP');
+  const sure = others.filter((a) => a.action !== 'ADD' && a.probability >= ACT_THRESHOLD);
+  return (sure.length > 0 ? sure : others).reduce<Other | undefined>(
+    (best, a) => (best === undefined || a.probability > best.probability ? a : best),
+    undefined,
+  );
 }
 
 /** The memories a fact was compared with, and what the decision model answered about each. */
@@ -369,8 +385,10 @@ interface ApplyArgs {
   embedding: Int8Array;
   /** Authors the memory once the action and prior are known. */
   author: (action: 'ADD' | 'UPDATE' | 'SUPERSEDE', prior?: Memory) => Promise<WrittenMemory>;
-  /** What earlier memories of this turn wrote, ended or rewrote (the multi path). */
+  /** What earlier facts of this turn wrote, ended or rewrote (the multi path). */
   claimed?: Set<string>;
+  /** What earlier facts of this turn only confirmed: a later one never ends or rewrites it. */
+  confirmed?: Set<string>;
   /** All candidates NOOP means a new fact, not a skip (the multi path: the writer kept it). */
   noopMeansNew?: boolean;
 }
@@ -393,7 +411,7 @@ async function apply(
   const before = a.decisions.length;
   // A turn that had something to write still has it when no memory is about it any more. One that
   // only repeated a memory does not.
-  const wrote = bestOf(first.rs)?.action !== 'REINFORCE';
+  const wrote = answerToApply(first.rs)?.action !== 'REINFORCE';
   const retry: ApplyArgs = { ...a, noopMeansNew: a.noopMeansNew === true || wrote };
   const tries: [changed: string | undefined, decide: () => Decided | Promise<Decided>][] = [
     [undefined, () => first],
@@ -432,7 +450,7 @@ async function attempt(
       probability: 1,
     });
   }
-  let best = bestOf(rs);
+  let best = answerToApply(rs);
   if (best === undefined && a.noopMeansNew === true && rs.length > 0) {
     // Every candidate is unrelated. The writer already said this is a fact worth keeping,
     // so it is new, not noise: a store almost always has *some* nearest neighbour.
@@ -450,34 +468,47 @@ async function attempt(
     const id = best.candidateId;
     const target = candidates.find((c) => c.id === id);
     if (target === undefined) return { outcome: 'skipped' };
+    // Seen somewhere else (CON-84): a new memory, rather than drop where it was seen. Whether
+    // this is a move (a supersede) is Spatial 2's to decide.
+    let why = { stage: 'place', question: 'elsewhere' };
     if (!elsewhere(obs.place, target.place)) {
       const m = await store.get(grant, target.id);
       // The turn said no more than a memory that was forgotten meanwhile: it stays forgotten.
       const gone = { outcome: 'skipped', memoryId: target.id, reason: 'forgotten' } as const;
       if (m === null) return gone;
-      if (a.claimed?.has(m.id) !== true && claimOf(m) !== claimOf(target)) {
+      const same = claimOf(m) === claimOf(target);
+      if (!same && a.claimed?.has(m.id) !== true) {
         clock.saw(m);
         return undefined;
       }
-      // Confirming writes the memory: only where this agent may write (a Star agent reinforces a
-      // Planet memory's activation but never edits it).
-      if (grantWrites(grant, m)) {
-        const confirmed = { ...m, lastConfirmedAt: now.toISOString() };
-        if (!(await writeAllUnchanged(store, grant, [confirmed], [m]))) {
-          return (await store.get(grant, m.id)) === null ? gone : undefined;
+      // An earlier fact of this turn rewrote the memory, or ended it and wrote another in its place.
+      // What this one says is then stored nowhere, unless the new text says it too and is current
+      // for as long. One that starts later is only when the old memory holds until then. A turn with
+      // several facts has them worded already.
+      const by = m.supersededBy;
+      const next = same || by === null ? m : a.claimed?.has(by) ? await store.get(grant, by) : null;
+      const stays =
+        next !== null &&
+        isLive(next, now) &&
+        next.validTo === target.validTo &&
+        (Date.parse(next.validFrom) <= now.getTime() ||
+          (next !== m && isLive(m, now) && m.validTo === next.validFrom));
+      if (next !== null && (same || (stays && says(next, (await a.author('ADD')).text)))) {
+        // Confirming writes the memory: only where this agent may write (a Star agent reinforces a
+        // Planet memory's activation but never edits it).
+        if (grantWrites(grant, next)) {
+          const confirmed = { ...next, lastConfirmedAt: now.toISOString() };
+          if (!(await writeAllUnchanged(store, grant, [confirmed], [next]))) {
+            return (await store.get(grant, next.id)) === null ? gone : undefined;
+          }
         }
+        await store.recordAccess(grant, [next.id], now);
+        a.confirmed?.add(next.id);
+        return { outcome: 'reinforced', memoryId: next.id };
       }
-      await store.recordAccess(grant, [m.id], now);
-      return { outcome: 'reinforced', memoryId: m.id };
+      why = { stage: 'write', question: 'prior-claimed' };
     }
-    // Seen somewhere else (CON-84): a new memory, rather than drop where it was seen. Whether
-    // this is a move (a supersede) is Spatial 2's to decide.
-    decisions.push({
-      stage: 'place',
-      question: 'elsewhere',
-      answer: 'add-instead',
-      probability: 1,
-    });
+    decisions.push({ ...why, answer: 'add-instead', probability: 1 });
     best = { ...best, candidateId: null, action: 'ADD' };
   }
 
@@ -517,8 +548,8 @@ async function attempt(
     });
     prior = undefined;
   }
-  if (prior !== undefined && a.claimed?.has(prior.id) === true) {
-    // An earlier memory of this turn already ended or rewrote this prior: this one stands on its own.
+  if (prior !== undefined && (a.claimed?.has(prior.id) || a.confirmed?.has(prior.id))) {
+    // An earlier fact of this turn has this prior already: this one stands on its own.
     decisions.push({
       stage: 'write',
       question: 'prior-claimed',
@@ -1080,13 +1111,16 @@ async function observeMany(
   if (rss.length !== facts.length)
     throw new Error('reconcileMany returned the wrong number of answers');
 
-  const claimed = new Set<string>();
-  const memories: MemoryOutcome[] = [];
+  // What only confirms a memory is applied last, when it is known which memories the turn changes.
+  const confirms = (i: number) => (answerToApply(rss[i]!)?.action === 'REINFORCE' ? 1 : 0);
+  const order = [...facts.keys()].sort((x, y) => confirms(x) - confirms(y));
+  const [claimed, confirmed] = [new Set<string>(), new Set<string>()];
+  const done: { memory: MemoryOutcome; decisions: Decision[] }[] = [];
   // The gate's volatile answer is about the whole turn, not each fact of it: until there is a
   // per-fact question, facts split from a turn carry none (so none is ever marked stale).
   const turnDecisions = g.decisions.filter((d) => !isVolatileDecision(d));
-  const all: Decision[] = [...turnDecisions];
-  for (const [i, f] of facts.entries()) {
+  for (const i of order) {
+    const f = facts[i]!;
     const decisions: Decision[] = [
       ...turnDecisions,
       { stage: 'write', question: 'fact', answer: `${i + 1}/${facts.length}`, probability: 1 },
@@ -1103,6 +1137,7 @@ async function observeMany(
       embedding: f.v,
       author: async () => f.m,
       claimed,
+      confirmed,
       noopMeansNew: true,
     };
     // Looked up again, this fact is still never compared with the others of its turn.
@@ -1110,15 +1145,16 @@ async function observeMany(
       const candidates = await candidatesFor(store, f.m.text, f.v, grant, now, claimed);
       return { candidates, rs: await decide.reconcile(f.obs, candidates) };
     };
-    memories.push(await apply(args, { candidates: f.candidates, rs: rss[i]! }, lookUp));
-    all.push(...decisions.slice(turnDecisions.length));
+    const memory = await apply(args, { candidates: f.candidates, rs: rss[i]! }, lookUp);
+    done[i] = { memory, decisions: decisions.slice(turnDecisions.length) };
   }
+  const memories = done.map((d) => d.memory);
   const head = memories.find((m) => m.outcome !== 'skipped') ?? memories[0]!;
   return {
     outcome: head.outcome,
     ...(head.memoryId !== undefined && { memoryId: head.memoryId }),
     ...(head.reason !== undefined && { reason: head.reason }),
-    decisions: all,
+    decisions: [...turnDecisions, ...done.flatMap((d) => d.decisions)],
     memories,
     counts: countOf(memories),
   };
