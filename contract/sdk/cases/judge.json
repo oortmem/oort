@@ -875,7 +875,7 @@
     "options": {
       "judge": {
         "role": "expert",
-        "operator": "marcus"
+        "operator": "grace"
       }
     },
     "steps": [

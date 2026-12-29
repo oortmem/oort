@@ -412,9 +412,9 @@ try {
   `judge.withdraw` and `judge.experts.set` are refused (`expert-only`).
 - `createOort({ mode: 'cloud', judge: { role: 'expert' } })` is refused before any request
   (`expert-only`), and `judge.operator` is local only.
-- Predictions stay local: `judge.apply` keeps none in the cloud (no `predictionId`), and
-  `judge.resolve`, `judge.listPredictions`, `judge.getPrediction`, `judge.forgetPrediction`,
-  `judge.evalLive` and `exportTraining` are refused (`local-only`).
+- Predictions stay local: `judge.apply` keeps none in the cloud (no `predictionId`, and
+  `verdicts` has no effect), and `judge.resolve`, `judge.listPredictions`, `judge.getPrediction`,
+  `judge.forgetPrediction`, `judge.evalLive` and `exportTraining` are refused (`local-only`).
 - The experts list is the account's: on a handle scoped to an end user, `judge.experts.get()` is
   refused (`user-not-supported`), while recording for those experts works.
 - `refused`, `cap-unavailable` (retryable) means Oort Cloud could not keep the daily count; nothing
@@ -497,8 +497,8 @@ console.log(live.resolved, live.pending); // 1 1
   `no-reason`. A disagreement without a reason changes no later answer, so ask for one.
 - `resolve` can be sent again (newer than 0.12.0). The same decision by the same person returns
   the first answer with `changed: false`, and nothing is written. The same means the verdict, the
-  reason, the criteria (in any order), `by`, `reviewer`, the judgment's domain, and the handle's
-  role and `operator`. Anything else is `already-resolved`. That includes a second person who
+  reason, the criteria (in any order), `by`, `reviewer`, the judgment's domain, the handle's role
+  and, in the expert role, its `operator`. Anything else is `already-resolved`. That includes a second person who
   decides the same thing: the first person's decision stays the one on record.
 - An unknown id is `not-found`. A prediction resolved in another way, older than 30 days or
   purged is `refused` with reason `already-resolved`, `expired` or `purged`. None of them writes

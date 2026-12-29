@@ -798,8 +798,8 @@ export interface OortJudge {
    *
    * Safe to send again: the same decision by the same person returns the first answer, with
    * `changed: false`. The same means `verdict`, `reason`, `criteria` (in any order), `by`,
-   * `reviewer`, the recorded judgment's `domain`, and the handle's role and operator. Anything
-   * else, a second person who decides the same thing included, is refused with
+   * `reviewer`, the recorded judgment's `domain`, the handle's role and, in the expert role, its
+   * operator. Anything else, a second person who decides the same thing included, is refused with
    * `already-resolved`. Only an agent's unconfirmed resolve can be replaced: by a person, at any
    * age.
    */
