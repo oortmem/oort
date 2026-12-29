@@ -474,6 +474,47 @@ export function storeConformance(name: string, make: () => Promise<MemoryStore>)
       expect((await store.get(TG, 'a'))?.text).toBe('new a');
     });
 
+    it('upsert-all-if-unchanged-writes-all-or-nothing (CON-231)', async () => {
+      if (store.upsertAllIfUnchanged === undefined) return;
+      const a = makeMemory({ id: 'a', text: 'old a', updatedAt: '2026-01-01T00:00:00.000Z' });
+      const b = makeMemory({ id: 'b', text: 'old b', updatedAt: '2026-01-01T00:00:00.000Z' });
+      const added = makeMemory({ id: 'new', text: 'new one', embedding: vec(1, 2, 3, 4) });
+      await store.upsertMany(TG, [a, b]);
+      const all = async () =>
+        Promise.all(['a', 'b', 'new'].map(async (id) => (await store.get(TG, id))?.text));
+      const later = '2026-01-02T00:00:00.000Z';
+      const next = [added, { ...a, text: 'new a', updatedAt: later }];
+
+      // Another writer changes b: a is as it was read, and nothing is written all the same.
+      await store.upsert(TG, { ...b, text: 'changed b', updatedAt: later });
+      expect(await store.upsertAllIfUnchanged(TG, next, [a, b])).toBe(false);
+      expect(await all()).toEqual(['old a', 'changed b', undefined]);
+      expect(ids(await store.lexical(localGrant(LOCAL), 'new one', 10))).toEqual([]);
+      // Moved to another tier, forgotten, or outside the grant: the same.
+      await store.setTier(TG, 'a', 'hot');
+      expect(await store.upsertAllIfUnchanged(TG, next, [a])).toBe(false);
+      await store.setTier(TG, 'a', a.tier);
+      await store.forget(TG, 'b');
+      expect(await store.upsertAllIfUnchanged(TG, next, [a, b])).toBe(false);
+      const none = localGrant({ ...LOCAL, projectIds: [] });
+      expect(await store.upsertAllIfUnchanged(none, next, [a])).toBe(false);
+      expect(await all()).toEqual(['old a', undefined, undefined]);
+
+      // As they were read: the new memory and the changed one land together.
+      expect(await store.upsertAllIfUnchanged(TG, next, [a])).toBe(true);
+      expect(await all()).toEqual(['new a', undefined, 'new one']);
+      expect(ids(await store.dense(localGrant(LOCAL), vec(1, 2, 3, 4), 1))).toEqual(['new']);
+      // The same snapshot again is refused: the write it was read before has landed.
+      expect(await store.upsertAllIfUnchanged(TG, next, [a])).toBe(false);
+      // A memory that is refused takes the others with it, as in `upsertMany`.
+      const live = (await store.get(TG, 'a'))!;
+      const elsewhere = { ...makeMemory({ id: 'x' }), scope: { ...localScope(), orgId: 'other' } };
+      await expect(
+        store.upsertAllIfUnchanged(TG, [{ ...live, text: 'half' }, elsewhere], [live]),
+      ).rejects.toThrow(GrantError);
+      expect(await all()).toEqual(['new a', undefined, 'new one']);
+    });
+
     it('dense-zero-vector-matches-nothing (CON-141)', async () => {
       await store.upsert(TG, makeMemory({ id: 'x', embedding: vec(100, 0, 0, 0) }));
       await store.upsert(TG, makeMemory({ id: 'zero', embedding: vec(0, 0, 0, 0) }));
