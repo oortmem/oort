@@ -250,12 +250,16 @@ function toolResultSummary(b: Block): string {
 }
 
 /**
- * Whether a user row is a message from somebody else: a subagent's report (`peer`), another
- * session, a channel, a webhook, a schedule. Claude Code names the sender (`origin`), which it does
- * not for a caveat, a skill body or a summary. The user did not say it, and what Claude says next
- * answers it. A plain row of an `unclassified` sender counts like one without `origin`, as the
- * user's. Older versions of Claude Code have no `origin`: there a report is skipped like the other
- * injected rows.
+ * Whether a user row is a message from somebody else. Claude Code names the sender in `origin`,
+ * which it does not for a caveat, a skill body or a summary. Its kinds (`SDKMessageOrigin` in the
+ * Agent SDK's types) are `human`, `peer` (a subagent or another session), `channel`,
+ * `task-notification` (also a scheduled prompt or an outside event), `coordinator`, `observer`,
+ * `observer-activity`, `auto-continuation` and `unclassified`. The user did not say these, and what
+ * Claude says next answers them. A kind that is new counts as somebody else.
+ *
+ * A plain row that is `unclassified` or has no `origin` counts as the user's. If it did not, a
+ * client that is older or unusual would save no words of the user at all. An injected row without
+ * `origin`, such as a report in older versions, is skipped like the other injected rows.
  */
 function isFromOthers(row: Row): boolean {
   const kind = objectOf(row['origin'])?.['kind'];
@@ -277,33 +281,58 @@ function askId(b: Block): string | undefined {
   return 'answers' in input || 'annotations' in input ? undefined : str(b['id']);
 }
 
-/** On one line and in quotes, so that no text can look like the end of it. */
-const quoted = (s: string): string => JSON.stringify(s.replace(/[\s\u0085]+/g, ' ').trim());
+/**
+ * Every quote mark and bracket of any script, and the backslash. Left alone: an apostrophe inside a
+ * word, and the plain brackets of code and asides. The letters are listed without `Lm`, which holds
+ * `ʼ` itself: of two in a row, one would stay.
+ */
+const QUOTE_MARKS =
+  /(?!(?<=[\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{N}])['’ʻʼ׳״][\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{N}])(?:[\p{Quotation_Mark}\p{Pi}\p{Pf}`´′-‷ʹ-ʽˮ˝׳״❛-❠\\]|(?![()[\]{}（）［］｛｝])[\p{Ps}\p{Pe}])/gu;
+
+const oneLine = (s: string): string => s.replace(/[\s\u0085]+/g, ' ').trim();
+
+/** The assistant's words inside the answer line: with no quote mark left, they cannot close it. */
+const unquoted = (s: string): string => oneLine(s.replace(QUOTE_MARKS, ''));
+
+/**
+ * One answer as it stands in the user's side of a turn. The question is the assistant's text, so it
+ * comes last and without quote marks: nothing in it can look like an answer of the user.
+ */
+export function answerLine(question: string, answer: string, notes = ''): string {
+  const own = (s: string): string => JSON.stringify(oneLine(s));
+  return (
+    `The user answered ${own(answer)}${notes === '' ? '' : ` and noted ${own(notes)}`} ` +
+    `to the assistant's question "${unquoted(question)}".`
+  );
+}
 
 /**
  * What the user answered, from the data Claude Code keeps beside a result of its question tool
  * (`AskUserQuestionOutput` in the Agent SDK's types). The result's text is not read: any tool can
- * return the same words. The question is named as the assistant's, so that it cannot pass for the
- * user's request. Undefined when nobody answered: skipped, dismissed, timed out, or decided by a
- * rule or a hook. Older versions of Claude Code do not record who decided.
+ * return the same words. Undefined when nobody answered (skipped, dismissed, timed out), and when
+ * the row does not say that a person decided: a rule or a hook may have, and older versions of
+ * Claude Code do not record it. A lost answer is better than an invented one.
  */
 function answerOf(row: Row): string | undefined {
   const out = objectOf(row['toolUseResult']);
   if (out === undefined || out['afkTimeoutMs'] !== undefined) return undefined;
-  if (row['permissionDecision'] !== undefined) {
-    const by = objectOf(row['permissionDecision']);
-    const person = by?.['source'] === 'user_temporary' || by?.['source'] === 'user_permanent';
-    if (by?.['decision'] !== 'accept' || !person) return undefined;
-  }
+  const by = objectOf(row['permissionDecision']);
+  const person = by?.['source'] === 'user_temporary' || by?.['source'] === 'user_permanent';
+  if (by?.['decision'] !== 'accept' || !person) return undefined;
+
+  const asked = Array.isArray(out['questions']) ? out['questions'].map(objectOf) : [];
   const line = (question: string, answer: string, notes = ''): string =>
-    `The assistant asked ${quoted(scrubThenCut(question, QUESTION_CHARS))} and the user answered ` +
-    `${quoted(scrub(answer).text)}${notes === '' ? '' : ` and noted ${quoted(scrub(notes).text)}`}.`;
+    answerLine(scrubThenCut(question, QUESTION_CHARS), scrub(answer).text, scrub(notes).text);
 
   const reply = str(out['response'])?.trim() ?? '';
-  if (reply !== '') {
-    const asked = Array.isArray(out['questions']) ? (out['questions'] as unknown[]) : [];
-    return line(asked.map((q) => str(objectOf(q)?.['question']) ?? '').join(' '), reply);
-  }
+  if (reply !== '') return line(asked.map((q) => str(q?.['question']) ?? '').join(' '), reply);
+
+  /** An answer with the labels of the choices in it, which are the assistant's text, unquoted. */
+  const chosen = (question: string, answer: string): string => {
+    const options = asked.find((q) => q?.['question'] === question)?.['options'];
+    const labels = Array.isArray(options) ? options.map((o) => str(objectOf(o)?.['label'])) : [];
+    return labels.reduce<string>((a, l) => (l ? a.replaceAll(l, () => unquoted(l)) : a), answer);
+  };
   const lines: string[] = [];
   for (const [question, value] of Object.entries(objectOf(out['answers']) ?? {})) {
     const about = objectOf(objectOf(out['annotations'])?.[question]);
@@ -311,7 +340,7 @@ function answerOf(row: Row): string | undefined {
       Array.isArray(value) ? value.filter((v) => str(v)).join(', ') : str(value)
     )?.trim();
     if (!answer || answer === '[No preference]' || about?.['unanswered'] !== undefined) continue;
-    lines.push(line(question, answer, str(about?.['notes'])?.trim()));
+    lines.push(line(question, chosen(question, answer), str(about?.['notes'])?.trim()));
   }
   return lines.length === 0 ? undefined : lines.join('\n');
 }
@@ -466,7 +495,9 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
     if (r.role === 'user') {
       if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
       if (r.answer !== undefined && prev !== undefined && open.delete(r.answer.to)) {
-        (prev.turn.answers ??= []).push(r.answer.text);
+        const answers = (prev.turn.answers ??= []);
+        // A resumed session can write the call and its result again.
+        if (!answers.includes(r.answer.text)) answers.push(r.answer.text);
       }
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
