@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { occurrencesOf } from './event-time.js';
 import { factInterval } from './temporal.js';
 
 /** A Tuesday. */
@@ -12,6 +13,9 @@ const read = (text: string, at = AT, offset = 0): Bounds => {
   return [r.validFrom?.slice(0, 10) ?? '-', r.validTo?.slice(0, 10) ?? '-'];
 };
 const NONE: Bounds = ['-', '-'];
+/** Midnight of a day (its UTC midnight) in an offset. */
+const midnight = (day: number, offset: number): string =>
+  new Date(day - offset * 60_000).toISOString();
 
 /** Every sentence of `cases` that reads as something else, so one run shows them all. */
 const wrong = (cases: readonly (readonly [string, Bounds, string?])[]) =>
@@ -79,10 +83,13 @@ describe('factInterval: a time of day', () => {
         ['As of October 1, 9 to 5 is the schedule.', ['2026-10-01', '-']],
         ['The desk is staffed from December 1, 9:00 to 17:00.', ['2026-12-01', '-']],
         ['The desk is staffed from 2026-12-01 9:00-17:00 UTC.', ['2026-12-01', '-']],
+        ['The desk is staffed from December 1, 9am-5pm.', ['2026-12-01', '-']],
+        ['The desk is staffed from December 1, 9-5.', ['2026-12-01', '-']],
         ['The store is open from 1 December 9am until noon.', ['2026-12-01', '-']],
         ['Backups run from 1 December 22:00 to 06:00.', ['2026-12-01', '-']],
         ['The site is down from tomorrow 9am until 5pm.', ['2026-11-04', '-']],
         ['Starting today, 9am to 5pm are the support hours.', ['2026-11-03', '-']],
+        ['The freeze holds since today until 5pm.', ['2026-11-03', '-']],
         ['The site is down from today 9am until 5pm.', ['2026-11-03', '2026-11-04']],
         ['The site is down today from 9am until 5pm.', ['-', '2026-11-04']],
         // No start word: the date is the day itself.
@@ -106,6 +113,148 @@ describe('factInterval: a time of day', () => {
         ['The freeze ends 2 weeks from now.', ['-', '2026-11-18']],
         ['We have used pnpm since 3 weeks ago.', ['2026-10-13', '-']],
         ['We use port 8080 from now on.', ['2026-11-03', '-']],
+        ['We use port 8080 from today on.', ['2026-11-03', '-']],
+        ['The coupon expires 30 days from now.', ['-', '2026-12-04']],
+        ['The coupon expires 30 days from today.', ['-', '2026-12-04']],
+        ['The coupon is valid until a week from today.', ['-', '2026-11-11']],
+        ['The coupon expires two weeks after today.', ['-', '2026-11-18']],
+        // Counted from another day, which chrono leaves out: not a start on that day.
+        ['The coupon is valid until 2 weeks from tomorrow.', NONE],
+        ['The key is valid for 90 days from 2026-11-01.', ['2026-11-01', '-']],
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('factInterval: hours beside dates', () => {
+  it('temporal.the-hours-of-a-range-of-days-do-not-move-its-end', () => {
+    expect(
+      wrong([
+        [
+          'The site is down from 23:00 on 2026-11-07 until 01:00 on 2026-11-08.',
+          ['2026-11-07', '2026-11-09'],
+        ],
+        [
+          'The site is down from 11pm on November 7 until 1am on November 8.',
+          ['2026-11-07', '2026-11-09'],
+        ],
+        [
+          'The desk is staffed from 2026-11-09 to 2026-11-13, 9 to 5.',
+          ['2026-11-09', '2026-11-14'],
+        ],
+        [
+          'The desk is staffed from 2026-11-09 until 2026-11-13, 9am to 5pm.',
+          ['2026-11-09', '2026-11-14'],
+        ],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.daily-hours-after-a-date-are-no-end', () => {
+    expect(
+      wrong([
+        ['The shop opens on 2026-12-01, 9am until 5pm daily.', NONE],
+        ['The shop opens on 2026-12-01, every day 9am until 5pm.', NONE],
+        ['The shop is open 1 December 9am until 5pm on weekdays.', NONE],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.a-stated-time-zone-is-read-in-the-turns', () => {
+    expect(
+      wrong([
+        // 07:00 on the 2nd where it was said.
+        ['The site is down until 2026-12-01T23:00:00-08:00.', ['-', '2026-12-03']],
+        ['The site is down until 2026-12-01T12:00:00-08:00.', ['-', '2026-12-02']],
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('factInterval: more than one fact', () => {
+  it('temporal.bounds-of-two-facts-are-never-joined', () => {
+    expect(
+      wrong([
+        [
+          'We have used pnpm since 2024-05-01. The registry was down from 2026-03-01 to 2026-03-07.',
+          ['2024-05-01', '-'],
+        ],
+        [
+          'As of 2026-10-01 the team uses Linear; the Jira export ran from 2026-10-05 to 2026-10-09.',
+          ['2026-10-01', '-'],
+        ],
+        [
+          'Starting 2026-11-01 deploys need approval, except from 2026-12-24 to 2026-12-26.',
+          ['2026-11-01', '-'],
+        ],
+        [
+          'The API has used v2 since March 1, and the old one stays until 1 December 2026.',
+          ['2026-03-01', '-'],
+        ],
+        // The range first.
+        [
+          'The registry was down from 2026-03-01 to 2026-03-07. We have used pnpm since 2024-05-01.',
+          ['2024-05-01', '-'],
+        ],
+        [
+          'The freeze holds until 2026-12-01, and we have used pnpm since 2024-05-01.',
+          ['2024-05-01', '-'],
+        ],
+        // One ends, the next starts: the second is not hidden until then.
+        ['It costs $20 until December 1 and $25 from December 2.', NONE],
+        ['Billing uses the old rate until 2026-12-01 and the new rate from 2026-12-02.', NONE],
+        ['Until December 1 the desk is in hall 2, from December 2 it is in hall 3.', NONE],
+        // Two ranges, two ends, two starts: which one?
+        [
+          'The pool is open from 2026-06-01 until 2026-08-31 and from 2026-12-01 until 2027-01-05.',
+          NONE,
+        ],
+        ['The freeze holds until 2026-12-01, for billing until 2026-12-08.', NONE],
+        ['The freeze holds until 2026-12-01, then until 2026-12-08.', NONE],
+        ['We use v2 since 2026-03-01, v1 stays until 2026-12-01.', ['2026-03-01', '-']],
+        ['The web app has used v2 since 2026-03-01 and the docs since 2026-05-01.', NONE],
+        ['As of October 1 the rota starts November 9.', NONE],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.a-start-and-an-end-of-one-fact-are-joined', () => {
+    const both: Bounds = ['2026-10-01', '2026-12-02'];
+    expect(
+      wrong([
+        ['Since October 1 the freeze holds until December 1.', both],
+        ['Since October 1, the freeze holds until December 1.', both],
+        ['The freeze holds until December 1, starting October 1.', both],
+        ['The freeze starts October 1 and ends December 1.', both],
+        ['The freeze starts on October 1 and it ends on December 1.', ['-', '2026-12-02']],
+        ['The freeze holds since October 1, and it lasts until December 1.', both],
+        ['We are on v2.1 since October 1 and stay on it until December 1.', ['2026-10-01', '-']],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.an-end-before-its-start-sets-neither', () => {
+    expect(
+      wrong([
+        ['Since 2026-12-01 we use bun until 2026-11-20.', NONE],
+        ['The freeze holds until 2026-11-20 starting 2026-12-01.', NONE],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.an-end-that-is-over-does-not-hide-what-else-is-said', () => {
+    expect(
+      wrong([
+        ['The freeze ran until yesterday; deploys are open again.', NONE],
+        ['The freeze ran from 2026-10-01 to 2026-10-31. Deploys are open again.', NONE],
+        ['The freeze ran until yesterday, but the tag is still blocked.', NONE],
+        // Nothing else is said, or it is not over.
+        ['The freeze ran until yesterday.', ['-', '2026-11-03']],
+        ['The freeze ran from 2026-10-01 to 2026-10-31.', ['2026-10-01', '2026-11-01']],
+        [
+          "I'm away from 9 to 20 November. Bo decides while I'm gone.",
+          ['2026-11-09', '2026-11-21'],
+        ],
       ]),
     ).toEqual([]);
   });
@@ -153,12 +302,9 @@ describe('factInterval: two dates', () => {
         ['The freeze holds from 2026-10-01 at 09:00 to 2026-12-01 at 17:00.', both],
         ['It works from 2026-10-01T09:00:00+02:00 until 2026-12-01T17:00:00+02:00.', both],
         ['The freeze holds from October 1 to 1 December 2026.', both],
-        ['The freeze holds from October 1 to 12/1/2026.', both],
         ['The freeze holds from November 10 to 20 December.', ['2026-11-10', '2026-12-21']],
         ['The discount runs from 2026-11-10 until 2026-11-20.', ['2026-11-10', '2026-11-21']],
         ['The discount runs from tomorrow until next Friday.', ['2026-11-04', '2026-11-14']],
-        // It moved: read as a period, as before.
-        ['The release moved from 2026-10-01 to 2026-10-08.', ['2026-10-01', '2026-10-09']],
       ]),
     ).toEqual([]);
   });
@@ -240,10 +386,83 @@ describe('factInterval: two dates', () => {
       wrong([
         ['The team meets at the end of the month.', NONE],
         ['The report is due at the end of the month.', NONE],
+        ['The token expires at the end of the month.', ['-', '2026-12-01']],
         // The day after something else, not after the turn.
         ['A failed check is not retried until the next day.', NONE],
-        // Day first or month first: in doubt no end.
+        // The day after Friday the 6th is not what it says.
+        ['The sprint ends Friday the 13th.', NONE],
+        ['The release moved from 2026-10-01 to 2026-10-08.', NONE],
+        ['The demo was moved from November 10 to November 17.', NONE],
+        ['We pushed the launch from November 10 to November 17.', NONE],
+        // Moved to another place, for a time.
+        [
+          'The desk is moved to hall 3 from 2026-11-10 until 2026-11-17.',
+          ['2026-11-10', '2026-11-18'],
+        ],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.a-day-and-month-that-can-be-swapped-are-no-bound', () => {
+    expect(
+      wrong([
+        ['The coupon is valid until 01/12/2026.', NONE],
         ['The freeze holds until 1.12.2026.', NONE],
+        ['The freeze holds until 12/1.', NONE],
+        ['The API has used v2 since 3/4/2026.', NONE],
+        ['The freeze holds from 10/1/2026 until 12/1/2026.', NONE],
+        ['The freeze holds from 2026-10-01 until 12/1/2026.', ['2026-10-01', '-']],
+        // One reading only.
+        ['The coupon is valid until 12/12/2026.', ['-', '2026-12-13']],
+        ['The coupon is valid until 12/31/2026.', ['-', '2027-01-01']],
+        ['The coupon is valid until 31/12/2026.', ['-', '2027-01-01']],
+        ['The coupon is valid until 31.12.2026.', ['-', '2027-01-01']],
+        // The second date shows how the first is written.
+        ['The freeze holds from 10/1/2026 to 12/31/2026.', ['2026-10-01', '2027-01-01']],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.an-end-that-is-denied-or-left-out-is-no-bound', () => {
+    expect(
+      wrong([
+        ['The contract does not end on November 30.', NONE],
+        ["The coupon doesn't expire on 2026-12-31.", NONE],
+        ['The trial will not start on 2026-12-01.', NONE],
+        ['The trial never ends 2026-12-01.', NONE],
+        ['Standup is at 9:30, except from December 24 to January 2.', NONE],
+        ['The office is open daily except from 2026-12-24 until 2026-12-26.', NONE],
+        ['The desk is staffed, excluding from December 24 to January 2.', NONE],
+        // What is denied holds until then.
+        ['Deploys are not allowed until 2026-12-01.', ['-', '2026-12-02']],
+        // Said of a person, not of the time.
+        ['Except for Ana, everyone is on leave until 2026-12-01.', ['-', '2026-12-02']],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.expires-on-is-an-end-like-ends-on', () => {
+    const end: Bounds = ['-', '2027-01-01'];
+    expect(
+      wrong([
+        ['The coupon expires on 2026-12-31.', end],
+        ['The coupon expires on December 31.', end],
+        ['A coupon expiring on 2026-12-31 is in the drawer.', end],
+        ['The coupon ends on 2026-12-31.', end],
+        ['The coupon expires 2026-12-31.', end],
+        // It ended: an event, and what it says holds.
+        ['The coupon expired on 2026-10-01.', NONE],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.until-a-week-lasts-that-week', () => {
+    expect(
+      wrong([
+        ['Through next week the office is closed.', ['-', '2026-11-16']],
+        ['The office is closed until next week.', ['-', '2026-11-16']],
+        ['The office is closed until the end of next week.', ['-', '2026-11-16']],
+        ['The office is closed for the next week.', NONE],
       ]),
     ).toEqual([]);
   });
@@ -287,8 +506,125 @@ describe('factInterval: weekdays', () => {
         ['Ana is on leave from Monday until December 1.', ['2026-11-02', '2026-12-02']],
         // "Next" is said of the Friday only.
         ['Ana is on leave from Monday until next Friday.', ['2026-11-02', '2026-11-14']],
+        ['Starting Monday until next Friday Ana is on leave.', ['2026-11-09', '2026-11-14']],
+        ['Ana is on leave from next Monday until Friday.', ['2026-11-09', '2026-11-14']],
       ]),
     ).toEqual([]);
+  });
+
+  it('temporal.a-weekday-is-the-coming-one-for-an-end-and-a-start-that-looks-ahead', () => {
+    const [morning, evening] = ['2026-11-06T06:00:00.000Z', '2026-11-06T20:00:00.000Z'];
+    expect(
+      wrong([
+        // Said on a Friday, at any hour.
+        ['The freeze holds until Friday.', ['-', '2026-11-14'], morning],
+        ['The freeze holds until Friday.', ['-', '2026-11-14'], evening],
+        ['Starting Friday we use pnpm.', ['2026-11-06', '-'], morning],
+        ['Starting Friday we use pnpm.', ['2026-11-06', '-'], evening],
+        ['The API has used v2 since Friday.', ['2026-11-06', '-'], evening],
+        ['Starting Monday we use pnpm.', ['2026-11-09', '-'], evening],
+        // A weekday that says which one it is, is that one.
+        ['The freeze ran until last Friday.', ['-', '2026-10-31']],
+        ['The freeze holds until this Friday.', ['-', '2026-11-07']],
+        // Of dates "starting" takes the closest.
+        ['Starting November 1 the rota changes.', ['2026-11-01', '-']],
+        ['Starting January 15 the rota changes.', ['2027-01-15', '-']],
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('factInterval: the turn, not the machine', () => {
+  it('temporal.a-date-that-is-today-ends-after-today', () => {
+    const at = new Date('2026-01-02T08:00:00.000Z');
+    for (const offset of [-480, 0, 120, 780]) {
+      const local = new Date(at.getTime() + offset * 60_000).toISOString().slice(0, 10);
+      expect(local).toBe('2026-01-02');
+      const { validTo } = factInterval('The freeze holds until January 2.', at, offset);
+      expect(validTo, String(offset)).toBe(midnight(Date.UTC(2026, 0, 3), offset));
+    }
+  });
+
+  it('temporal.the-time-zone-of-the-machine-never-matters', () => {
+    const texts = [
+      'The freeze holds until Friday.',
+      'Starting Friday we use pnpm.',
+      'The API has used v2 since Friday.',
+      'As of Monday we use pnpm.',
+      'The freeze holds until January 2.',
+      'The freeze holds from October 25 until March 29.',
+      'The freeze holds until tomorrow.',
+      'The coupon expires in 90 days.',
+      'The build ends in 5 minutes.',
+      'The site is down until tonight.',
+      'The site is down until 2026-12-01T23:00:00-08:00.',
+      'The site is down from now until 5pm.',
+      'The office is closed through next week.',
+      'The rate is valid until December.',
+    ];
+    const turns = [
+      '2026-11-06T00:30:00.000Z',
+      '2026-11-06T07:59:00.000Z',
+      '2026-11-06T12:00:00.000Z',
+      '2026-11-06T23:30:00.000Z',
+      // The hours a zone skips or repeats when its clocks change.
+      '2026-03-08T07:30:00.000Z',
+      '2026-03-29T01:30:00.000Z',
+      '2026-10-25T00:30:00.000Z',
+      '2026-12-31T23:59:00.000Z',
+    ];
+    const zones = [
+      'UTC',
+      'America/Los_Angeles',
+      'Europe/Stockholm',
+      'Asia/Kolkata',
+      'Pacific/Auckland',
+    ];
+    const was = process.env.TZ;
+    const seen = new Map<string, string>();
+    const bad: string[] = [];
+    try {
+      for (const zone of zones) {
+        process.env.TZ = zone;
+        for (const at of turns) {
+          for (const offset of [-480, 0, 120, 780]) {
+            for (const text of texts) {
+              const key = `${at} ${offset} ${text}`;
+              const got = JSON.stringify(factInterval(text, new Date(at), offset));
+              if ((seen.get(key) ?? got) !== got)
+                bad.push(`${zone} ${key} ${got} ${seen.get(key)}`);
+              else seen.set(key, got);
+            }
+          }
+        }
+      }
+      expect(new Date(0).getTimezoneOffset(), 'the zone took effect').not.toBe(0);
+    } finally {
+      if (was === undefined) delete process.env.TZ;
+      else process.env.TZ = was;
+    }
+    expect(bad.slice(0, 10), `${bad.length} of ${seen.size}`).toEqual([]);
+  });
+
+  it('temporal.the-reader-of-event-dates-keeps-its-own-reading-of-a-text', () => {
+    // Both read through one cache; each has its own way to read overlapping dates.
+    const text = 'The freeze lasts until 2026-12-01.';
+    const events = () => occurrencesOf(text, new Date(AT)).map((o) => [o.source, o.from, o.to]);
+    const alone = events();
+    expect(factInterval(text, new Date(AT)).validTo).toBe('2026-12-02T00:00:00.000Z');
+    expect(events()).toEqual(alone);
+    const other = 'We use port 443 until 2026-12-01.';
+    occurrencesOf(other, new Date(AT));
+    expect(read(other)).toEqual(['-', '2026-12-02']);
+  });
+
+  it('temporal.a-long-text-is-read-in-time', () => {
+    const long = 'The build ran on 2026-10-01 and 5 to 9 of it failed. '.repeat(2_000);
+    const start = performance.now();
+    factInterval(long, new Date(AT));
+    // Read whole it takes tens of seconds; the readers of a text stop at 8,000 characters.
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(read(`${'x '.repeat(4_000)} The freeze holds until 2026-12-01.`)).toEqual(NONE);
   });
 });
 
@@ -329,8 +665,6 @@ const TURNS: [string, number][] = [
 ];
 const JOINERS = ['until', 'till', 'through', 'to'];
 const CUES = ['from', 'since', 'starting'];
-const midnight = (day: number, offset: number): string =>
-  new Date(day - offset * 60_000).toISOString();
 
 describe('factInterval: every way to write two dates', () => {
   it('temporal.both-bounds-however-the-dates-are-written', () => {
