@@ -248,6 +248,18 @@ describe('forget: the turn a memory was written in', () => {
     expect(validity(await s.get(b))).toEqual(['2026-11-02T12:00:00.000Z', null]);
   });
 
+  it('forget-dates.a-recorded-time-outside-the-day-it-was-said-is-not-used', async () => {
+    const s = story();
+    const a = await s.say(LIVE.first, A);
+    // A clock a day ahead: the text is of the 3rd, and what is recorded is the save on the 2nd.
+    const b = await s.say(LIVE.later, '2026-11-03T15:00:00.000Z', 'SUPERSEDE', a, SAID);
+    const m = await s.get(b);
+    expect(m.occurred!.at(-1)!.from).toBe('2026-11-03T00:00:00.000Z');
+    expect(m.source.decisions.at(-1)).toMatchObject({ question: 'said-at', answer: SAID });
+    await s.forget(a, NOW, { [LIVE.later]: LIVE.current });
+    expect(validity(await s.get(b))).toEqual(['2026-11-03T12:00:00.000Z', null]);
+  });
+
   it('forget-dates.a-date-the-caller-set-beside-the-day-it-was-said-goes-too', async () => {
     const s = story();
     const later = 'The deploy on 2026-10-01 used build 2.5.';

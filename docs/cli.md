@@ -362,7 +362,7 @@ to stdout (see `docs/export-format.md`).
 | `0` | Success, including a declined confirmation. |
 | `1` | Unexpected error. Only the message is printed; add `--debug` for the stack. |
 | `2` | Refusal or usage problem, such as a bad flag, missing keys, a file Oort will not edit, or a confirmation that cannot be asked (see below). |
-| `3` | Partial success: `oort import claude-code` imported what it could, but some sessions stopped at a failed observation, or `oort forget --everywhere` forgot the memory but did not reach every Constellation holding a copy. Run it again to retry them. `oort forget` exits 3 when a later memory still holds a value of the forgotten one and was not rewritten: it names each one (see [Memories that restated it](#memories-that-restated-it)). |
+| `3` | Partial success: `oort import claude-code` imported what it could, but some sessions stopped at a failed observation, or `oort forget --everywhere` forgot the memory but did not reach every Constellation holding a copy. Run it again to retry them. `oort forget` exits 3 when a later memory still holds a value of the forgotten one and was not rewritten, or a memory next to it keeps a date only its text stated: it names each one (see [Memories that restated it](#memories-that-restated-it)). |
 | `130` | `oort import claude-code` stopped by Ctrl-C (128 + SIGINT, as a shell reports it). What was imported stays; run it again to import the rest. |
 
 `oort doctor` exits 1 when one of its checks fails; warnings alone exit 0 (a
@@ -2985,6 +2985,8 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    from it. Only their dates change. One that corrected it and took its start or end gets the new
    one. One that ended where it started now ends where it was said, so a recall as of a day in
    between finds the earlier memory. One that was current until a start still ahead stays current.
+   One that kept changing meanwhile, or that this agent may not change, keeps its date and is
+   named like a memory that was not rewritten.
 
 A later memory is one written after the forgotten one. A turn saved late can have put it in front
 in the chain, as history; it is checked in the same way.

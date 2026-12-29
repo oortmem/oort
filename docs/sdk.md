@@ -161,7 +161,9 @@ a word or keeps a value is not used. A rewritten memory's event dates (`occurred
 bound its text set, are read again from its new text, so a date only the forgotten text stated is
 removed, also from the memories next to it that took it. A memory that was not current does not
 become current. `rewritten` lists the ones rewritten. Any left as they were (no writer, a failed or
-rejected rewrite, a concurrent change) are listed in `notRewritten`; check or forget them too. See [Memories that restated it](cli.md#memories-that-restated-it). In Oort
+rejected rewrite, a concurrent change) are listed in `notRewritten`, and so is a memory that keeps
+such a date because it changed meanwhile or the handle may not change it; check or forget them
+too. See [Memories that restated it](cli.md#memories-that-restated-it). In Oort
 Cloud the cloud rewrites them, and the result carries the same `rewritten` and `notRewritten`
 (with `everywhere` too); Oort Cloud can also leave one as it was because the account is at a usage
 cap, the plan does not allow model calls now, or a Constellation's rewrite did not finish in time.
