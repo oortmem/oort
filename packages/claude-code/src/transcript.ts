@@ -327,10 +327,14 @@ function answerOf(row: Row): string | undefined {
   const reply = str(out['response'])?.trim() ?? '';
   if (reply !== '') return line(asked.map((q) => str(q?.['question']) ?? '').join(' '), reply);
 
-  /** An answer with the labels of the choices in it, which are the assistant's text, unquoted. */
+  /**
+   * An answer with the labels of the choices in it, which are the assistant's text, unquoted. Without
+   * the list of choices all of it may be a label.
+   */
   const chosen = (question: string, answer: string): string => {
     const options = asked.find((q) => q?.['question'] === question)?.['options'];
-    const labels = Array.isArray(options) ? options.map((o) => str(objectOf(o)?.['label'])) : [];
+    if (!Array.isArray(options)) return unquoted(answer);
+    const labels = options.map((o) => str(objectOf(o)?.['label']));
     return labels.reduce<string>((a, l) => (l ? a.replaceAll(l, () => unquoted(l)) : a), answer);
   };
   const lines: string[] = [];
