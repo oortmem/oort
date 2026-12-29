@@ -94,7 +94,7 @@ function writable(ctx: Ctx, m: Memory): void {
 function refuseAgentOnJudgment(ctx: Ctx, m: Memory): void {
   if (ctx.judge.role === 'expert' || !isJudgment(m)) return;
   throw new OortRefusedError(
-    `This memory is a judgment: only a person changes or removes it. Run \`oort judge withdraw ${m.id}\` to take it back or \`oort forget ${m.id}\` to delete it, or create the handle with judge: { role: "expert" } in a code path where a person decided.`,
+    `This memory is a judgment: only a person changes or removes it. Nothing was changed. Ask them to run \`oort judge withdraw ${m.id}\` to take it back or \`oort forget ${m.id}\` to delete it, or create the handle with judge: { role: "expert" } in a code path where a person decided.`,
     { reason: 'expert-only', fix: `oort judge withdraw ${m.id}` },
   );
 }

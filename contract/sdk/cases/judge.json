@@ -413,7 +413,7 @@
     "description": "Only a person takes a judgment back. In agent role forget, pin and unpin of one are refused as withdraw is, the agent's own unconfirmed record included, and nothing changes: not the judgment, not a prediction that cites it. An expert's forget still deletes it and removes the prediction's text.",
     "transports": ["local"],
     "options": {
-      "judge": { "role": "expert", "operator": "marcus" },
+      "judge": { "role": "expert", "operator": "grace" },
       "config": { "judge": { "experts": ["ada"] } }
     },
     "steps": [
