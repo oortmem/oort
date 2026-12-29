@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { ReconcileAction, WrittenMemory } from './adapters.js';
+import type { MemoryStore, ReconcileAction, WrittenMemory } from './adapters.js';
 import { resolveConfig } from './config.js';
 import { createMemoryStore } from './memory-store.js';
 import { observe } from './observe.js';
@@ -17,8 +17,20 @@ const NOW = new Date('2026-11-05T10:00:00.000Z');
 /** A stored memory's text and, for each fact of the turn, the model's answer. The nearest first. */
 type Asked = [text: string, ...answers: [ReconcileAction, number][]];
 
-/** Saves one turn that the writer splits into `facts`, or keeps as one when `split` is false. */
-async function save(facts: string | string[], asked: Asked[], split = true) {
+/**
+ * Saves one turn that the writer splits into `facts`, or keeps as one when `split` is false.
+ * `meanwhile` runs while the model is asked for the first time, and `later` is what it answers about
+ * every memory when it is asked again.
+ */
+async function save(
+  facts: string | string[],
+  asked: Asked[],
+  split = true,
+  o: {
+    meanwhile?: (store: MemoryStore) => Promise<unknown>;
+    later?: [ReconcileAction, number];
+  } = {},
+) {
   const texts = [facts].flat();
   const store = createMemoryStore({ d: config.activation.d, now: () => NOW });
   const id = (i: number): string => `m${i + 1}`;
@@ -40,6 +52,7 @@ async function save(facts: string | string[], asked: Asked[], split = true) {
     entities: [],
     type: 'semantic',
   });
+  let calls = 0;
   const result = await observe(
     { userText: texts.join(' '), assistantText: '', toolSummaries: [], at: NOW.toISOString() },
     scope,
@@ -50,13 +63,19 @@ async function save(facts: string | string[], asked: Asked[], split = true) {
       embed: { dimension: 4, embed: async (xs) => xs.map(() => vec(100, 0, 0, 0)) },
       decide: {
         gate: async () => ({ shouldStore: 1, salience: 0.5, types: {}, decisions: [] }),
-        reconcile: async (o, candidates) =>
-          candidates.map((c) => {
+        reconcile: async (turn, candidates) => {
+          if (calls++ === 0) await o.meanwhile?.(store);
+          const again = calls > texts.length;
+          return candidates.map((c) => {
             const row = asked.find(([text]) => text === c.text) as Asked;
-            const fact = split ? texts.indexOf(o.userText) : 0;
-            const [action, probability] = row[1 + fact] as [ReconcileAction, number];
+            const fact = split ? texts.indexOf(turn.userText) : 0;
+            const [action, probability] = (again ? o.later : row[1 + fact]) as [
+              ReconcileAction,
+              number,
+            ];
             return { candidateId: c.id, action, probability, decisions: [] };
-          }),
+          });
+        },
       },
       write: {
         write: async () => written(texts[0] as string),
@@ -175,6 +194,40 @@ describe('an ADD about one memory and an answer that acts on another', () => {
         ['CI mails the team.', ['ADD', 0.9], ['ADD', 0.9]],
       ]);
       expect(current.sort()).toEqual(['CI mails the team.', node, time]);
+    },
+  );
+
+  it.each([
+    // Only repeating a memory is what the turn did, whatever ADD was more probable, so it does not
+    // come back when another turn ends that memory and nothing is about it any more.
+    ['REINFORCE', 0.85, 'skipped'],
+    ['REINFORCE', 0.79, 'added'],
+    ['SUPERSEDE', 0.85, 'added'],
+  ] as const)(
+    'observe.outvoted.a-whole-turn-that-repeats-an-ended-memory (%s at %d is %s)',
+    async (action, sure, outcome) => {
+      const at = '2026-11-05T09:59:00.000Z';
+      const { result, current } = await save(
+        'CI takes 12 minutes.',
+        [
+          ['CI runs on Node 20 and takes 12 minutes.', [action, sure]],
+          ['CI mails the team.', ['ADD', 0.95]],
+        ],
+        false,
+        {
+          meanwhile: async (store) => {
+            const m = (await store.get(TG, 'm1'))!;
+            const ended = { validTo: at, expiredAt: at, endReason: 'superseded' as const };
+            await store.upsert(TG, { ...m, ...ended, updatedAt: at });
+          },
+          later: ['NOOP', 0.9],
+        },
+      );
+      expect(result.outcome).toBe(outcome);
+      expect(current).toEqual([
+        'CI mails the team.',
+        ...(outcome === 'added' ? ['CI takes 12 minutes.'] : []),
+      ]);
     },
   );
 
