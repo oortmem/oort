@@ -124,7 +124,7 @@ flowchart LR
 | [`@oortmem/core`](packages/core)                   | The engine: secret scrubbing, the write gate, hybrid recall, fusion, tiering and project scope                                                    |
 | [`@oortmem/store-sqlite`](packages/store-sqlite)   | Storage on SQLite with FTS5 and sqlite-vec, and zstd cold blobs                                                                                   |
 | [`@oortmem/writer`](packages/writer)               | Turns conversation turns into short, self-contained facts                                                                                         |
-| [`@oortmem/decide-jev`](packages/decide-jev)       | Add, update, supersede or skip decisions, using TypeSafe Jev                                                                                      |
+| [`@oortmem/decide-jev`](packages/decide-jev)       | Add, update, supersede or skip decisions, using TypeSafe Jev or Nace.AI Drex                                                                      |
 | [`@oortmem/embed-voyage`](packages/embed-voyage)   | Embeddings through Voyage AI                                                                                                                      |
 | [`@oortmem/rerank-voyage`](packages/rerank-voyage) | Reranking through Voyage AI                                                                                                                       |
 | [`@oortmem/local-models`](packages/local-models)   | Embeddings and reranking on your CPU (ONNX Runtime): no keys, no account                                                                          |
@@ -139,7 +139,7 @@ This repo is the open-source engine and CLI only. The hosted side (oortcloud.dev
 
 ## Keys, or Oort Pro
 
-Oort calls three model services: Voyage AI (embeddings and rerank), TypeSafe (decisions) and Anthropic (the writer). Bring your own keys with `oort keys set`. They stay in the macOS Keychain, or in a `0600` credentials file on Linux and Windows.
+Oort calls three model services: Voyage AI (embeddings and rerank), TypeSafe or Nace.AI (decisions) and Anthropic (the writer). Bring your own keys with `oort keys set`. They stay in the macOS Keychain, or in a `0600` credentials file on Linux and Windows.
 
 Or run with **no keys and no account**: `npm i -g @oortmem/local-models && oort models pull` downloads small embedding and rerank models (58 MB, MIT and Apache-2.0) and runs them on your CPU, offline. Saving new memories still needs the decision and writer models. [Local models](docs/cli.md#no-api-keys-local-models).
 

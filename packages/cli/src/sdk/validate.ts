@@ -92,6 +92,7 @@ export const OptionsSchema = z.strictObject({
     .strictObject({
       voyage: z.string().min(1).optional(),
       typesafe: z.string().min(1).optional(),
+      nace: z.string().min(1).optional(),
       anthropic: z.string().min(1).optional(),
       oort: z.string().min(1).optional(),
     })

@@ -3,7 +3,7 @@
   "name": "io.github.oortmem/oort",
   "title": "Oort",
   "description": "Memory for AI agents that stays correct as facts change.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "websiteUrl": "https://oortcloud.dev",
   "icons": [
     {
@@ -20,7 +20,7 @@
     {
       "registryType": "npm",
       "identifier": "oortmem",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -52,7 +52,13 @@
         },
         {
           "name": "TYPESAFE_API_KEY",
-          "description": "TypeSafe key, for deciding what to keep when saving. Leave empty to use Oort Pro.",
+          "description": "TypeSafe key, for deciding what to keep when saving. Leave empty to use Oort Pro, or when Nace.AI's Drex decides.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "NACE_API_KEY",
+          "description": "Nace.AI key, for deciding what to keep with Drex instead of TypeSafe. Used only when the Oort home config (~/.oort/config.json) says \"decide\": { \"provider\": \"drex\" }.",
           "isRequired": false,
           "isSecret": true
         },

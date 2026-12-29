@@ -12,6 +12,7 @@ for (const name of [
   'OORT_AGENT',
   'VOYAGE_API_KEY',
   'TYPESAFE_API_KEY',
+  'NACE_API_KEY',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'AI_GATEWAY_API_KEY',
