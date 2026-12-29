@@ -45,10 +45,24 @@ export function rowsOf(cwd: string, session = SESSION) {
     summary: (uuid: string, text: string) => user(uuid, text, { isCompactSummary: true }),
     call: (uuid: string, name: string, input: object) =>
       row('assistant', uuid, [{ type: 'tool_use', id: `call-${uuid}`, name, input }]),
-    result: (uuid: string, text: string) =>
-      user(uuid, [{ type: 'tool_result', tool_use_id: 'call', content: text }]),
+    /** A tool's result, for the call in row `of`; `fields` is what the row says beside the text. */
+    result: (uuid: string, text: string, of = '', fields: object = {}) =>
+      user(uuid, [{ type: 'tool_result', tool_use_id: `call-${of}`, content: text }], fields),
   };
 }
+
+/** Who decided on a call, as the row of its result records it: here a person, at the prompt. */
+export const BY_A_PERSON = { decision: 'accept', source: 'user_temporary' };
+
+/** The row fields of an answered `AskUserQuestion` (its output in the Agent SDK's types). */
+export const answered = (answers: Record<string, unknown>, more: object = {}): object => ({
+  permissionDecision: BY_A_PERSON,
+  toolUseResult: {
+    questions: Object.keys(answers).map((question) => ({ question, header: 'Pick', options: [] })),
+    answers,
+    ...more,
+  },
+});
 
 /** The transcript that holds `rows`. */
 export const fileOf = (...rows: string[]): string => rows.map((r) => `${r}\n`).join('');
