@@ -713,12 +713,16 @@ describe('a turn that nobody spoke in (CON-236)', () => {
     const { rules } = await sent(way, quiet);
     const rule = (n: string): string => rules.split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
     // Whose words count: a question, an offer or a plan is the assistant's, also when repeated.
-    expect(rule('4a')).toMatch(/Only the <user> part holds the user's words/);
+    // Claude Code hands over an answer to its question tool as a tool's result.
+    expect(rule('4a')).toMatch(/user's words are the <user> part, and a result in <tools> that/);
+    expect(rule('4a')).toMatch(/only when those words say so/);
     expect(rule('4a')).toMatch(/question, offer, plan or suggestion .* stays the assistant's/);
-    // An empty user part, for every action, and the answers that reach Oort as a tool's result.
+    // An empty user part, for every action.
     expect(rule('4b')).toMatch(/empty <user> part means that nobody spoke/);
     expect(rule('4b')).toMatch(/UPDATE or SUPERSEDE/);
-    expect(rule('4b')).toMatch(/result in <tools> that is the user's own answer/);
+    expect(rule('4b')).toMatch(
+      /nothing as a request, decision, approval or preference of the user/,
+    );
     // An open question is saved as open, and an answer to an earlier one as the user's decision.
     expect(rule('4c')).toMatch(/not answered yet/);
     expect(rule('4c')).toMatch(/earlier turn .*the user's decision/);
