@@ -307,7 +307,7 @@ Open findings:
   superseding unrelated facts. Addressed by CON-56 (below); re-measure with the
   same re-run.
 
-## Whose words count (CON-236)
+## Whose words count (CON-236, CON-237)
 
 Claude also replies when you said nothing: a subagent sends its report, or a background task ends.
 Each such reply is a turn of its own, with your side of it empty. It is not added to the turn before
@@ -320,10 +320,27 @@ The same goes for every message that Claude Code marks as sent by somebody else 
 such as Telegram, is not counted as yours. A message without a sender, or with the sender
 `unclassified`, is.
 
-Your side of a turn holds what you typed and what you answered when Claude asked with its question
-tool (`AskUserQuestion`), by choosing or in your own words. It does not hold slash commands, what you
-write after them, or `!` commands. What any other tool returns is never yours, also when its text
-says that you approved something.
+Your side of a turn holds what you said in it, in the order you said it:
+
+- What you typed. After a slash command that is its name and the text after it, such as
+  `/ship merge PR 12 into main now`.
+- What you typed while Claude was still working, when it reached Claude in that turn.
+- What you answered when Claude asked with its question tool (`AskUserQuestion`), by choosing or in
+  your own words.
+
+A slash command alone, one that only changes Claude Code itself (such as `/add-dir` or `/model`) and
+`!` commands add nothing. The text of a skill or a command is never yours. Nor is what a tool other
+than the question tool returns, also when it says that you approved something.
+
+A message that you type while Claude works stays in the turn that it reaches. That turn is saved with
+all of Claude's reply, also the part from before your message: which part that is, the writer is not
+told. When you interrupt Claude before it goes on, the message is saved with the one you send next.
+A message that nothing has answered yet is not saved, and is read again at the next reply.
+
+Such a message, and the text after a slash command, count only when Claude Code records that a person
+typed them. It uses the same records for what other agents and background tasks send, and Claude can
+call a command itself. A version of Claude Code that does not record it loses them: say it in a
+message of its own when it should be remembered.
 
 Oort reads an answer from the data that Claude Code keeps beside the tool's result, as its published
 types describe it, never from the text. Your answer comes first, then the question, marked as
@@ -353,8 +370,9 @@ permission prompt. Claude Code's record of them does not always tell a person's 
 or a host program's, so Oort leaves them out. Say it in a message when it should be remembered.
 
 Oort 0.12.0 and older added the reply to a subagent's report to the turn before it, and did not tell
-the writer that your side was empty. Updating in the middle of a session saves no turn twice.
-Memories that are already saved do not change. Claude Code versions that do not record who sent a
+the writer that your side was empty. They also left out what you typed while Claude worked and after a
+slash command. Updating in the middle of a session saves no turn twice. Turns and memories that are
+already saved do not change. Claude Code versions that do not record who sent a
 report leave Oort no way to see it: its reply is then still added to the turn before.
 
 ## One turn, several memories (CON-56)
