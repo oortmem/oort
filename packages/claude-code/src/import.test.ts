@@ -63,7 +63,7 @@ function expectedTokens(t: TempHome): number {
         s.obs.userText.length +
         s.obs.assistantText.length +
         s.obs.toolSummaries.reduce((n, x) => n + x.length, 0);
-      sum += chars / 4 + 400;
+      sum += chars / 4 + 1200;
     }
   }
   return Math.ceil(sum * 0.25);
