@@ -1463,7 +1463,7 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
       it.each(['REFINE', 'CORRECT'] as const)(
         'observe.a-%s-that-starts-after-the-planned-next-one-is-shown-beside-it',
         async (action) => {
-          const { say, found } = calendar();
+          const { store, say, found } = calendar();
           const a = await say('The office is in Lund.', 0, 'ADD');
           const oslo = 'From December 1 the office is in Oslo.';
           const b = await say(oslo, 1, 'SUPERSEDE', a.memoryId);
@@ -1472,6 +1472,9 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
           // What was said last is not hidden by what was said before it.
           const both = [b.memoryId, c.memoryId].sort();
           expect((await found('office', 34)).sort()).toEqual(both);
+          // Without an end it has no reason for one.
+          const row = await store.get(TG, c.memoryId!);
+          expect([row!.validTo, row!.endReason]).toEqual([null, null]);
         },
       );
 

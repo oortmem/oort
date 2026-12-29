@@ -493,7 +493,7 @@ async function attempt(
       const stays =
         next !== null &&
         isLive(next, now) &&
-        next.validTo === target.validTo &&
+        (next.validTo === null || next.validTo === target.validTo) &&
         (Date.parse(next.validFrom) <= now.getTime() ||
           (isLive(m, now) && m.validTo === next.validFrom));
       if (next !== null && (same || (stays && says(next, (await a.author('ADD')).text)))) {
@@ -702,6 +702,7 @@ async function attempt(
       salience: Math.max(prior.salience, a.salience),
       validFrom: startBefore(startAfter(bounds.validFrom, prior.validFrom, turnAt.getTime()), to),
       validTo: to,
+      ...(to === null && { endReason: null }),
       // Undefined when the reader failed: the earlier text's event time does not carry over.
       occurred,
       lastConfirmedAt: iso,
