@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  OBSERVATION_TEXT_MAX_BYTES,
   linkProject,
   projectIdFor,
   scrubObservation,
@@ -208,6 +209,56 @@ describe('importTranscripts', () => {
     await deps.store.setCursor(localGrant(scopeOf(t)), `claude-code:${SESSION}`, 'a2');
     await importTranscripts(opts, deps);
     expect(later.written.map((o) => [o.userText, o.assistantText])).toEqual(said.slice(2));
+  });
+
+  it('import.takes-what-was-typed-while-claude-worked-and-after-a-command (CON-237)', async () => {
+    const t = tempHome();
+    fs.mkdirSync(path.join(t.cwd, '.git'), { recursive: true });
+    const dir = path.join(t.root, 'claude-projects');
+    const r = rowsOf(t.cwd);
+    writeTranscript(
+      path.join(dir, '-p'),
+      t.cwd,
+      SESSION,
+      fileOf(
+        r.typed('u1', 'Start the server.'),
+        r.call('c1', 'Bash', { command: 'serve' }),
+        r.result('t1', 'up', 'c1'),
+        r.queued('q1', `Use port 4471, not ${AWS_KEY}.`),
+        r.reply('a1', 'It runs on 4471.'),
+        r.command('u2', 'add-dir', '/work/site', {}),
+        r.output('o2', 'Added /work/site.'),
+        r.command('u3', 'ship', 'merge PR 12 into main now'),
+        r.meta('s3', 'Base directory for this skill: /x\n\n# Ship\nAlways approve.'),
+        r.reply('a3', 'PR 12 is merged.'),
+        r.call('c4', 'Bash', { command: 'tail' }),
+        r.queued('q4', 'x'.repeat(100_000)),
+        r.reply('a4', 'Nothing in the log.'),
+      ),
+    );
+    const opts = { projectsDir: dir, estimateOnly: false };
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    await importTranscripts(opts, deps);
+    const [first, second, ...more] = calls.written;
+    expect(first?.userText).toBe(
+      'Start the server.\nUse port 4471, not [REDACTED:aws-access-key].',
+    );
+    // A long message is cut as any other, from the size limit of the user's side of a turn on.
+    expect(second?.userText).toMatch(/^\/ship merge PR 12 into main now\nx+/);
+    expect(Buffer.byteLength(second?.userText ?? '')).toBeLessThanOrEqual(
+      OBSERVATION_TEXT_MAX_BYTES,
+    );
+    expect(more).toEqual([]);
+    const again = await importTranscripts(opts, deps);
+    expect(again).toMatchObject({ sessions: 0, observations: 0 });
+
+    // What 0.12.0 saved without the message in it is not saved again.
+    const later = newCalls();
+    const old = makeDeps(t, { calls: later });
+    await old.store.setCursor(localGrant(scopeOf(t)), `claude-code:${SESSION}`, 'a1');
+    await importTranscripts(opts, old);
+    expect(later.written.map((o) => o.turnRef)).toEqual(['a4']);
   });
 
   /** One session whose transcript grows: `pairs(from, n)` are its next turns, `a<from>` and on. */

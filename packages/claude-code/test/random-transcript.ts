@@ -1,5 +1,5 @@
 import { SESSION } from './helpers.js';
-import { answered } from './rows.js';
+import { answered, queuedByAPerson } from './rows.js';
 
 /** A seeded generator (mulberry32): the same seed gives the same numbers. */
 export function random(seed: number): () => number {
@@ -14,6 +14,14 @@ export function random(seed: number): () => number {
 
 /** What marks a subagent's report: a row that nobody typed and that the next reply answers. */
 const REPORT = { isMeta: true, promptSource: 'system', origin: { kind: 'peer', from: 'worker-1' } };
+
+/** What makes a queued message one that no person typed, or one that does not say so. */
+const NOT_A_PERSON = [
+  { isMeta: true, humanTurn: undefined, origin: { kind: 'peer', from: 'worker-1' } },
+  { commandMode: 'task-notification', humanTurn: undefined, origin: { kind: 'task-notification' } },
+  { origin: undefined },
+  { humanTurn: undefined },
+];
 
 /** `n` rows of a made-up transcript with everything a real one can hold, broken rows included. */
 export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/project'): string {
@@ -36,6 +44,8 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
   });
   const rows: string[] = [];
   const asked: string[] = [];
+  /** The last message that was typed while Claude worked. */
+  let queued: { text: string; id: string } | undefined;
   for (let i = 0; i < n; i++) {
     const role = chance(0.45) ? 'user' : 'assistant';
     // Now and then a uuid comes twice, as in a session that was resumed.
@@ -54,6 +64,8 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
         reminder,
         `<task-notification>${text(9)}</task-notification>`,
         `${reminder}${text(8)}`,
+        `<command-name>/ship</command-name>\n<command-args>COMMAND-${i} ${text(5)}</command-args>`,
+        '<local-command-stdout>done</local-command-stdout>',
       ]);
     } else {
       content = pick<unknown>([
@@ -71,14 +83,19 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
     const answer = role === 'user' && !report && ask !== undefined && chance(0.4);
     if (answer) content = [{ type: 'tool_result', tool_use_id: ask, content: text(9) }];
     if (JSON.stringify(content).includes('AskUserQuestion')) asked.push(`ask-${i}`);
+    // Now and then the queued message comes back as a message of its own.
+    const again = role === 'user' && !report && !answer && chance(0.15) ? queued : undefined;
+    if (again !== undefined) content = again.text;
+    const person = again !== undefined || (role === 'user' && !report && chance(0.5));
     const row = JSON.stringify({
       parentUuid: uuids.at(-1) ?? null,
       ...(chance(0.05) && { isSidechain: true }),
       ...(chance(0.05) && { isMeta: true }),
       ...(report && REPORT),
+      ...(person && { promptSource: 'typed', origin: { kind: 'human' } }),
       ...(answer && answered({ [`Q${i}?`]: `ANSWER-${i}` })),
       type: role,
-      uuid,
+      uuid: again !== undefined && chance(0.5) ? again.id : uuid,
       ...time(),
       sessionId: SESSION,
       cwd,
@@ -86,6 +103,24 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
     });
     uuids.push(uuid);
     rows.push(chance(0.04) ? row.slice(0, Math.floor(rnd() * row.length)) : row);
+    if (chance(0.15)) {
+      const own = chance(0.6) ? undefined : pick(NOT_A_PERSON);
+      const id = `m-${i}`;
+      const said = `${own === undefined ? 'QUEUED' : 'NOBODY'}-${i} ${text(6)}`.trim();
+      if (own === undefined) queued = { text: said, id };
+      const line = JSON.stringify({
+        parentUuid: uuids.at(-1) ?? null,
+        ...(chance(0.05) && { isSidechain: true }),
+        type: 'attachment',
+        attachment: { ...queuedByAPerson(said, id), ...own },
+        uuid: `q-${i}`,
+        ...time(),
+        sessionId: SESSION,
+        cwd,
+      });
+      rows.push(chance(0.04) ? line.slice(0, Math.floor(rnd() * line.length)) : line);
+      if (chance(0.1)) rows.push(line);
+    }
     // Rows of other types, some of which quote a turn's uuid.
     if (chance(0.15)) {
       rows.push(JSON.stringify({ type: 'progress', of: pick(uuids), blob: text(200) }));

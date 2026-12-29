@@ -138,6 +138,11 @@ describe('oortmem/ai-sdk (@experimental)', () => {
         by: 'mallory',
       }),
     ).toEqual({ error: { code: 'refused', message: expect.stringContaining('judge.experts') } });
+    // Nor does the forget tool delete a judgment, although the handle it was made from may.
+    expect(await tools.forget!.execute({ id: r.id })).toEqual({
+      error: { code: 'refused', message: expect.stringContaining('oort judge withdraw') },
+    });
+    expect((await oort.judge.list()).judgments).toHaveLength(1);
     await oort.close();
   });
 
