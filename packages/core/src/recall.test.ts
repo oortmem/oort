@@ -249,7 +249,7 @@ describe('recall', () => {
     );
     for (const broken of [
       { ...store, coldGet: () => Promise.reject(new Error('EIO')) },
-      { ...store, upsert: () => Promise.reject(new Error('SQLITE_BUSY')) },
+      { ...store, upsertAllIfUnchanged: () => Promise.reject(new Error('SQLITE_BUSY')) },
     ] as MemoryStore[]) {
       const h = await recall({ text: 'quokka', scope: SCOPE }, { store: broken, config });
       expect(h.memories.map((m) => m.id)).toEqual(['c']);
@@ -986,7 +986,7 @@ describe('recall modes (CON-34)', () => {
 });
 
 describe('recall touches only what it returns (CON-47)', () => {
-  /** The store, with every upsert and recordAccess counted. */
+  /** The store, with every guarded write and recordAccess counted. */
   function counting(inner: MemoryStore): MemoryStore & { upserts: string[]; accessed: string[] } {
     const upserts: string[] = [];
     const accessed: string[] = [];
@@ -994,9 +994,9 @@ describe('recall touches only what it returns (CON-47)', () => {
       ...inner,
       upserts,
       accessed,
-      upsert: (grant, m) => {
-        upserts.push(m.id);
-        return inner.upsert(grant, m);
+      upsertAllIfUnchanged: (grant, ms, was) => {
+        upserts.push(...ms.map((m) => m.id));
+        return inner.upsertAllIfUnchanged!(grant, ms, was);
       },
       recordAccess: (grant, ids, at) => {
         accessed.push(...ids);
