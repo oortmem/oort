@@ -189,10 +189,10 @@ that says how its gate does.
   to this one would mean asking until the answer suits.
 
 **When this rule was fixed.** It was first committed before the rows of either set were written. An
-independent review then changed it on 2026-12-29, when the rows existed but no decision model had been
-asked either set: the margin for needless turns went from 15 points to 10, the number of runs was
-fixed at three, `gate` got B's threshold from the tuning file instead of by hand, and the first and
-the last point of the list above were added.
+independent review then changed it on 2026-12-29. By then 435 of the rows existed, and no decision
+model had been asked any of them. The margin for needless turns went from 15 points to 10, the number
+of runs was fixed at three, and `gate` got B's threshold from the tuning file instead of by hand. The
+first and the last point of the list above were added, and the hash in the second.
 
 **The rows.** Both sets are one pool of turns, split by `splitGate` in `decide-gate.ts` with the seed
 20261229: within each kind, label, and English or not, every third row in a drawn order went to the
@@ -254,7 +254,7 @@ rows that can lose a memory to pass 4 times in 5.
 
 The gate test set was sized for its 5-point margin. With 100 turns to store, a candidate that misses 2
 more and saves none is already not shown, and one that is equally good but misses others passes 66%
-of the time when they differ on 6 turns. With 192 it may miss 4 more, and 5 more are not:
+of the time when they differ on 6 turns. With 192 it may miss 4 more, and 5 more are refused:
 
 | Turns on which two equally good models differ | It passes with 100 to store | With 192 |
 | --------------------------------------------- | --------------------------- | -------- |
@@ -324,8 +324,19 @@ Between `NOOP` and `ADD` they often differed, which the rule expects: the two do
   at a time, so an error in one fact cannot hide in another.
 - Languages, one by one. 32 of the 277 rows that can lose a memory are partly or wholly in another
   language than English, so a gap there has to reach 19 points to show.
-- Real conversations. The text is short, tidy and invented. The gate sets hold as many turns to store
-  as to skip, and a real session holds far more to skip, so the rates there are not what a user sees.
+- Real conversations. The text is short, tidy and invented. In production a turn's tool calls are sent
+  as `Name({json})`, each followed by a summary of its result, up to 16 entries in all, and the
+  assistant's text is often long. Of the 548 turns in the gate sets 25 hold such calls and 117 a short
+  note such as `make flash: exit 0`. The threshold chosen here may therefore not carry over. Before a
+  new model becomes the preferred one, the share of turns it stores in real local sessions has to be
+  compared with that of the model in use.
+- The rates a user sees. The gate sets hold about as many turns to store as to skip, and a real session
+  holds far more to skip.
+- Turns whose form says nothing about their label. A classifier that sees 20 features of a turn's form,
+  such as its length, digits, question marks and tool calls, but no words, was fitted on the tuning
+  set. It gets 68% of the test set right, where always giving the commoner label gets 51%. Before the
+  113 turns were added it got 80%. On the added turns alone it gets 54%, on the others 72%. A model can
+  therefore beat chance here without understanding a turn.
 
 ## Changes to the rows
 
