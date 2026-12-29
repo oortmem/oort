@@ -303,7 +303,7 @@ export function factInterval(text: string, at: Date, offset = 0): FactInterval {
     tos.length > 1 ||
     phrases.some((p, i) => i > 0 && !sameFact(said, phrases[i - 1]!, p))
   ) {
-    // Of two facts, one that began and goes on ("we have used pnpm since May") dates the memory.
+    // Of two facts, one that began and goes on ("we have used pnpm since April") dates the memory.
     const open = froms.filter((p) => !p.range);
     from = open.length === 1 && open[0]!.from! <= turn.today ? open[0]!.from : undefined;
     to = undefined;

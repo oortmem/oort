@@ -574,7 +574,9 @@ describe('factInterval: the turn, not the machine', () => {
       '2026-11-06T12:00:00.000Z',
       '2026-11-06T23:30:00.000Z',
       // The hours a zone skips or repeats when its clocks change.
+      '2026-03-08T02:30:00.000Z',
       '2026-03-08T07:30:00.000Z',
+      '2026-03-29T00:30:00.000Z',
       '2026-03-29T01:30:00.000Z',
       '2026-10-25T00:30:00.000Z',
       '2026-12-31T23:59:00.000Z',
