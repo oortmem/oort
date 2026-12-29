@@ -2,7 +2,8 @@
  * What another command or save does to a memory while a save waits for a model (CON-231): a forget
  * stays a forget, the newest turn's text stays current, and no turn is lost without a trace.
  *
- * Each test places the other write exactly in the wait: the stub model runs it before it answers.
+ * The tests place the other write exactly: in the wait, where the stub model runs it before it
+ * answers, or right before one store call of the save.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -11,9 +12,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MemoryStore, ReconcileDecision, WrittenMemory } from './adapters.js';
 import { resolveConfig } from './config.js';
 import { forgetMemory } from './forget.js';
+import { seededRng } from './isolation.js';
 import { createMemoryStore } from './memory-store.js';
 import type { Memory } from './model.js';
-import { observe } from './observe.js';
+import { observe, type ObserveResult } from './observe.js';
 import { localScope } from './scope.js';
 import { TG, vec } from './store-conformance.js';
 
@@ -33,20 +35,37 @@ type Path = (typeof PATHS)[number];
 const STORES = ['all', 'each', 'none'] as const;
 type Kind = (typeof STORES)[number];
 
+/**
+ * A store without `upsertAllIfUnchanged` cannot check inside a write of several memories. There
+ * they are read together right before it, and a write that lands from then on is not seen.
+ */
+const unseen = (kind: Kind, method: string, together = false) =>
+  kind !== 'all' && (method === 'upsertMany' || (method === 'get' && together));
+
 /** 1 March 2026 plus `n` days, at 10:00 UTC. */
 const day = (n: number): string => new Date(Date.UTC(2026, 2, 1 + n, 10)).toISOString();
 
 /** `store` as `kind` has it, running `before` ahead of each call a save makes to it. */
-function storeOf(store: MemoryStore, kind: Kind, before: (method: string) => Promise<void>) {
+function storeOf(
+  store: MemoryStore,
+  kind: Kind,
+  before: (method: string, together: boolean) => Promise<void>,
+) {
   const out: Record<string, unknown> = { ...store };
+  let open = 0;
   for (const [name, value] of Object.entries(store)) {
     const guarded = name.endsWith('IfUnchanged');
     if (guarded && (kind === 'none' || (kind === 'each' && name !== 'upsertManyIfUnchanged'))) {
       delete out[name];
     } else if (typeof value === 'function') {
       out[name] = async (...args: unknown[]) => {
-        await before(name);
-        return (value as (...a: unknown[]) => unknown).apply(store, args);
+        open++;
+        // Calls that are made together have all been made by now.
+        await Promise.resolve();
+        await before(name, open > 1);
+        const r = await (value as (...a: unknown[]) => unknown).apply(store, args);
+        open--;
+        return r;
       };
     }
   }
@@ -62,7 +81,10 @@ interface Turn {
   meanwhile?: () => Promise<unknown>;
   /** The same for each time that model is asked, from the first. */
   each?: (() => Promise<unknown>)[];
-  /** Runs once, right before the store call of the save with this number (from 0). */
+  /**
+   * Runs once, right before the store call of the save with this number (from 0), or the first
+   * one after it that the store kind can guard (see `unseen`).
+   */
   atCall?: { n: number; run: () => Promise<unknown> };
 }
 
@@ -91,9 +113,13 @@ function world(kind: Kind = 'all') {
     const way = t.path ?? 'one';
     const waits = [...(t.each ?? []), ...(t.meanwhile === undefined ? [] : [t.meanwhile])];
     const storeCalls: string[] = [];
-    const store = storeOf(full, kind, async (method) => {
-      storeCalls.push(method);
-      if (storeCalls.length - 1 === t.atCall?.n) await t.atCall.run();
+    let placed = false;
+    const store = storeOf(full, kind, async (method, together) => {
+      const n = storeCalls.push(method) - 1;
+      if (t.atCall === undefined || placed || n < t.atCall.n || unseen(kind, method, together))
+        return;
+      placed = true;
+      await t.atCall.run();
     });
     const wait = async () => void (await waits.shift()?.());
     const decide = async (text: string, candidates: Memory[]): Promise<ReconcileDecision[]> => {
@@ -423,11 +449,7 @@ describe('observe: several facts in one turn, one of whose memories changed (CON
 });
 
 describe('observe: another write right before each store call of a save (CON-231)', () => {
-  // Not only in the wait: also between the save's last read and its write. A store without
-  // `upsertAllIfUnchanged` cannot check inside a write of several memories, so there the last read
-  // is the check, and only what lands between that and the write is not seen.
-  const unseen = (kind: Kind, method: string) => kind !== 'all' && method === 'upsertMany';
-
+  // Not only in the wait: also between the save's last read and its write.
   const everywhere = async (
     kind: Kind,
     turn: Turn,
@@ -706,4 +728,137 @@ describe('observe: a save with nothing in between (CON-231)', () => {
       expect(r.decisions.map((d) => d.question)).not.toContain('changed-meanwhile');
     },
   );
+});
+
+describe('observe: saves and forgets in any order, inside each other (CON-231)', () => {
+  /**
+   * One sequence of saves and forgets, some of them inside the wait or before a store call of a
+   * save, against what must hold after each of them. Every save says a port of its own at a time
+   * of its own, so a port stands for the turn that said it.
+   *
+   * Left out, because it can still happen: two saves of the same new fact at once both add it, a
+   * save inside a forget's own wait, and what `unseen` says of a store without the guarded write.
+   * A fact that met two changes is a memory of its own.
+   */
+  async function sequence(seed: number): Promise<number> {
+    const rng = seededRng(seed);
+    const kind = rng.pick(STORES);
+    const w = world(kind);
+    const days = Array.from({ length: 60 }, (_, i) => i);
+    /** Each port that was said: what about, and the day of its turn. */
+    const said = new Map<string, { about: string; day: number }>();
+    /** The ports whose words the store has held, also from a turn whose save is not done. */
+    const stored = new Set<string>();
+    const gone = new Set<string>();
+    /** What can have more than one current memory. */
+    const doubled = new Set<string>();
+    const forgotten = new Set<string>();
+    /** What was done, and the memories after it: a seed that fails explains itself. */
+    const steps: string[] = [];
+    const shown = (m: Memory) =>
+      `  ${m.id.slice(0, 4)} "${m.text}" ${m.validFrom} to ${m.validTo ?? 'now'}` +
+      (m.supersededBy === null ? '' : `, ${m.endReason} by ${m.supersededBy.slice(0, 4)}`) +
+      (m.expiredAt === null ? ', current' : '');
+    /** The ports whose words the store holds. Not their digits: an id can have those. */
+    const held = async () => {
+      const text = await w.readable();
+      const now = new Set([...said.keys()].filter((p) => text.includes(`port ${p}`)));
+      for (const p of now) stored.add(p);
+      return now;
+    };
+    let port = 1000;
+    let inside = 0;
+    let running = 0;
+    /** How many saves about each thing are done. */
+    const done = new Map<string, number>();
+
+    const check = async (after: string) => {
+      const about = `seed ${seed} (${kind}), after ${after}`;
+      const ms = await w.all();
+      steps.push(`after ${after}`, ...ms.map(shown));
+      const now = await held();
+      // What a forget took out is never back, neither the memory nor the words.
+      for (const m of ms) expect([about, m.id, forgotten.has(m.id)]).toEqual([about, m.id, false]);
+      for (const p of gone) expect([about, p, now.has(p)]).toEqual([about, p, false]);
+      for (const t of ['auth', 'db']) {
+        const live = ms.filter((m) => m.expiredAt === null && m.text.startsWith(t));
+        const days = [...stored].map((p) => said.get(p)!).filter((x) => x.about === t);
+        const newest = Math.max(...days.map((x) => x.day));
+        const port = [...stored].find(
+          (p) => said.get(p)!.about === t && said.get(p)!.day === newest,
+        );
+        // The newest turn's words are current, unless they were forgotten.
+        if (port !== undefined && !gone.has(port)) {
+          const current = live.map((m) => /\d+/.exec(m.text)![0]);
+          expect([about, t, current]).toEqual([about, t, expect.arrayContaining([port])]);
+        }
+        // One is current, once no save is running (`doubled` is known when a save is done).
+        if (running === 0 && !doubled.has(t))
+          expect([about, t, live.length < 2]).toEqual([about, t, true]);
+      }
+      await expectWhole(w, about);
+    };
+
+    const forget = async () => {
+      const ms = await w.all();
+      if (ms.length === 0) return;
+      const m = rng.pick([...ms].sort((a, b) => (a.text < b.text ? -1 : 1)));
+      const before = await held();
+      await w.forget(m.id);
+      forgotten.add(m.id);
+      const left = await held();
+      for (const p of before) if (!left.has(p)) gone.add(p);
+      await check(`forgetting "${m.text}"`);
+    };
+
+    const save = async (depth: number): Promise<void> => {
+      const path = rng.pick(PATHS);
+      const about =
+        path === 'split' && rng.int(3) === 0 ? ['auth', 'db'] : [rng.pick(['auth', 'db'])];
+      const at = days.splice(rng.int(days.length), 1)[0]!;
+      const facts = about.map((t) => {
+        said.set(`${++port}`, { about: t, day: at });
+        return `${t} on port ${port}`;
+      });
+      const action = rng.pick([...ACTIONS, 'REINFORCE'] as const);
+      const other = () => (rng.int(2) === 0 ? forget() : save(depth + 1));
+      const run = async () => void (inside++, await other());
+      const turn: Turn = { facts, at: day(at), action, path };
+      if (depth < 2 && rng.int(3) > 0) {
+        if (rng.int(2) === 0) turn.each = Array.from({ length: 1 + rng.int(3) }, () => run);
+        else turn.atCall = { n: rng.int(12), run };
+      }
+      const before = new Map(done);
+      running++;
+      const r: ObserveResult = await w.save(turn);
+      running--;
+      for (const [i, t] of about.entries()) {
+        const p = /\d+/.exec(facts[i]!)![0];
+        const m = r.memories[i]!;
+        // Its words are stored, or the result says why not: it only repeated a memory, or the
+        // memory it was about is forgotten. Or they were stored, and forgotten since.
+        const kept = (await held()).has(p);
+        const why = m.outcome === 'reinforced' || m.reason === 'forgotten';
+        expect([seed, facts[i], m, kept]).toEqual([seed, facts[i], m, !why && !gone.has(p)]);
+        // Added while another save about the same thing was done: they did not meet.
+        if (m.outcome === 'added' && done.get(t) !== before.get(t)) doubled.add(t);
+        done.set(t, (done.get(t) ?? 0) + 1);
+      }
+      await check(`saving "${facts.join('. ')}" of day ${at} (${action}, ${path})`);
+    };
+
+    try {
+      for (let i = 0; i < 8; i++) await (rng.int(4) === 0 ? forget() : save(0));
+    } catch (e) {
+      throw new Error(`${(e as Error).message}\n\n${steps.join('\n')}`, { cause: e });
+    }
+    return inside;
+  }
+
+  it('meanwhile.any-order-of-saves-and-forgets-holds', async () => {
+    let inside = 0;
+    for (let seed = 1; seed <= 500; seed++) inside += await sequence(seed);
+    // They really were inside each other.
+    expect(inside).toBeGreaterThan(1_000);
+  });
 });
