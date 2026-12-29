@@ -307,6 +307,40 @@ Open findings:
   superseding unrelated facts. Addressed by CON-56 (below); re-measure with the
   same re-run.
 
+## Whose words count (CON-236)
+
+Claude also replies when you said nothing: a subagent sends its report, or a background task ends.
+Each such reply is a turn of its own, with your side of it empty. It is not added to the turn before
+it. Skill texts, compaction summaries and other rows that Claude Code adds by itself do not start or
+split a turn.
+
+Your side of a turn holds what you typed and what you answered when Claude asked with its question
+tool (`AskUserQuestion`), by choosing or in your own words. The question is marked as Claude's. A
+question that you skipped or closed, that timed out, or that a rule or a hook answered has no answer
+from you. What any other tool returns is never yours, also when its text says that you approved
+something.
+
+The writer is told what follows from that:
+
+- Only your side of the turn can be saved as your request, decision, approval or preference.
+- A question, plan or suggestion of the assistant is saved as the assistant's, if at all. In a turn
+  where you said nothing, the prompt says so, and a memory typed `preference` is saved as
+  `semantic`.
+- A question you have not answered can be saved as open, with its date. Your answer, also in a later
+  turn, is saved as your decision, and the writer is told that it replaces the open question.
+
+These are instructions to a model, so a memory can still be wrong. `oort inspect` lists what is
+saved, and `oort forget <id>` deletes a memory.
+
+Two of your decisions are not seen: approving or rejecting a plan in plan mode, and answering a
+permission prompt. Claude Code's record of them does not always tell a person's answer from a rule's
+or a host program's, so Oort leaves them out. Say it in a message when it should be remembered.
+
+Oort 0.12.0 and older added the reply to a subagent's report to the turn before it, and did not tell
+the writer that you had said nothing. Updating in the middle of a session saves no turn twice.
+Memories that are already saved do not change. Claude Code versions that do not record who sent a
+report leave Oort no way to see it: its reply is then still added to the turn before.
+
 ## One turn, several memories (CON-56)
 
 The writer splits a turn into 1 to `writer.maxMemoriesPerObservation` memories
