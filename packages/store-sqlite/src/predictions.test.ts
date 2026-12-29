@@ -82,13 +82,14 @@ describe('sqlite predictions', () => {
     ['purge', (s, m) => purgeJudgment(s, TG, m, 'ada', at)],
     ['forget', (s, m) => forgetMemory({ store: s, now: at }, TG, m.id)],
   ];
-  it.each(ends)('predictions.a-second-%s-finishes-a-purge-that-failed', async (_how, end) => {
+  it.each(ends)('predictions.a-second-%s-finishes-a-purge-that-failed', async (how, end) => {
     const dir = fresh();
     const s = await openSqliteStore(optsIn(dir));
     const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
     const deps = { store: s, grant: TG, scope, now: at, via: 'cli' as const };
+    const reason = 'numbatreason';
     const { memory } = await recordJudgment(
-      { subject: 'Post', verdict: 'rejected', reason: 'No source.', domain: 'content', by: 'ada' },
+      { subject: 'Post', verdict: 'rejected', reason, domain: 'content', by: 'ada' },
       deps,
     );
     const word = 'bandicootkept';
@@ -117,7 +118,10 @@ describe('sqlite predictions', () => {
       resolvePrediction('p1', { verdict: 'approved', by: 'ada' }, deps),
     ).rejects.toMatchObject({ kind: 'purged' });
     // The store is still open: neither the WAL nor the file holds the item's text.
-    expect(fileBytes(optsIn(dir).path).includes(word)).toBe(false);
+    const bytes = fileBytes(optsIn(dir).path);
+    expect(bytes.includes(word)).toBe(false);
+    // Nor the judgment's own, unless it was only withdrawn.
+    expect(bytes.includes(reason)).toBe(how === 'withdraw');
     await s.close();
   });
 

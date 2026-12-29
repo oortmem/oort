@@ -309,6 +309,7 @@ describe('sdk predictions: a purge that failed', () => {
       { subject: 'Post', verdict: 'rejected', reason: 'No source.', domain: 'content', by: 'ada' },
       { store, grant, scope, now: NOW, via: 'sdk' },
     );
+    const purge = store.purgePredictionsCiting!.bind(store);
     let calls = 0;
     const failing = {
       ...store,
@@ -317,7 +318,6 @@ describe('sdk predictions: a purge that failed', () => {
         return calls === 2 ? { purged: [], leftover: ['p1'] } : purge(...args);
       },
     };
-    const purge = store.purgePredictionsCiting!.bind(store);
     const ctx = {
       engine: { mode: 'local', store: failing },
       principal: { grant },
