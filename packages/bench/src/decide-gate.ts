@@ -12,8 +12,9 @@ import {
   type Side,
 } from './decide-report.js';
 import type { GateRow } from './decide-rows.js';
-import { parseSaved, type RowAnswer, type Saved } from './decide-run.js';
+import { parseSaved, voidReason, type RowAnswer, type Saved } from './decide-run.js';
 import { pairedLines, splitOn, STORE_AT, wilson } from './decide-score.js';
+import { deciderNamed } from './deciders.js';
 
 /**
  * The gate at a threshold of its own: choosing it on `gate-tuning.jsonl`, and the verdict on
@@ -39,13 +40,24 @@ export interface GateFile {
   sha256: string;
 }
 
+/** When the first run of a file started and the last one ended, in ms; NaN when it does not say. */
+const spanOf = ({ header: { runs } }: Saved): [from: number, to: number] => {
+  const from = runs.map((r) => Date.parse(r.startedAt));
+  return [Math.min(...from), Math.max(...runs.map((r, i) => (from[i] as number) + r.wallMs))];
+};
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/** Refuses what `run` would not have saved, so that a file edited by hand does not count either. */
 export function parseGate(text: string, where: string, rows: readonly GateRow[]): GateFile {
   const saved = parseSaved(text, where, rows);
-  const runs = saved.header.runs.length;
-  if (runs !== GATE_RUNS)
-    throw new Error(
-      `${where}: ${runs} run(s); a gate threshold is chosen and judged on ${GATE_RUNS}`,
-    );
+  const runs = saved.header.runs.map((r) => r.run);
+  const why =
+    runs.length === GATE_RUNS && runs.every((run, i) => run === i + 1)
+      ? (voidReason(saved) ??
+        (spanOf(saved).some(Number.isNaN) ? 'does not say when its runs were' : undefined))
+      : `holds runs ${runs.join(', ')}; a gate threshold is chosen and judged on runs 1 to ${GATE_RUNS}`;
+  if (why !== undefined) throw new Error(`${where}: ${why}`);
   return { saved, sha256: createHash('sha256').update(text).digest('hex') };
 }
 
@@ -181,34 +193,51 @@ function tunedThreshold(b: Saved, { saved }: GateFile, tuning: readonly GateRow[
       throw new Error(
         `B's two files differ in ${what}: ${x} on the tuning set, ${y} on the test set`,
       );
+  const [[, ended], [started]] = [spanOf(saved), spanOf(b)];
+  if (started < ended)
+    throw new Error(
+      `B was asked the test set from ${iso(started)}, and the tuning set until ${iso(ended)}: the threshold comes first`,
+    );
   return chooseThreshold(gateStretches(tuning, saved.answers));
 }
+
+const sourceOf = (name: string, { saved, sha256 }: GateFile): string =>
+  `${name}: ${saved.header.models.join(', ')}, from ${iso(spanOf(saved)[0])}, sha256 ${sha256}`;
 
 /**
  * May B replace A as the gate? A is read at the threshold core uses, B at the one its tuning file
  * gives.
  */
 export function renderGateCompare(
-  a: Saved,
-  b: Saved,
+  a: GateFile,
+  b: GateFile,
   tunedOn: GateFile,
   sets: { tuning: readonly GateRow[]; test: readonly GateRow[] },
 ): string {
+  const { decider: inUse, requested } = a.saved.header;
+  const { defaultModel } = deciderNamed(inUse);
+  if (requested !== defaultModel)
+    throw new Error(
+      `A was asked as ${requested}, and the model in use is asked as ${defaultModel}`,
+    );
   const rows = sets.test;
-  const sideOf = (saved: Saved, at: number): Side => {
+  const sideOf = ({ saved }: GateFile, at: number): Side => {
     const { decider, models, date, instructions } = saved.header;
     const name = `${decider} ${models.join(', ')} (${date}) at ${at}`;
     const lines = pairedLines(name, rows, saved.answers, at);
     return { label: name, lines, answers: saved.answers, instructions };
   };
-  const [x, y] = [sideOf(a, STORE_AT), sideOf(b, tunedThreshold(b, tunedOn, sets.tuning))];
+  const [x, y] = [sideOf(a, STORE_AT), sideOf(b, tunedThreshold(b.saved, tunedOn, sets.tuning))];
   const checks = GATE_CHECKS.map(({ name, store, margin }) => {
     const of = (s: Side): PairedLine[] => linesOf(rows, s.lines, (r) => r.expect.store === store);
     return judge(name, splitOn('wrongStore', of(x), of(y)), margin);
   });
   return [
     ...compareHead(x, y),
-    `B's threshold comes from the tuning file with sha256 ${tunedOn.sha256}.`,
+    '',
+    sourceOf("A's answers", a),
+    sourceOf("B's answers", b),
+    sourceOf("B's tuning file", tunedOn),
     '',
     verdictOn(checks, {
       may: 'B may replace A as the gate, by the rule in eval/decisions/README.md.',

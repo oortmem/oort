@@ -324,17 +324,22 @@ export function parseSaved(text: string, where: string, rows: readonly DecisionR
 /** More failed calls than this and a run says nothing about the model. */
 const MAX_FAILED = 0.01;
 
-/** Checks that make a run count, then drops wall times taken on a busy machine. */
-export function finish(header: SavedHeader, answers: RowAnswer[]): Saved {
+/** Why these answers say nothing about one model; `undefined` when they do. */
+export function voidReason({ header, answers }: Saved): string | undefined {
   const failed = answers.filter((a) => a.error !== undefined);
   if (failed.length > answers.length * MAX_FAILED) {
     const kinds = [...new Set(failed.map((a) => a.error))].join(', ');
-    throw new Error(`${failed.length} of ${answers.length} calls failed (${kinds}); not saved`);
+    return `${failed.length} of ${answers.length} calls failed (${kinds})`;
   }
   if (header.models.length !== 1)
-    throw new Error(
-      `expected one model to answer, got: ${header.models.join(', ') || 'none named'}`,
-    );
+    return `expected one model to answer, got: ${header.models.join(', ') || 'none named'}`;
+  return undefined;
+}
+
+/** Checks that make a run count, then drops wall times taken on a busy machine. */
+export function finish(header: SavedHeader, answers: RowAnswer[]): Saved {
+  const why = voidReason({ header, answers });
+  if (why !== undefined) throw new Error(`${why}; not saved`);
   const loads = header.runs.flatMap((r) => r.load);
   if (!tooBusyToTime(loads)) return { header, answers };
   return {

@@ -40,6 +40,7 @@ const USAGE = `usage: pnpm eval decisions run --decider jev|drex [--model <id>] 
        pnpm eval decisions thresholds <tuning.jsonl>       the errors at every threshold, and the one to use
        pnpm eval decisions gate <a-test.jsonl> <b-test.jsonl> --tuned-on <b-tuning.jsonl>
                  may B, at the threshold its tuning file gives, replace A as the gate?
+                 A is the model in use, asked for by its decider's default name
        pnpm eval decisions gate <test.jsonl> --at <threshold>    one file at any threshold; no verdict
 
 Sends the synthetic rows in eval/decisions/ to the vendor. The key comes from the environment
@@ -118,14 +119,21 @@ export async function decisionsMain(argv: string[]): Promise<number> {
       tuning: rowsIn('gate-tuning') as GateRow[],
       test: rowsIn('gate-test') as GateRow[],
     };
-    const [a, b] = files.map((f) => readGate(f, sets.test).saved) as [Saved, Saved];
+    const [a, b] = files.map((f) => readGate(f, sets.test)) as [GateFile, GateFile];
     print(renderGateCompare(a, b, readGate(tunedOn, sets.tuning), sets));
     return 0;
   }
   const set = SETS.find((s) => s === values.set);
   if (command !== 'run' || files.length > 0 || set === undefined) throw new Error(USAGE);
-  if (set !== 'rows' && values.out === undefined)
-    throw new Error(`--set ${set} needs --out: its answers are read by another command`);
+  const out = values.out === undefined ? undefined : fromUser(values.out);
+  if (set !== 'rows') {
+    if (out === undefined)
+      throw new Error(`--set ${set} needs --out: its answers are read by another command`);
+    if (fs.existsSync(out))
+      throw new Error(
+        `${values.out} already exists, and the first complete file is the one that counts`,
+      );
+  }
   const rows = rowsIn(set);
 
   const count = (raw: string, name: string): number => {
@@ -184,7 +192,9 @@ export async function decisionsMain(argv: string[]): Promise<number> {
     },
     answers,
   );
-  if (values.out !== undefined) fs.writeFileSync(fromUser(values.out), toSaved(saved));
+  // `wx` refuses a file that has appeared since the check above.
+  if (out !== undefined)
+    fs.writeFileSync(out, toSaved(saved), { flag: set === 'rows' ? 'w' : 'wx' });
   if (set === 'rows') print(renderReport(saved, rows));
   else
     print(

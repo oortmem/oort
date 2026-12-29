@@ -591,6 +591,16 @@ describe('saved answers', () => {
     expect(other).toContain('B may replace A by the rule');
   });
 
+  it('decisions.a-file-without-start-times-still-opens', async () => {
+    // Only the gate's verdict needs them.
+    const file = toSaved({ header: header(), answers: await answersOf(oracle) });
+    const old = parseSaved(file.replaceAll(/"startedAt":"[^"]*",/g, ''), 'f', rows);
+    expect(old.header.runs[0]).not.toHaveProperty('startedAt');
+    expect(renderReport(old, rows)).not.toContain('undefined');
+    const side = { ...(await sideOf('a', oracle)), answers: old.answers };
+    expect(compare(side, side)).toContain('B may replace A by the rule');
+  });
+
   it('decisions.unstable-rows', () => {
     const r = rows.find((x) => x.id === 'r121')!;
     const a = (run: number, action: Action, p: number): RowAnswer => ({

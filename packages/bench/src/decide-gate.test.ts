@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DecisionController } from '@oortmem/core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   chooseThreshold,
   gateStretches,
@@ -23,18 +25,20 @@ import {
   parseSaved,
   toSaved,
   type RowAnswer,
+  type RunInfo,
   type Saved,
   type SavedHeader,
 } from './decide-run.js';
 import { scoreRow } from './decide-score.js';
 
-const read = (set: string) =>
-  parseDecisionRows(
-    fs.readFileSync(
-      fileURLToPath(new URL(`../eval/decisions/${set}.jsonl`, import.meta.url)),
-      'utf8',
-    ),
+const textOf = (set: string) =>
+  fs.readFileSync(
+    fileURLToPath(new URL(`../eval/decisions/${set}.jsonl`, import.meta.url)),
+    'utf8',
   );
+const read = (set: string) => parseDecisionRows(textOf(set));
+const sha256 = (text: string) =>
+  createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
 
 const row = (id: string, store: boolean, over: Partial<GateRow> = {}): GateRow => ({
   id,
@@ -56,13 +60,14 @@ const saved = (
   rows: readonly GateRow[],
   answers: RowAnswer[],
   over: Partial<SavedHeader> = {},
+  hour = '10',
 ): Saved => {
   const runs = [...new Set(answers.map((a) => a.run))];
-  const info = { startedAt: '', wallMs: 1, load: [1, 1] as [number, number], calls: rows.length };
+  const info = { wallMs: 1000, load: [1, 1] as [number, number], calls: rows.length };
   const header: SavedHeader = {
     format: 1,
     decider: 'jev',
-    requested: 'm',
+    requested: 'jev-latest',
     models: ['m-1'],
     client: { adapter: 'a', sdk: 's', settings: 'x' },
     node: 'v24',
@@ -73,6 +78,7 @@ const saved = (
     runs: runs.map((run) => ({
       ...info,
       run,
+      startedAt: `2026-12-29T${hour}:0${run}:00.000Z`,
       attempts: 1,
       failedAttempts: {},
       wireBytes: 1,
@@ -89,7 +95,8 @@ const fileOf = (
   rows: readonly GateRow[],
   answers: readonly RowAnswer[],
   over?: Partial<SavedHeader>,
-): GateFile => parseGate(toSaved(saved(rows, repeated(answers), over)), 'f', rows);
+  hour?: string,
+): GateFile => parseGate(toSaved(saved(rows, repeated(answers), over, hour)), 'f', rows);
 
 describe('asking the gate', () => {
   it('gate.the-raw-probability-is-saved', async () => {
@@ -169,16 +176,41 @@ describe('choosing a threshold', () => {
   it('gate.the-report-names-the-file-as-shasum-does', () => {
     const [rows, answers] = asked([['å', true, 0.9]]);
     const text = toSaved(saved(rows, repeated(answers)));
-    const sum = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
-    expect(renderThresholds(parseGate(text, 'f', rows), rows)).toContain(`sha256 ${sum}`);
+    expect(renderThresholds(parseGate(text, 'f', rows), rows)).toContain(`sha256 ${sha256(text)}`);
   });
 
   it('gate.any-number-of-runs-but-three-is-refused', () => {
     const [rows, answers] = asked([['a', true, 0.9]]);
     const text = (runs: number) => toSaved(saved(rows, repeated(answers, runs)));
     for (const runs of [1, 2, 4])
-      expect(() => parseGate(text(runs), 'f', rows)).toThrow(`f: ${runs} run(s)`);
+      expect(() => parseGate(text(runs), 'f', rows)).toThrow(/^f: holds runs 1/);
     expect(parseGate(text(3), 'f', rows).saved.header.runs).toHaveLength(3);
+  });
+
+  it('gate.a-file-that-run-would-not-have-saved-is-refused', () => {
+    const [rows, answers] = asked([['a', true, 0.9]]);
+    const edited = (edit: (s: Saved) => void) => () => {
+      const s = saved(rows, repeated(answers));
+      edit(s);
+      return parseGate(toSaved(s), 'f', rows);
+    };
+    expect(edited(() => {})).not.toThrow();
+    // One run under three headers, and a fourth header for a run that is there.
+    const once = edited((s) => {
+      s.header.runs = [1, 2, 3].map(() => s.header.runs[0]!);
+      s.answers.splice(1);
+    });
+    expect(once).toThrow('f: holds runs 1, 1, 1');
+    expect(edited((s) => s.header.runs.push(s.header.runs[2]!))).toThrow(
+      'f: holds runs 1, 2, 3, 3',
+    );
+    expect(edited((s) => (s.answers[0] = { run: 1, id: 'a', error: 'timeout' }))).toThrow(
+      'f: 1 of 3 calls failed (timeout)',
+    );
+    expect(edited((s) => s.header.models.push('m-2'))).toThrow('f: expected one model to answer');
+    expect(edited((s) => delete (s.header.runs[1] as Partial<RunInfo>).startedAt)).toThrow(
+      'f: does not say when its runs were',
+    );
   });
 
   it('gate.answers-to-the-test-set-cannot-choose-a-threshold', () => {
@@ -215,7 +247,7 @@ describe('the verdict on the test set', () => {
   };
   const tuning = [row('t0', true), row('t1', false)];
   /** A tuning file whose cheapest stretch has `at` in the middle. */
-  const tunedAt = (at: number, over?: Partial<SavedHeader>): GateFile =>
+  const tunedAt = (at: number, over?: Partial<SavedHeader>, hour = '09'): GateFile =>
     fileOf(
       tuning,
       [
@@ -223,9 +255,10 @@ describe('the verdict on the test set', () => {
         { run: 1, id: 't1', store: at - 0.11 },
       ],
       over,
+      hour,
     );
   const verdict = (a: GateFile, b: GateFile, tunedOn = tunedAt(0.5)) =>
-    renderGateCompare(a.saved, b.saved, tunedOn, { tuning, test: rows });
+    renderGateCompare(a, b, tunedOn, { tuning, test: rows });
 
   it('gate.scored-at-the-threshold-by-label-kind-and-language', () => {
     const { saved: s } = side(3, 1, { at: 0.3 });
@@ -247,9 +280,34 @@ describe('the verdict on the test set', () => {
     expect(out).toContain('B may replace A as the gate');
     expect(out).toMatch(/A: .* at 0\.5\n/);
     expect(out).toMatch(/B: .* at 0\.2\n/);
-    expect(out).toContain(`sha256 ${tunedOn.sha256}`);
     // The same answers, read where another tuning file puts the threshold.
     expect(verdict(side(2, 2), side(2, 2, { at: 0.2 }))).toContain('B may not replace A');
+  });
+
+  it('gate.the-verdict-names-the-model-the-time-and-the-hash-of-each-file', () => {
+    const [a, b] = [side(2, 2), side(2, 2, { models: ['m-2'] })];
+    const tunedOn = tunedAt(0.5, { models: ['m-2'] });
+    const out = verdict(a, b, tunedOn);
+    for (const line of [
+      `A's answers: m-1, from 2026-12-29T10:01:00.000Z, sha256 ${a.sha256}`,
+      `B's answers: m-2, from 2026-12-29T10:01:00.000Z, sha256 ${b.sha256}`,
+      `B's tuning file: m-2, from 2026-12-29T09:01:00.000Z, sha256 ${tunedOn.sha256}`,
+    ])
+      expect(out.split('\n')).toContain(line);
+  });
+
+  it('gate.a-is-asked-as-production-asks', () => {
+    const fixed = side(0, 0, { requested: 'jev-1.16.0' });
+    expect(() => verdict(fixed, side(0, 0))).toThrow(/A was asked as jev-1\.16\.0.*jev-latest/);
+    // B may name a fixed model.
+    expect(verdict(side(0, 0), fixed)).toContain('B may replace A');
+  });
+
+  it('gate.the-test-set-is-asked-after-the-tuning-run-has-ended', () => {
+    // Both began at 10:01, and the tuning run ended at 10:03.
+    expect(() => verdict(side(0, 0), side(0, 0), tunedAt(0.5, {}, '10'))).toThrow(
+      /test set from 2026-12-29T10:01:00\.000Z.*tuning set until 2026-12-29T10:03:01\.000Z/,
+    );
   });
 
   it('gate.a-tuning-file-of-another-model-or-wording-is-refused', () => {
@@ -295,6 +353,11 @@ describe('the verdict on the test set', () => {
 });
 
 describe('the commands', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
   // Refused before a file is read, a key is looked up or anything is sent.
   it('gate.a-verdict-takes-no-threshold-by-hand', async () => {
     const gate = (...args: string[]) => decisionsMain(['gate', ...args]);
@@ -307,6 +370,32 @@ describe('the commands', () => {
   it('gate.the-gate-sets-are-asked-three-times', async () => {
     const run = ['run', '--set', 'gate-test', '--out', 'x', '--runs', '2'];
     await expect(decisionsMain(run)).rejects.toThrow(/--runs 3/);
+  });
+
+  it('gate.saved-answers-are-never-replaced', async () => {
+    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oort-gate-')), 'b.jsonl');
+    let calls = 0;
+    vi.stubEnv('NACE_API_KEY', 'k');
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      if (++calls === 1) fs.writeFileSync(out, 'saved by another run');
+      const { questions } = JSON.parse(String(init.body)) as { questions: Record<string, Q> };
+      type Q = { type: string };
+      const answer = ({ type }: Q) =>
+        type === 'score'
+          ? { type, score: 1, probabilities: { 0: 0, 1: 1, 2: 0, 3: 0 } }
+          : { type, probability: 0.5, value: 0.5, noul: 0.5, confidence: 1 };
+      const answers = Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, answer(q)]));
+      return Response.json({ model: 'm-1', answers });
+    });
+    const run = () =>
+      decisionsMain(['run', '--decider', 'drex', '--set', 'gate-tuning', '--out', out]);
+    // The file appears after the check, while the set is being asked.
+    await expect(run()).rejects.toThrow(/EEXIST/);
+    const asked = calls;
+    expect(asked).toBeGreaterThan(1);
+    await expect(run()).rejects.toThrow(/already exists/);
+    expect(calls).toBe(asked);
+    expect(fs.readFileSync(out, 'utf8')).toBe('saved by another run');
   });
 
   it('gate.no-command-writes-the-sets', async () => {
@@ -342,6 +431,15 @@ describe('the gate rows', () => {
   it('gate.the-questions-of-the-first-set-are-unchanged', () => {
     // Saved answers to rows.jsonl are refused when this moves.
     expect(questionsHash(old)).toBe('f040fb56d2df1bf3');
+  });
+
+  it('gate.both-files-are-frozen', () => {
+    // A verdict is only worth something when nobody could change a label after seeing answers. A
+    // label that breaks LABELS.md is listed in the README, and the file stays. Never update these.
+    expect({ tuning: sha256(textOf('gate-tuning')), test: sha256(textOf('gate-test')) }).toEqual({
+      tuning: '40a904835e1286052e7cea3463ed052c9e7a813118c66aa8a0915691f8070107',
+      test: '579dd52c460db860089a6c338e8258bb14889a28fa06535890b5df31a9829b86',
+    });
   });
 
   it('gate.both-files-are-the-split-of-their-union', () => {

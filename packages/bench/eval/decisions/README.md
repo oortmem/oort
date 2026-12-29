@@ -25,7 +25,8 @@ pnpm eval decisions compare packages/bench/eval/decisions/results/jev-1.14.0.jso
 ```
 
 The key comes from `TYPESAFE_API_KEY` (Jev) or `NACE_API_KEY` (Drex) or, on macOS, from the Keychain
-item the CLI uses. A saved file holds answers, not scores, so a corrected label rescores it.
+item the CLI uses. A saved file holds answers, not scores, so a corrected label in `rows.jsonl`
+rescores it. The two gate files are frozen instead ([why](#choosing-a-gate-threshold)).
 `report` and `compare` refuse a file when a question has changed since, or when a row is missing,
 repeated or unknown in any run.
 
@@ -36,7 +37,7 @@ model in use, and Drex is B, the candidate:
 pnpm eval decisions run --decider drex --set gate-tuning --out b-tuning.jsonl   # 174 rows, three times
 pnpm eval decisions thresholds b-tuning.jsonl   # the errors at every threshold, the one to use, the file's hash
 pnpm eval decisions run --decider drex --set gate-test --out b-test.jsonl       # 374 rows, three times
-pnpm eval decisions run --decider jev --set gate-test --out a-test.jsonl
+pnpm eval decisions run --decider jev --model jev-latest --set gate-test --out a-test.jsonl   # as production asks
 pnpm eval decisions gate a-test.jsonl b-test.jsonl --tuned-on b-tuning.jsonl    # may B replace A?
 pnpm eval decisions gate b-test.jsonl --at 0.35   # one file at any threshold, by kind and language; no verdict
 ```
@@ -45,8 +46,9 @@ Each `run` makes one call a row in each of its three runs and one more before th
 for the tuning set and 1,123 for the test set, plus retries. The saved answers hold the probability as
 the model gave it, so another threshold needs no new calls. `thresholds` reads only answers to the
 tuning set and `gate` only answers to the test set. When B is the same model as A at another
-threshold, give its test file twice. Name a fixed model with `--model` where the default is an alias,
-as `jev-latest` is: when it comes to mean another model between B's two files, `gate` refuses them.
+threshold, give its test file twice. Name a fixed model for B with `--model`: when an alias comes to
+mean another model between B's two files, `gate` refuses them. A is asked by the alias, as production
+asks. With a gate set, `run` refuses an `--out` file that exists.
 
 To add a model, give it an entry in `packages/bench/src/deciders.ts`: a `DecisionController` that
 sends its requests through the `fetch` it is given, which is where the eval reads the answering
@@ -162,7 +164,8 @@ sha256 of the file.
 **The verdict**, from saved answers to `gate-test.jsonl`. A is the model in use, today Jev, read at
 0.5, the threshold core uses. B is the candidate; it may be the same model. `gate` takes B's answers
 to the tuning set too and works out B's threshold from them, so none can be given by hand. It refuses
-when B's two files name different models or different instructions. B may replace A as the gate when,
+when B's two files name different models or different instructions, or when B was asked the test set
+before its tuning run had ended. B may replace A as the gate when,
 with 95% confidence (one-sided, paired by row, the same interval as above), B is worse by less than:
 
 | Check                              | Margin    | Measured on                      | Why                                                                                                                                         |
@@ -175,24 +178,37 @@ A. This verdict is about the gate alone. The rule above still decides the rest, 
 `wrongStore` is scored at 0.5, so for a model that runs at another threshold this verdict is the one
 that says how its gate does.
 
+**Which model A is.** Production asks for `jev-latest`, so A is asked for by that name, and `gate`
+refuses a file of A's that asked for anything but its decider's default model. The file records which
+version answered, and the verdict holds for that version only. When the alias moves on, A is asked
+again.
+
 **Each set is asked once for each candidate.**
 
 - The first complete file of each set counts. `run` saves nothing when it stops early or when more
   than 1% of its calls fail, and may then be started again. A saved file is not replaced by asking
-  again, with one exception: `gate` refuses a file of A's in which a call failed, so A is asked again.
+  again. Only A is asked again, when its alias has moved on or when a call in its file failed, which
+  `gate` refuses.
 - The threshold and the hash of the tuning file are committed before the test set is asked. `gate`
-  prints the hash of the file it used, so that anyone can see it is the same one.
+  prints the hash, the answering model and the start time of all three files, so that anyone can see
+  they are the same ones.
 - After its answers to the test set have been seen, a candidate gets no other threshold and no other
   wording, and no row is dropped or relabelled because of what a model said. A candidate that is
   changed afterwards needs new rows.
 - After "not shown", turns that are added form a new set, which is asked and judged alone. Adding them
   to this one would mean asking until the answer suits.
 
+**The labels are frozen.** From the first question on, neither gate file changes, and a test pins the
+sha256 of both. A label that turns out to break `LABELS.md` is listed at the end of this page, and
+its effect is shown beside the verdict. The verdict is still the one from the frozen files.
+
 **When this rule was fixed.** It was first committed before the rows of either set were written. An
 independent review then changed it on 2026-12-29. By then 435 of the rows existed, and no decision
 model had been asked any of them. The margin for needless turns went from 15 points to 10, the number
 of runs was fixed at three, and `gate` got B's threshold from the tuning file instead of by hand. The
-first and the last point of the list above were added, and the hash in the second.
+first and the last point of the list above were added, and the hash in the second. A second review on
+the same day added which model A is, the frozen labels, and the check that B's threshold came first.
+All 548 rows existed then, and still no decision model had been asked any of them.
 
 **The rows.** Both sets are one pool of turns, split by `splitGate` in `decide-gate.ts` with the seed
 20261229: within each kind, label, and English or not, every third row in a drawn order went to the
@@ -293,17 +309,19 @@ again from the rule alone, in another order and without the first labels. No lab
 - four guesses beside a small fact, such as what a file does not say;
 - two what-ifs answered with a claim about the software.
 
-One more is left out because it named a real person. Two blind labellers then labelled the 435 that
-remained from a short version of the rule, without seeing the labels or the kinds. One agreed on all
-435, the other on 431. The four it differed on (`g210`, `g242`, `g285`, `g444`) all say which version
-runs where at the moment, which it took for passing state. Their labels stay as they are: `LABELS.md`
-counts a status or a version as worth storing and marks it `volatile`, and the short version had left
-that sentence out.
+One more is left out because it named a real person. Two blind labellers, both language models, then
+labelled the 435 that remained from a short version of the rule, without seeing the labels or the
+kinds. One agreed on all 435, the other on 431. The four it differed on (`g210`, `g242`, `g285`,
+`g444`) all say which version runs where at the moment, which it took for passing state. Their
+labels stay as they are: `LABELS.md` counts a status or a version as worth storing and marks it
+`volatile`, and the short version had left that sentence out.
 
 After that the same model wrote 113 more turns, `g601` to `g713`, whose form points to the wrong
 label: short, plain ones that are worth storing, some of them questions, and long ones full of
-numbers, names and commands that are not. 25 of them carry tool calls as the Claude Code plugin sends
-them. Nobody else has labelled these 113 yet.
+numbers, names and commands that are not. 25 of them carry tool calls as the Claude Code plugin
+sends them. A third language model labelled these 113 from the full gate rule, without seeing the
+labels or the kinds, and agreed on all 113; it was unsure of two, `g646` and `g709`. All three
+labellers are language models, so this shows that the rule decides these rows, not that it is right.
 
 Only `store` is labelled in the gate sets, not `type` and `volatile`, which play no part in the
 threshold.
@@ -328,15 +346,18 @@ Between `NOOP` and `ADD` they often differed, which the rule expects: the two do
   as `Name({json})`, each followed by a summary of its result, up to 16 entries in all, and the
   assistant's text is often long. Of the 548 turns in the gate sets 25 hold such calls and 117 a short
   note such as `make flash: exit 0`. The threshold chosen here may therefore not carry over. Before a
-  new model becomes the preferred one, the share of turns it stores in real local sessions has to be
-  compared with that of the model in use.
+  new model becomes the preferred one, the share of turns it stores in real local sessions is reported
+  beside that of the model in use. The project's owner decides on that report; it is not a mark to
+  pass.
 - The rates a user sees. The gate sets hold about as many turns to store as to skip, and a real session
   holds far more to skip.
-- Turns whose form says nothing about their label. A classifier that sees 20 features of a turn's form,
-  such as its length, digits, question marks and tool calls, but no words, was fitted on the tuning
-  set. It gets 68% of the test set right, where always giving the commoner label gets 51%. Before the
-  113 turns were added it got 80%. On the added turns alone it gets 54%, on the others 72%. A model can
-  therefore beat chance here without understanding a turn.
+- Turns whose form says nothing about their label. Two classifiers were fitted on the tuning set. They
+  see 20 features of a turn's form, such as its length, digits, question marks and tool calls, but no
+  words. On the test set a linear one gets 68% right and a small ensemble of trees 76%, where always
+  giving the commoner label gets 51%. On the added turns among them the ensemble gets 89%, because the
+  added turns mirror the old pattern: none of the 57 to store has a digit and 48 start in lower case, while
+  52 of the 56 to skip have three digits or more. A model can therefore beat chance here without
+  understanding a turn.
 
 ## Changes to the rows
 
