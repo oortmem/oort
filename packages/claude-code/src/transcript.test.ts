@@ -1080,6 +1080,25 @@ describe('what the user types after a slash command (CON-237)', () => {
     ]);
   });
 
+  it('parser.a-slash-command-row-can-hold-a-reminder-but-not-its-own-output', () => {
+    const r = rowsOf(CWD);
+    const tags =
+      `<command-name>/ship</command-name>\n<command-message>ship</command-message>\n` +
+      `<command-args>${WANT}</command-args>`;
+    const reply = r.reply('a1', 'PR 12 is merged.');
+    for (const noise of [
+      '<system-reminder>hidden</system-reminder>',
+      '<oort-memory>- hidden</oort-memory>',
+    ]) {
+      for (const row of [`${tags}\n${noise}`, `${noise}\n${tags}`]) {
+        expect(said(r.typed('u1', row), reply)).toEqual([[`/ship ${WANT}`, 'a1']]);
+      }
+    }
+    // One row for a setting and what it printed.
+    const printed = `${tags}\n<local-command-stdout>Done.</local-command-stdout>`;
+    expect(said(r.typed('u1', printed), reply)).toEqual([['', 'a1']]);
+  });
+
   it('parser.a-slash-command-without-more-text-adds-nothing', () => {
     const r = rowsOf(CWD);
     for (const args of ['', ' \n', '<system-reminder>hidden</system-reminder>']) {

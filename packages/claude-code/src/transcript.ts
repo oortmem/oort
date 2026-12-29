@@ -76,6 +76,8 @@ function tagSet(tags: readonly string[]): TagSet {
 }
 const USER_BLOCKS = tagSet([...HARNESS_TAGS, OORT_MEMORY_TAG]);
 const ASSISTANT_BLOCKS = tagSet([OORT_MEMORY_TAG]);
+/** What can stand beside a slash command in its row. Not its output: then it only changed a setting. */
+const REMINDER_BLOCKS = tagSet(['system-reminder', OORT_MEMORY_TAG]);
 
 /**
  * Removes whole `<tag …>…</tag>` blocks for the tags in `set`: each block ends
@@ -401,8 +403,9 @@ const COMMAND_OUTPUT = /^\s*<local-command-stdout>/;
  */
 function commandText(row: Row, raw: string): string | undefined {
   if (row['type'] !== 'user' || objectOf(row['origin'])?.['kind'] !== 'human') return undefined;
-  const args = stripBlocks(COMMAND.exec(raw)?.[1] ?? '', USER_BLOCKS).trim();
-  const name = COMMAND_NAME.exec(raw)?.[1];
+  const own = stripBlocks(raw, REMINDER_BLOCKS);
+  const args = stripBlocks(COMMAND.exec(own)?.[1] ?? '', USER_BLOCKS).trim();
+  const name = COMMAND_NAME.exec(own)?.[1];
   return args === '' || name === undefined ? undefined : `/${name} ${args}`;
 }
 
