@@ -178,6 +178,15 @@ describe('observe: a fact confirms a memory that another fact of its turn change
       expect(await w.live()).toContain(TIME);
     });
 
+    it(`confirmed.is-kept-when-the-new-text-says-when-the-memory-ended (${order})`, async () => {
+      const w = world();
+      const until = 'CI takes 12 minutes on Node 20 until 20 October 2026.';
+      await w.save(inOrder(order, [TIME, 'REINFORCE'], [until, 'REFINE']));
+      const old = (await w.get('m1'))!;
+      expect([old.text, old.supersededBy, old.validTo !== null]).toEqual([until, null, true]);
+      expect(await w.live()).toEqual([TIME]);
+    });
+
     it(`confirmed.a-late-turn-that-leaves-the-memory-current-confirms-it (${order})`, async () => {
       const w = world();
       const facts = inOrder(order, [TIME, 'REINFORCE'], ['CI runs on Node 18.', 'SUPERSEDE']);
