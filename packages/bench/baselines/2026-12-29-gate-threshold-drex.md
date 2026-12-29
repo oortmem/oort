@@ -35,8 +35,8 @@ at least 18.8 points fewer of the others. No call failed.
 hypothetical turns and 8 of the 24 quoted ones. Drex stores 4, 1 and none. Drex's one skipped turn is a
 date, in Danish.
 
-**At 0.5, the threshold Oort uses today, Drex must not be the gate**: it skips a fifth of the turns worth
-storing. The threshold has to follow the model.
+**At 0.5, the threshold Oort uses for Jev, Drex must not be the gate**: it skips a fifth of the turns
+worth storing. So the threshold follows the model: `drexDecider` gives its own.
 
 **How much room there is.** From 0.03 to 0.15 Drex skips 1 to 3 of the 192 turns and stores 10 to 1 of the 182. Read after the verdict, from the test set, so it is no reason to pick another threshold.
 

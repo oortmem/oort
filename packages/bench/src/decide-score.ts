@@ -83,7 +83,10 @@ function isRight(r: ReconcileRow, a: Applied): boolean {
 
 export type Metrics = Record<string, number | null>;
 
-/** Core's `GATE_THRESHOLD`: a turn is stored when its probability is at least this. */
+/**
+ * Core's `GATE_THRESHOLD`: a turn is stored when its probability is at least this, for a model whose
+ * adapter names no threshold of its own.
+ */
 export const STORE_AT = 0.5;
 
 /**

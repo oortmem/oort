@@ -134,8 +134,8 @@ labelled by the same rule before it is asked.
 ## Choosing a gate threshold
 
 The gate gives a probability that a turn is worth storing, and core stores the turn when it is at
-least 0.5 (`GATE_THRESHOLD` in `packages/core/src/observe.ts`). Another model may need another
-threshold. It is chosen on one set of turns and judged on another, both labelled by the rule in
+least 0.5 (`GATE_THRESHOLD` in `packages/core/src/observe.ts`), or at least the threshold the model's
+adapter gives (`GateDecision.storeAt`; for Drex 0.07). Another model may need another threshold. It is chosen on one set of turns and judged on another, both labelled by the rule in
 `LABELS.md`.
 
 **What an error costs.** A skipped turn is lost for good. A needless one is noise that recall can
@@ -162,7 +162,7 @@ the test set and A's to the test set. `run`, `thresholds` and `gate` refuse any 
 sha256 of the file.
 
 **The verdict**, from saved answers to `gate-test.jsonl`. A is the model in use, today Jev, read at
-0.5, the threshold core uses. B is the candidate; it may be the same model. `gate` takes B's answers
+0.5, the threshold core uses for it. B is the candidate; it may be the same model. `gate` takes B's answers
 to the tuning set too and works out B's threshold from them, so none can be given by hand. It refuses
 when B's two files name different models or different instructions, or when B was asked the test set
 before its tuning run had ended. B may replace A as the gate when,
@@ -175,8 +175,8 @@ with 95% confidence (one-sided, paired by row, the same interval as above), B is
 
 Both must pass. `gate` prints one of the same three verdicts as `compare`, and "not shown" means keep
 A. This verdict is about the gate alone. The rule above still decides the rest, unchanged; its
-`wrongStore` is scored at 0.5, so for a model that runs at another threshold this verdict is the one
-that says how its gate does.
+`wrongStore` is scored at 0.5, so for a model that runs at another threshold, such as Drex, this
+verdict is the one that says how its gate does.
 
 **Which model A is.** Production asks for `jev-latest`, so A is asked for by that name, and `gate`
 refuses a file of A's that asked for anything but its decider's default model. The file records which
