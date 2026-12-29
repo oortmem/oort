@@ -1077,6 +1077,23 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
         expect(await found('vacation', 70)).toEqual([c.memoryId]);
       });
 
+      it.each([
+        [
+          'start',
+          'Correction: the vacation is starting 2026-12-22.',
+          '2026-12-22T00:00:00.000Z .. open',
+        ],
+        ['end', 'Correction: the vacation is until January 3.', 'turn .. 2027-01-04T00:00:00.000Z'],
+      ])('observe.a-plan-with-its-%s-corrected-can-still-be-moved', async (_bound, text, read) => {
+        const { stated, say, found } = calendar();
+        const a = await say(VACATION, 0, 'ADD');
+        const b = await say(text, 2, 'CORRECT', a.memoryId);
+        expect(await stated(b.memoryId!)).toEqual([read]);
+        expect(await found('vacation', 3)).toEqual([b.memoryId]);
+        const c = await say(MOVED, 5, 'SUPERSEDE', b.memoryId);
+        expect(await found('vacation', 6)).toEqual([c.memoryId]);
+      });
+
       it('observe.a-plan-changed-after-it-began-runs-until-its-end', async () => {
         const { store, say, found } = calendar();
         const a = await say(VACATION, 0, 'ADD');
