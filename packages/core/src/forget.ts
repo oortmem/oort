@@ -625,7 +625,7 @@ function correctedValidity(
  * with its date (`asItHeld`).
  */
 function closedValidity(m: Memory, was: Memory, to: string, end: string | null, now: Date): Dates {
-  if (m.validTo === null || m.validTo === end || m.validTo === to) return m;
+  if (m.validTo === null) return m;
   if (![was.validFrom, ...statedBounds(was, 'validFrom')].includes(m.validTo)) return m;
   if (ownBounds(m, 'validTo', rewriteTurnOf(m)).includes(m.validTo)) return m;
   const at = Date.parse(to) > Date.parse(m.validFrom) ? to : m.validFrom;
@@ -979,9 +979,7 @@ export async function forgetMemory(
   const moved: { was: Memory; to: Memory }[] = [];
   if (!isJudgment(target)) {
     // The forgotten one's own go as if its text had stated none.
-    const after = isSuperseded(target) ? chain.get(target.supersededBy ?? '') : undefined;
-    const turn = rewriteTurnOf(forgotten);
-    const { validFrom, validTo } = rewrittenValidity(forgotten, '', now, turn, after?.validFrom);
+    const { validFrom, validTo } = rewrittenValidity(forgotten, '', now);
     const decisions = target.source.decisions.filter((d) => !describesOldWording(d));
     const to = { ...target, validFrom, validTo, source: { ...target.source, decisions } };
     moved.push({ was: target, to });

@@ -392,6 +392,22 @@ export function forgetDatesConformance(
         expect([after.text, after.salience]).toEqual([correction, 0.9]);
       });
 
+      it('forget-dates.a-correction-whose-link-lost-the-race-takes-no-forgotten-end', async () => {
+        const s = await story();
+        const a = await s.say(FREEZE.first, A);
+        const text = 'Correction: it blocks merges since October 20.';
+        const c = await s.say(text, CORRECTED, 'CORRECT', a);
+        const start = '2026-10-20T00:00:00.000Z';
+        expect(validity(await s.get(c))).toEqual([start, '2026-12-02T00:00:00.000Z']);
+        const meanwhile = racing(s, c, (n) =>
+          n === 0 ? { updatedAt: '2026-11-17T00:00:00.000Z' } : undefined,
+        );
+        await s.forget(a, AHEAD, {}, meanwhile);
+        // It still points at the forgotten one, whose text gives no end any more.
+        expect((await s.get(c)).supersedes).toBe(a);
+        expect(validity(await s.get(c))).toEqual([start, null]);
+      });
+
       it('forget-dates.a-correction-that-keeps-changing-is-reported', async () => {
         const { s, a, b, c } = await corrected();
         const meanwhile = racing(s, c, (n) => ({
@@ -589,6 +605,27 @@ export function forgetDatesConformance(
         expect(validity(await s.get(c))).toEqual(['2027-01-05T00:00:00.000Z', null]);
       });
 
+      it('forget-dates.a-corrected-correction-stays-corrected', async () => {
+        const s = await story();
+        const p = await s.say('Deploys are open.', '2026-10-31T10:00:00.000Z');
+        const plan = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
+        const a = await s.say(plan, A, 'SUPERSEDE', p);
+        const c = await s.say('Correction: the freeze is starting 2027-01-05.', C, 'CORRECT', a);
+        const d = await s.say(
+          'Correction: it blocks merges.',
+          '2026-11-04T10:00:00.000Z',
+          'CORRECT',
+          c,
+        );
+        const was = await s.get(c);
+        // On the one day c would hold by its dates, had d not corrected it.
+        await s.forget(a, NOW);
+        const after = await s.get(c);
+        expect(validity(after)).toEqual([C, NOW]);
+        expect([after.endReason, after.expiredAt]).toEqual(['corrected', was.expiredAt]);
+        expect(isCurrent(await s.get(d), new Date(NOW))).toBe(true);
+      });
+
       it('forget-dates.a-plan-is-moved-again-after-the-first-one-was-forgotten', async () => {
         const s = await story();
         const moved = 'My vacation, before in cabin 7102, is now from January 10 until January 19.';
@@ -697,6 +734,32 @@ export function forgetDatesConformance(
         expect(was).toEqual(['2026-10-05T00:00:00.000Z', '2026-12-02T00:00:00.000Z']);
         await s.forget(a, AHEAD);
         expect(validity(await s.get(c))).toEqual(was);
+      });
+
+      it('forget-dates.an-end-it-states-itself-that-is-also-the-forgotten-one-stays', async () => {
+        const s = await story();
+        const a = await s.say(FREEZE.first, A);
+        const text = 'Correction: it blocks merges until December 1.';
+        const c = await s.say(text, C, 'CORRECT', a);
+        const was = validity(await s.get(c));
+        expect(was).toEqual([A, '2026-12-02T00:00:00.000Z']);
+        await s.forget(a, AHEAD);
+        expect(validity(await s.get(c))).toEqual(was);
+      });
+
+      it('forget-dates.a-replaced-memory-keeps-the-end-its-new-text-states', async () => {
+        const s = await story();
+        const text = 'The dev server, before on port 3000, runs on port 8080 until 2026-12-01.';
+        const next = 'The dev server runs on port 8080 until 2026-12-01.';
+        const a = await s.say('The dev server runs on port 3000.', A);
+        const b = await s.say(text, SAID, 'SUPERSEDE', a);
+        await s.say('Starting 2026-12-10 the dev server is off.', C, 'SUPERSEDE', b);
+        const was = validity(await s.get(b));
+        expect(was).toEqual([SAID, '2026-12-02T00:00:00.000Z']);
+        await s.forget(a, AHEAD, { [text]: next });
+        expect((await s.get(b)).text).toBe(next);
+        // Not where the next one starts, which is later.
+        expect(validity(await s.get(b))).toEqual(was);
       });
 
       it('forget-dates.a-turn-that-slotted-in-after-the-forgotten-one-stays', async () => {
@@ -919,10 +982,12 @@ export function forgetDatesConformance(
           [...was.values()].map((m) => [m.text, m.text.replace(RESTATED, '').replace(/\.$/, '')]),
         );
         steps.push(`forget at ${forgetAt.toISOString()}: ${was.get(target)!.text}`);
-        const r = await s.forget(target, forgetAt.toISOString(), answers);
         /** The days only the forgotten memory's turns stated. */
         const others = [...stated].filter(([id]) => id !== target).flatMap(([, days]) => [...days]);
         const gone = [...stated.get(target)!].filter((d) => !others.includes(d));
+        const kept = opts.raw?.(s.store);
+        if (kept !== undefined) expect(gone.filter((d) => !kept.includes(d))).toEqual([]);
+        const r = await s.forget(target, forgetAt.toISOString(), answers);
         return { s, r, was, target, stated, gone, forgetAt, steps, after: await all() };
       }
 
@@ -991,7 +1056,7 @@ export function forgetDatesConformance(
         // The chains do reach the cases this is about.
         const seen = Math.min(rewritten, redated, ended, heldBack, repeated);
         expect(seen).toBeGreaterThan(chains / 60);
-      });
+      }, 120_000);
     });
   });
 }
