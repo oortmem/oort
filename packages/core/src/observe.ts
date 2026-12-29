@@ -358,6 +358,10 @@ async function apply(
   again: () => Promise<Decided>,
 ): Promise<MemoryOutcome> {
   const before = a.decisions.length;
+  // A turn that had something to write still has it when no memory is about it any more. One that
+  // only repeated a memory does not.
+  const wrote = bestOf(first.rs)?.action !== 'REINFORCE';
+  const retry: ApplyArgs = { ...a, noopMeansNew: a.noopMeansNew === true || wrote };
   const tries: [changed: string | undefined, decide: () => Decided | Promise<Decided>][] = [
     [undefined, () => first],
     ['decided-again', again],
@@ -367,7 +371,7 @@ async function apply(
     a.decisions.splice(before);
     const decided = await decide();
     a.decisions.push(...decided.rs.flatMap((r) => r.decisions));
-    const done = await attempt(a, decided, changed);
+    const done = await attempt(changed === undefined ? a : retry, decided, changed);
     if (done !== undefined) return done;
   }
   throw new Error('observe: a memory of its own was refused as changed');
@@ -396,9 +400,7 @@ async function attempt(
     });
   }
   let best = bestOf(rs);
-  // A fact decided again was worth keeping the first time.
-  const noopMeansNew = a.noopMeansNew === true || changed !== undefined;
-  if (best === undefined && noopMeansNew && rs.length > 0) {
+  if (best === undefined && a.noopMeansNew === true && rs.length > 0) {
     // Every candidate is unrelated. The writer already said this is a fact worth keeping,
     // so it is new, not noise: a store almost always has *some* nearest neighbour.
     decisions.push({
