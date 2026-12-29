@@ -25,7 +25,7 @@ import {
   buildRewritePrompt,
   buildWriterManyPrompt,
   buildWriterPrompt,
-  nobodySpoke,
+  noUserWords,
 } from './prompt.js';
 
 export {
@@ -259,12 +259,12 @@ function scrubbed(o: WriterOutput): {
 }
 
 /**
- * A preference is the user's, so a turn that nobody spoke in holds none, whatever the model says.
+ * A preference is the user's, so a turn without their words holds none, whatever the model says.
  * The type is all that code can check here: who a claim's text is about cannot be told in every
  * language, so that is left to the prompt.
  */
 function typed(w: WrittenMemory, obs: Observation): WrittenMemory {
-  return w.type === 'preference' && nobodySpoke(obs) ? { ...w, type: 'semantic' } : w;
+  return w.type === 'preference' && noUserWords(obs) ? { ...w, type: 'semantic' } : w;
 }
 
 /** A MemoryWriter over any AI SDK language model. Only this package talks to a provider. */
