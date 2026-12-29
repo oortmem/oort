@@ -645,7 +645,9 @@ function correctedValidity(
   const took = own.validTo === undefined && m.validTo !== null && ends.has(m.validTo);
   const isStated = took || (m.validTo !== null && m.validTo === own.validTo);
   let until = isSuperseded(m) && !isStated ? null : m.validTo;
-  if (took && !isOwnStart) until = carriedEnd(own, ends.get(m.validTo) ?? null);
+  if (took && !isOwnStart) {
+    until = carriedInterval(m.source.decisions, ends.get(m.validTo)).validTo ?? null;
+  }
   // One with a start of its own does not end with the prior, which a forget can end (`staysEnded`).
   else if (took) until = end;
   return asItHeld(m, between(m, start, until, closedAt(m, isStated, next)), end, after, now);
@@ -722,20 +724,20 @@ async function redateAround(
 ): Promise<ForgetOutcome['notRewritten']> {
   const kept: ForgetOutcome['notRewritten'] = [];
   /**
-   * The end a text gave `m`: its own, or that of what it corrects, unless it starts then or later
-   * (`carriedEnd`). Null for the forgotten one's.
+   * The end a text gave `m`: its own, or that of what it corrects, as each text after it carried it
+   * (`carriedInterval`). Null for the forgotten one's.
    */
   const statedEnd = async (m: Memory): Promise<string | null> => {
-    const stated: FactInterval[] = [];
+    let said: Decision[] = [];
     let x: Memory | null = m;
     for (let n = 0; x !== null && x.id !== gone.id && n <= MAX_CHAIN; n++) {
-      stated.push(carriedInterval(x.source.decisions));
+      said = [...x.source.decisions, ...said];
       // Linked past the forgotten one by now: it corrects what that did only if it corrected that.
       if (x.id === gone.supersededBy && gone.endReason !== 'corrected') break;
       x = x.supersedes === null ? null : await store.get(grant, x.supersedes);
       if (x?.endReason !== 'corrected') break;
     }
-    return stated.reduceRight<string | null>((end, s) => carriedEnd(s, end), null);
+    return carriedInterval(said).validTo ?? null;
   };
   const goneStarts = [gone.validFrom, ...statedBounds(gone, 'validFrom')];
   /**

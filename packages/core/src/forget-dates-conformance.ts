@@ -1155,6 +1155,47 @@ export function forgetDatesConformance(
           },
         );
 
+        it('forget-dates.it-stays-away-when-a-later-refine-starts-before-it', async () => {
+          const s = await story();
+          const a = await s.say(LUND, A);
+          const b = await s.say(MALMO, SAID, 'CORRECT', a);
+          await s.say('The office is in Malmö since 2026-10-01.', C, 'REFINE', b);
+          const was = validity(await s.get(b));
+          expect(was).toEqual(['2026-10-01T00:00:00.000Z', null]);
+          const plan = 'The office is in Oslo from 2026-12-15.';
+          const p = await s.say(plan, '2026-11-04T10:00:00.000Z', 'SUPERSEDE', b);
+          await s.forget(p, AHEAD);
+          expect(validity(await s.get(b))).toEqual(was);
+        });
+
+        it('forget-dates.with-a-plan-forgotten-it-is-as-before-the-plan-whatever-was-said', async () => {
+          const bounds = ['', ' until 2026-11-25', ' until 2026-12-10', ' from 2026-10-01'];
+          bounds.push(' from 2026-11-22', ' from 2026-12-01', ' from 2026-10-01 until 2026-12-05');
+          const actions = ['REFINE', 'CORRECT'] as const;
+          const stories = bounds.flatMap((first) =>
+            bounds.flatMap((second) =>
+              bounds.flatMap((third) =>
+                actions.flatMap((one) =>
+                  actions.map((two) => ({ first, one, second, two, third })),
+                ),
+              ),
+            ),
+          );
+          // Every eleventh in a store that also runs fewer chains.
+          const step = opts.chains === undefined ? 1 : 11;
+          for (const said of stories.filter((_, i) => i % step === 0)) {
+            const s = await story();
+            const a = await s.say(`The office is in Lund${said.first}.`, A);
+            const b = await s.say(`The office is in Malmö${said.second}.`, SAID, said.one, a);
+            const c = await s.say(`The office is in Kiruna${said.third}.`, C, said.two, b);
+            const was = validity(await s.get(c));
+            const plan = 'The office is in Oslo from 2026-12-15.';
+            const p = await s.say(plan, '2026-11-04T10:00:00.000Z', 'SUPERSEDE', c);
+            await s.forget(p, AHEAD);
+            expect([said, validity(await s.get(c))]).toEqual([said, was]);
+          }
+        }, 30_000);
+
         it('forget-dates.a-correction-does-not-get-it-when-the-end-of-its-prior-moves', async () => {
           const s = await story();
           // A range written backwards ends on its later day.
@@ -1167,6 +1208,33 @@ export function forgetDatesConformance(
           const r = await s.forget(a, AHEAD, { [text]: next });
           expect(r.rewritten).toEqual([{ id: b, text: next }]);
           expect((await s.get(b)).validTo).toBe('2026-11-26T00:00:00.000Z');
+          expect(validity(await s.get(c))).toEqual([A, null]);
+        });
+
+        it('forget-dates.a-correction-with-no-start-gets-the-end-its-prior-moved-to', async () => {
+          const s = await story();
+          const text = 'The freeze runs from 2026-12-20 until 2026-11-25.';
+          const next = 'The freeze runs until 2026-11-25.';
+          const a = await s.say('The freeze is planned for 2026-12-20.', A);
+          const b = await s.say(text, SAID, 'CORRECT', a);
+          const c = await s.say('Correction: it blocks merges.', C, 'CORRECT', b);
+          expect(validity(await s.get(c))).toEqual([A, '2026-12-21T00:00:00.000Z']);
+          await s.forget(a, AHEAD, { [text]: next });
+          expect(validity(await s.get(c))).toEqual([A, '2026-11-26T00:00:00.000Z']);
+        });
+
+        it('forget-dates.nor-when-a-later-refine-starts-before-that-end', async () => {
+          const s = await story();
+          const text = 'The freeze runs from 2026-12-20 until 2026-11-25.';
+          const next = 'The freeze runs until 2026-11-25.';
+          const a = await s.say('The freeze is planned for 2026-12-20.', A);
+          const b = await s.say(text, SAID, 'CORRECT', a);
+          const c = await s.say('Correction: it holds from 2026-12-10.', C, 'CORRECT', b);
+          await s.say('It holds from 2026-11-20.', '2026-11-04T10:00:00.000Z', 'REFINE', c);
+          expect(validity(await s.get(c))).toEqual([A, '2026-12-21T00:00:00.000Z']);
+          await s.forget(a, AHEAD, { [text]: next });
+          expect((await s.get(b)).validTo).toBe('2026-11-26T00:00:00.000Z');
+          // Said after that text, "from December 10" would have taken no end from it.
           expect(validity(await s.get(c))).toEqual([A, null]);
         });
 

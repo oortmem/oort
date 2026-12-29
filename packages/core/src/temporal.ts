@@ -304,10 +304,14 @@ export function intervalDecision(b: FactInterval): Decision[] {
 
 /**
  * Each bound as the last write that read one from its text recorded it (`intervalDecision`). A
- * write whose text sets none keeps the one an earlier text set, as `carriedEnd` does for an end.
+ * write whose text sets none keeps the one an earlier text set, as `carriedEnd` does for an end:
+ * the first of them found the end `was`.
  */
-export function carriedInterval(decisions: readonly Decision[]): FactInterval {
-  const out: FactInterval = {};
+export function carriedInterval(
+  decisions: readonly Decision[],
+  was: string | null = null,
+): FactInterval {
+  const out: FactInterval = was === null ? {} : { validTo: was };
   for (const d of decisions) {
     if (d.stage !== 'temporal' || d.question !== 'interval') continue;
     const [from, to] = d.answer.split(' .. ');
