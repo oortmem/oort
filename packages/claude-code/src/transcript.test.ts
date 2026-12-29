@@ -666,6 +666,7 @@ describe("the user's answers to the assistant's questions (CON-236)", () => {
     ],
     ['decided-by-a-hook', { ...REAL, permissionDecision: { decision: 'accept', source: 'hook' } }],
     ['rejected', { ...REAL, permissionDecision: { decision: 'reject', source: 'user_reject' } }],
+    ['decided-by-we-cannot-tell', { ...REAL, permissionDecision: 'accept' }],
     ['answered-in-the-call', REAL, { ...input, answers: { [QUESTION]: 'Yes, release it' } }],
     ['noted-in-the-call', REAL, { ...input, annotations: { [QUESTION]: { notes: 'yes' } } }],
   ])('parser.a-question-%s-has-no-answer', (_name, fields, call = input) => {
