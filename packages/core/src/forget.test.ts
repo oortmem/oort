@@ -1274,6 +1274,7 @@ describe('rewrittenOccurred', () => {
         ...base,
         ...corrected,
         id: 'b',
+        // Read as a range by an older version, which recorded it; today it states no bound.
         text: 'The release moved from 2026-10-01 to 2026-10-08.',
         validFrom: start,
         validTo: end,

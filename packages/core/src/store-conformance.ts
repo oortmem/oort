@@ -2639,10 +2639,10 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
 
     it('occurrences.forget-rewrite-drops-a-validity-bound-only-the-forgotten-text-set', async () => {
       const { turn, before, later } = await forgetRestated(
-        'The release moved from 2026-10-01 to 2026-10-08.',
-        'The release is 2026-10-08.',
-        'The release is on 2026-10-01.',
-        ['release'],
+        'The freeze ran from 2026-10-01 to 2026-10-08.',
+        'The freeze is 2026-10-08.',
+        'The freeze starts on 2026-10-01.',
+        ['freeze'],
       );
       // Written valid from 2026-10-01 to the end of 2026-10-08, read from the restating text.
       expect([before.validFrom, before.validTo]).toEqual([
@@ -2740,11 +2740,11 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
 
     it('occurrences.forget-rewrite-gives-its-new-start-to-a-correction-that-copied-it', async () => {
       const { turn, later, newer } = await forgetRestated(
-        'The release moved from 2026-10-01 to 2026-10-08.',
-        'The release is 2026-10-08.',
-        'The release is on 2026-10-01.',
-        ['release'],
-        { newer: 'Correction: it is the beta release.', corrects: true },
+        'The freeze ran from 2026-10-01 to 2026-10-08.',
+        'The freeze is 2026-10-08.',
+        'The freeze starts on 2026-10-01.',
+        ['freeze'],
+        { newer: 'Correction: it was the docs freeze.', corrects: true },
       );
       expect([later.validFrom, later.validTo]).toEqual(endedBy(turn));
       expect([newer?.validFrom, newer?.validTo]).toEqual(endedBy(turn));

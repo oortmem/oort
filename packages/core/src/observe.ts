@@ -176,21 +176,28 @@ const claimOf = (m: Memory): string =>
   ]);
 
 /**
- * Whether what `m` says had begun at `at` (epoch ms). A plan, with a start and an end, is current
- * from when it was said, so the start its text states decides. A correction took over the bound
- * its own text does not state. With no end it is a value that holds, whatever start a later text
- * gave it.
+ * Whether `m` is a plan that has not begun at `at` (epoch ms): one text of it, or of the version it
+ * corrected, stated a start ahead together with an end, and the last start stated is still ahead.
+ * An end is never joined with a start from another text: a price that holds until December, and is
+ * then given a start ahead, still holds.
  */
-async function hasBegun(store: MemoryStore, grant: Grant, m: Memory, at: number): Promise<boolean> {
-  let said = carriedInterval(m.source.decisions);
-  if ((said.validFrom === undefined || said.validTo === undefined) && m.supersedes !== null) {
-    const was = await store.get(grant, m.supersedes);
-    if (was?.endReason === 'corrected') {
-      said = { ...carriedInterval(was.source.decisions), ...said };
-    }
-  }
-  const isAhead = said.validTo !== undefined && Date.parse(said.validFrom ?? '') > at;
-  return Date.parse(m.validFrom) <= at && !isAhead;
+async function isAhead(store: MemoryStore, grant: Grant, m: Memory, at: number): Promise<boolean> {
+  const was = m.supersedes === null ? null : await store.get(grant, m.supersedes);
+  const decisions = [
+    ...(was?.endReason === 'corrected' ? was.source.decisions : []),
+    ...m.source.decisions,
+  ];
+  if (!(Date.parse(carriedInterval(decisions).validFrom ?? '') > at)) return false;
+  // A range that had begun when it was said starts where the memory does.
+  const from = Date.parse(m.validFrom);
+  return decisions
+    .map((d) => carriedInterval([d]))
+    .some(
+      ({ validFrom, validTo }) =>
+        validFrom !== undefined &&
+        validTo !== undefined &&
+        (from > at || Date.parse(validFrom) > from),
+    );
 }
 
 /** The time of a save that began at `now` and waits for models, during which others write too. */
@@ -586,8 +593,7 @@ async function attempt(
     const m = await store.get(grant, prior.id);
     if (m === null) return undefined;
     if (m.updatedAt !== prior.updatedAt) clock.saw(m);
-    const stands =
-      claimOf(m) === claimOf(prior) || (behind && isLate(m) && isLive(m, now) && !isInOrder(m));
+    const stands = claimOf(m) === claimOf(prior) || (behind && isLate(m));
     if (!stands) return undefined;
     prior = m;
   }
@@ -622,8 +628,8 @@ async function attempt(
   const ahead = bounds.validFrom !== undefined && Date.parse(bounds.validFrom) > turnAt.getTime();
   // A plan ("on vacation from December 20 until January 5") is known from when it is said; the start
   // it states stays in the `interval` decision. A start with no end is waited for, and so is a
-  // change of what holds, which does until then or its own end. A change of what had not begun, a
-  // plan that is moved, is a plan itself.
+  // change of anything else, which holds until then or its own end. A change of a plan that has not
+  // begun is that plan, moved, and a plan itself.
   let isPlan = ahead && bounds.validTo !== undefined;
   if (isPlan && changes !== undefined) {
     // A late turn changes what was there when it was said, not what it was matched with.
@@ -632,12 +638,16 @@ async function attempt(
     for (let n = 0; late && m !== null && !wasThere(m) && n < CHAIN_READS; n++) {
       m = m.supersedes === null ? null : await store.get(grant, m.supersedes);
     }
-    isPlan = m === null || !(await hasBegun(store, grant, m, turnAt.getTime()));
+    isPlan = m === null || (await isAhead(store, grant, m, turnAt.getTime()));
   }
-  // A plan takes the place of a prior that still waits; anything else goes in before that one.
-  const inOrder = prior === undefined || isInOrder(prior) || (isPlan && !late);
   const from = (isPlan ? undefined : bounds.validFrom) ?? turnAt.toISOString();
   const validFrom = startBefore(from, validTo);
+  // A prior that still waits is followed by what starts later, and gives its place to the plan it
+  // was. Anything else goes in before it.
+  const inOrder =
+    prior === undefined ||
+    isInOrder(prior) ||
+    (!late && (isPlan || Date.parse(validFrom) >= Date.parse(prior.validFrom)));
   // When what it tells of happened, read against the turn's own time, then the turn's
   // day: recall ranks time questions by it. It never bounds validity.
   const occurred = occurredFor(w.text, turnAt, offset);

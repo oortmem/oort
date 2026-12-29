@@ -581,6 +581,13 @@ function endsOf(was: Memory, to: Memory, taken: Ends): Ends {
   return new Map([...earlier, [was.validTo, to.validTo]]);
 }
 
+/** A memory whose dates changed, and the ends taken from it (`endsOf`). */
+interface Change {
+  was: Memory;
+  to: Memory;
+  ends: Ends;
+}
+
 /**
  * The validity of a correction whose prior went from `was` to `to`. It took each bound its own
  * text does not set from the prior (`observe`'s CORRECT), and the start too when the prior was
@@ -589,9 +596,7 @@ function endsOf(was: Memory, to: Memory, taken: Ends): Ends {
  */
 function correctedValidity(
   m: Memory,
-  was: Memory,
-  to: Memory,
-  ends: Ends,
+  { was, to, ends }: Change,
   end: string | null,
   next: string | null,
   now: Date,
@@ -709,9 +714,9 @@ async function redateAround(
     return undefined;
   };
   const [back, on] = [new Set([was.id]), new Set([was.id])];
-  const queue = [{ was, to, ends: endsOf(was, to, new Map()) }];
-  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    const { was, to, ends } = next;
+  const queue: Change[] = [{ was, to, ends: endsOf(was, to, new Map()) }];
+  for (let change = queue.shift(); change !== undefined; change = queue.shift()) {
+    const { was, to, ends } = change;
     for (let id = was.supersedes; id !== null && !back.has(id);) {
       back.add(id);
       const x = await redate(id, async (m) =>
@@ -728,9 +733,7 @@ async function redateAround(
           ? m
           : correctedValidity(
               m,
-              was,
-              to,
-              ends,
+              change,
               await statedEnd(m),
               await startOfNext(store, grant, m),
               now,
@@ -976,9 +979,9 @@ export async function forgetMemory(
   const moved: { was: Memory; to: Memory }[] = [];
   if (!isJudgment(target)) {
     // The forgotten one's own go as if its text had stated none.
-    const after = await startOfNext(store, grant, target);
+    const after = isSuperseded(target) ? chain.get(target.supersededBy ?? '') : undefined;
     const turn = rewriteTurnOf(forgotten);
-    const { validFrom, validTo } = rewrittenValidity(forgotten, '', now, turn, after);
+    const { validFrom, validTo } = rewrittenValidity(forgotten, '', now, turn, after?.validFrom);
     const decisions = target.source.decisions.filter((d) => !describesOldWording(d));
     const to = { ...target, validFrom, validTo, source: { ...target.source, decisions } };
     moved.push({ was: target, to });
