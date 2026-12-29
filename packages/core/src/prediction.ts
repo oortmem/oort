@@ -107,7 +107,10 @@ export interface Prediction {
   verdict: string | null;
   /** Its probability; null when judging made no prediction. */
   probability: number | null;
-  /** The verdicts a person may resolve it with: those of the precedents' verdict sets. */
+  /**
+   * The verdicts a person may resolve it with: those of the precedents' verdict sets, or the
+   * caller's own (`JudgeOptions.verdicts`) and the predicted one.
+   */
   verdicts: string[];
   /** The judgments judging cited, nearest first. */
   precedentIds: string[];
@@ -367,7 +370,7 @@ export interface ResolveResult {
    * is the first answer, its `judgment` as `unchanged`.
    */
   changed: boolean;
-  /** A judgment holds this decision, so judging can cite it. */
+  /** A judgment was recorded for this decision, by this call or by the one it repeats. */
   recorded: boolean;
   /**
    * With `recorded: false`: the person agreed with the prediction, so there was nothing to teach
@@ -574,7 +577,12 @@ export async function resolvePrediction(
         subject: p.item.summary,
         ...(p.item.ref !== undefined && { ref: p.item.ref }),
         verdict,
-        verdicts: p.verdicts,
+        // Full, the kept set can be one over what a judgment holds: the predicted verdict, which
+        // this one is not.
+        verdicts:
+          p.verdicts.length > JUDGMENT_LIMITS.verdicts
+            ? p.verdicts.filter((v) => v !== p.verdict)
+            : p.verdicts,
         reason: reason!,
         criteria,
         domain: domain!,

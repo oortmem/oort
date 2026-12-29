@@ -351,7 +351,7 @@ export function toOortError(e: unknown): OortError {
     });
   }
   if (err.name === 'PredictionPurgeError') {
-    // The judgment was left as it was; the same call purges again.
+    // The same call again finishes the purge.
     return new OortInternalError(err.message, {
       reason: 'predictions-not-purged',
       retryable: true,

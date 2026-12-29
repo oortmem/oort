@@ -412,8 +412,8 @@ try {
   `judge.withdraw` and `judge.experts.set` are refused (`expert-only`).
 - `createOort({ mode: 'cloud', judge: { role: 'expert' } })` is refused before any request
   (`expert-only`), and `judge.operator` is local only.
-- Predictions stay local: `judge.apply` keeps none in the cloud (no `predictionId`, and
-  `verdicts` has no effect), and `judge.resolve`, `judge.listPredictions`, `judge.getPrediction`,
+- Predictions stay local: `judge.apply` keeps none in the cloud (no `predictionId`, and `verdicts`
+  is checked but not used yet), and `judge.resolve`, `judge.listPredictions`, `judge.getPrediction`,
   `judge.forgetPrediction`, `judge.evalLive` and `exportTraining` are refused (`local-only`).
 - The experts list is the account's: on a handle scoped to an end user, `judge.experts.get()` is
   refused (`user-not-supported`), while recording for those experts works.
@@ -489,13 +489,14 @@ console.log(live.resolved, live.pending); // 1 1
 - Those are the verdicts of the precedents it cited or, with none, `approved` and `rejected`. If
   your people use others, pass them as `verdicts` in `judge.apply`'s options (newer than 0.12.0),
   or the first item of a domain cannot be resolved with them. They do not change what is
-  predicted. A predicted verdict they lack is added (up to 12 in all), so a person can agree with
+  predicted. Give at most 12; a predicted verdict they lack is added, so a person can agree with
   it.
 - A reason makes a new judgment, unless the person agreed. It is stored word for word and needs a
   domain: the one you pass, else the prediction's.
-- `recorded` (newer than 0.12.0) says whether a judgment holds the decision. When it is `false`,
-  `notRecorded` says why: `agreed` (with a reason or without, there is nothing new to learn) or
-  `no-reason`. A disagreement without a reason changes no later answer, so ask for one.
+- `recorded` (newer than 0.12.0) says whether a judgment was recorded for the decision. An agent's
+  waits for a person to confirm it before judging uses it. When it is `false`, `notRecorded` says
+  why: `agreed` (with a reason or without, there is nothing new to learn) or `no-reason`. A
+  disagreement without a reason changes no later answer, so ask for one.
 - `resolve` can be sent again (newer than 0.12.0). The same decision by the same person returns
   the first answer with `changed: false`, and nothing is written. The same means the verdict, the
   reason, the criteria (in any order), `by`, `reviewer`, the judgment's domain, the handle's role
@@ -527,9 +528,10 @@ console.log(live.resolved, live.pending); // 1 1
   cites a judgment withdrawn or forgotten while it was being made.
 - Withdrawing, purging or forgetting a judgment first removes the text of every prediction that
   cited it; if one could not be purged the call fails (`internal`, `predictions-not-purged`,
-  retryable) and the judgment is unchanged. `judge.forgetPrediction(id)` deletes one prediction
-  (in the agent role, only a pending one: if a person resolves it while the call runs, it stays
-  and the call is refused). It leaves the judgment its resolve recorded.
+  retryable). The judgment is then unchanged or already withdrawn, and the same call again finishes
+  the job. `judge.forgetPrediction(id)` deletes one prediction (in the agent role, only a pending
+  one: if a person resolves it while the call runs, it stays and the call is refused). It leaves the
+  judgment its resolve recorded.
 - Predictions are in the store file, so backups include them.
 
 ## Scopes and multi-tenant use

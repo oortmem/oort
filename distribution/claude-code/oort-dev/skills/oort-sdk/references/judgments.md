@@ -206,8 +206,8 @@ console.log(live.resolved, live.pending); // 1 1
 - `agrees` is `null` when judging needed the expert. The verdict must be one of the prediction's
   verdicts: the precedents', or `approved` and `rejected` without any, unless `judge.apply` got
   `verdicts`.
-- A reason makes a new judgment, word for word, unless the person agreed. The next
-  `judge.apply` on a similar item cites it. `recorded` says whether it did, and `notRecorded` why
+- A reason makes a new judgment, word for word, unless the person agreed. The next `judge.apply` on
+  a similar item cites it. `recorded` says whether a judgment was recorded, and `notRecorded` why
   not: `agreed` or `no-reason` (newer than 0.12.0).
 - The same `resolve` sent again returns the first answer with `changed: false` (newer than
   0.12.0). A different decision, or the same one by another person, is `already-resolved`.

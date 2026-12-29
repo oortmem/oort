@@ -756,7 +756,10 @@ export async function judgeWithdrawCommand(
     personInCloud(w, 'withdraws');
     const m = await findJudgment(w, id);
     const grant = writeGrantFor(w, m);
+    const by = operatorOf(w, o.by);
     if (m.judgment.withdrawn !== undefined) {
+      // Finishes a withdraw that failed to purge a prediction.
+      await withdrawJudgment(w.store, grant, m, by);
       ctx.io.out(`${short(m.id)} was already withdrawn.\n`);
       if (jsonMode(ctx)) emit(ctx, { id: m.id, withdrawn: true, changed: false, by: null });
       return 0;
@@ -772,7 +775,6 @@ export async function judgeWithdrawCommand(
       ctx.io.out('Kept.\n');
       return 0;
     }
-    const by = operatorOf(w, o.by);
     await withdrawJudgment(w.store, grant, m, by);
     ctx.io.out(
       `Withdrew ${short(m.id)} (recorded as withdrawn by ${shown(by)}). Judging, recall, export and packs leave it out from now on, and no import brings the same decision back. Its record and text stay in this store (\`oort judge list --all\`); \`oort judge purge ${short(m.id)}\` removes the text.\n`,
@@ -855,12 +857,14 @@ export async function judgePurgeCommand(
     localOnly(w);
     const m = await findJudgment(w, id);
     const grant = writeGrantFor(w, m);
+    const by = operatorOf(w, o.by);
     if (m.judgment.purged !== undefined) {
+      // Finishes a purge that failed on a prediction.
+      await purgeJudgment(w.store, grant, m, by);
       ctx.io.out(`${short(m.id)} was already purged.\n`);
       if (jsonMode(ctx)) emit(ctx, { id: m.id, purged: true, changed: false, by: null });
       return 0;
     }
-    const by = operatorOf(w, o.by);
     const ok = await confirm(
       ctx.io,
       `Purge ${short(m.id)}: ${judgmentLine(m.judgment)}? Its subject, link, reason and embedding are removed for good; an audit stub stays.`,

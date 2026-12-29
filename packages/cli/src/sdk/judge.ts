@@ -294,7 +294,8 @@ export async function confirm(
 
 /**
  * Withdraws a judgment: it stops counting anywhere, at once (`oort judge withdraw`). Expert role
- * only, recorded as withdrawn by the handle's operator. One already withdrawn is left as it was.
+ * only, recorded as withdrawn by the handle's operator. One already withdrawn is left as it was;
+ * the text of any prediction that still cites it goes.
  */
 export async function withdraw(
   ctx: Ctx,
@@ -310,9 +311,6 @@ export async function withdraw(
   const m = await findLocal(ctx, id);
   if (m.type !== 'judgment' || m.judgment === undefined) {
     throw new OortNotFoundError('No judgment with that id in this scope.');
-  }
-  if (m.judgment.withdrawn !== undefined) {
-    return { id: m.id, withdrawn: true, changed: false, by: null };
   }
   const by = ctx.judge.operator;
   const changed = await withdrawJudgment(storeOf(ctx), ctx.principal.grant, m, by, ctx.now());

@@ -2158,8 +2158,8 @@ oort judge resolve 3fa2c1d0 --verdict approved --reason "Satire, clearly labelle
   the judgment its resolve recorded: withdraw that with `oort judge withdraw`.
 - Withdrawing, purging or forgetting a judgment first removes the item text, criteria and reason
   of every prediction that cited it, whoever kept it. A stub with the verdicts and times stays, so
-  the agreement counts do not change. If any could not be purged, the command fails and leaves
-  the judgment as it was, so you can run it again.
+  the agreement counts do not change. If any could not be purged, the command fails, with the
+  judgment unchanged or already withdrawn. Run it again to finish.
 - Predictions live in the store file (`predictions` table), so backups include them. An older
   Oort ignores the table, and going back to one leaves it in place.
 
