@@ -1754,8 +1754,9 @@ ranking.
 **Dates in a fact set when it holds.** They are resolved in code against the turn's time, in the
 turn's UTC offset when its timestamp has one:
 
-- "until Friday" ends it after that Friday, and "until December" after that month. An end already
-  past ("the freeze ran until yesterday") is kept: the fact is stored already ended.
+- "until Friday" ends it after that Friday, "until December" after that month and "until next week"
+  after its Sunday. "Ends on" and "expires on" do the same. An end already past ("the freeze ran
+  until yesterday") is kept: the fact is stored already ended.
 - "starting next week" or "starting Monday" starts it at the coming one, "since Monday" or "since
   March" at the past one, and "as of", "effective" or "from" at the closest.
 - "from October 1 until December 1" sets both, and so do "since" and "starting" with "till",
@@ -1765,6 +1766,13 @@ turn's UTC offset when its timestamp has one:
   ("Monday through Friday"), and a length of time that does not count from now ("expires after 30
   minutes"). A time with its day counts as that day ("until 3pm today"), but hours after a start
   ("since October 1, 9am to 5pm") are no end.
+- A doubtful date sets nothing, for a wrong end hides a fact that is true: a day and month that can
+  be swapped ("until 1/12/2026"), an end before the start ("$20 until December 1 and $25 from
+  December 2"), a date after "except" or "does not end on", and "moved from November 10 to
+  November 17".
+- A start and an end are joined only when they are about one fact. "We have used pnpm since April. The
+  registry was down from June 1 to June 7." keeps the start and sets no end.
+- Only the first 8,000 characters of a fact are read for dates.
 - A start earlier than the fact it replaces ("since October" for a fact stored in November) still
   makes the new fact current; the old one is closed at its own start.
 
