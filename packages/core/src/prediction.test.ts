@@ -1141,7 +1141,8 @@ describe('predictions: forget wins', () => {
           return r;
         },
       };
-      await expect(end(failing, precedents[0]!)).rejects.toEqual(new PredictionPurgeError([kept]));
+      const failure = await end(failing, precedents[0]!).catch((e: unknown) => e);
+      expect(failure).toEqual(new PredictionPurgeError([kept]));
       expect(words(await getPrediction(store, GRANT, kept))).toMatch(/vitamin/);
 
       const left = await store.get(GRANT, precedents[0]!.id);
