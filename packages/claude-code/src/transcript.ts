@@ -564,7 +564,8 @@ export interface MergedTurns {
  *   with a new id, and an import would save again what it holds. When Claude does not go on (the user
  *   interrupts it), the message is a user turn of its own before the next one. With no row after it,
  *   which of the two it is cannot be told yet, and it is left out until the next read;
- * - of a queued message that is also the next user turn, that turn keeps the text;
+ * - of a queued message that is also the next user turn, that turn keeps the text. Only the id tells:
+ *   a person can say "yes" twice, to two questions;
  * - a slash command that only prints something is no message: its text is taken back;
  * - `HARNESS_TAGS` blocks and `<oort-memory>` are stripped from user text, and
  *   `<oort-memory>` from assistant text; a user row holding only harness output,
@@ -639,7 +640,7 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
       // A row of only harness output, or not from the user, becomes an empty user turn: what Claude
       // says next answers that, not the previous prompt.
-      const same = (q: MessageRow): boolean => q.queued === r.uuid || q.text === r.text;
+      const same = (q: MessageRow): boolean => q.queued === r.uuid;
       for (const q of taken.filter(same))
         prev?.turn.said?.splice(prev.turn.said.indexOf(q.text), 1);
       waiting = waiting.filter((q) => !same(q.row));
