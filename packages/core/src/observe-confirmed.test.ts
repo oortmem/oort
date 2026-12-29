@@ -60,16 +60,23 @@ function world(texts: string[] = [MEMORY]) {
   return {
     live,
     get: (id: string): Promise<Memory | null> => store.get(TG, id),
+    all: (): Promise<Memory[]> => store.list(TG, { validOnly: false }),
     /**
      * One turn that is split into `facts`, or is one fact, `whole`. `meanwhile` runs once, while the
-     * model is asked.
+     * model is asked, and `after` once, right after the turn's first change to a memory.
      */
     async save(
       facts: Fact[],
-      o: { at?: string; meanwhile?: () => Promise<unknown>; whole?: boolean } = {},
+      o: {
+        at?: string;
+        meanwhile?: () => Promise<unknown>;
+        after?: () => Promise<unknown>;
+        whole?: boolean;
+      } = {},
     ) {
       await ready;
       let waiting = o.meanwhile;
+      let { after } = o;
       const asked = new Map<string, number>();
       return observe(
         {
@@ -80,7 +87,16 @@ function world(texts: string[] = [MEMORY]) {
         },
         localScope(),
         {
-          store,
+          store: {
+            ...store,
+            upsertAllIfUnchanged: async (...a) => {
+              const landed = await store.upsertAllIfUnchanged!(...a);
+              const run = after;
+              after = undefined;
+              await run?.();
+              return landed;
+            },
+          },
           config,
           now: NOW,
           embed: { dimension: 4, embed: async (xs) => xs.map(() => vec(100, 0, 0, 0)) },
@@ -187,6 +203,53 @@ describe('observe: a fact confirms a memory that another fact of its turn change
       expect(await w.live()).toEqual([TIME]);
     });
 
+    it(`confirmed.is-kept-when-the-new-text-says-when-the-memory-will-end (${order})`, async () => {
+      const w = world();
+      const until = 'CI takes 12 minutes on Node 20 until 20 December 2026.';
+      await w.save(inOrder(order, [TIME, 'REINFORCE'], [until, 'REFINE']));
+      expect((await w.get('m1'))!).toMatchObject({ text: until, expiredAt: null });
+      expect(await w.live()).toEqual([until, TIME].sort());
+      const own = (await w.all()).find((m) => m.text === TIME)!;
+      expect(own.validTo).toBeNull();
+    });
+
+    it.each(['SUPERSEDE', 'CORRECT'] as const)(
+      `confirmed.is-not-stored-twice-when-the-memory-in-its-place-says-it (%s, ${order})`,
+      async (action) => {
+        const w = world();
+        const both = 'CI runs on Node 22 and takes 12 minutes.';
+        const r = await w.save(inOrder(order, [TIME, 'REINFORCE'], [both, action]));
+        expect(await w.live()).toEqual([both]);
+        const next = (await w.all()).find((m) => m.text === both)!;
+        const confirmed = r.memories.find((m) => m.outcome === 'reinforced');
+        expect(confirmed?.memoryId).toBe(next.id);
+        expect([next.lastConfirmedAt, next.accessLog.count]).toEqual([NOW.toISOString(), 1]);
+        // The ended memory was not confirmed.
+        const ended = (await w.get('m1'))!;
+        expect([ended.lastConfirmedAt, ended.accessLog.count]).toEqual([null, 0]);
+      },
+    );
+
+    it(`confirmed.is-kept-when-the-memory-in-its-place-will-end (${order})`, async () => {
+      const w = world();
+      const until = 'CI runs on Node 22 and takes 12 minutes until 20 December 2026.';
+      await w.save(inOrder(order, [TIME, 'REINFORCE'], [until, 'SUPERSEDE']));
+      const own = (await w.all()).find((m) => m.text === TIME);
+      expect(own).toMatchObject({ validTo: null, expiredAt: null });
+    });
+
+    it(`confirmed.is-not-stored-twice-when-the-memory-in-its-place-starts-later (${order})`, async () => {
+      const w = world();
+      const from = 'From 1 December 2026 CI runs on Node 22 and takes 12 minutes.';
+      await w.save(inOrder(order, [TIME, 'REINFORCE'], [from, 'SUPERSEDE']));
+      // The old memory says it until the new one starts.
+      const until = (await w.get('m1'))!;
+      const next = (await w.all()).find((m) => m.text === from)!;
+      expect([until.expiredAt, until.validTo]).toEqual([null, next.validFrom]);
+      expect(next.validTo).toBeNull();
+      expect((await w.all()).map((m) => m.text).sort()).toEqual([MEMORY, from]);
+    });
+
     it(`confirmed.a-late-turn-that-leaves-the-memory-current-confirms-it (${order})`, async () => {
       const w = world();
       const facts = inOrder(order, [TIME, 'REINFORCE'], ['CI runs on Node 18.', 'SUPERSEDE']);
@@ -249,6 +312,51 @@ describe('observe: another turn ends the memory while a fact that confirms it wa
     });
     expect(await w.live()).toEqual(live);
   });
+
+  it.each([
+    // The other turn's text holds every word of the second fact, and says the opposite.
+    ['CI runs on Node 20 and no longer takes 12 minutes.', 'ADD'],
+    // It says something else, and the model takes the second fact for the older news.
+    ['CI runs on Node 20 and takes 15 minutes.', 'REINFORCE'],
+  ] as const)(
+    'confirmed.every-fact-about-a-memory-another-turn-rewrote-is-decided-again: %s',
+    async (rewritten, then) => {
+      const w = world();
+      const r = await w.save(
+        [
+          ['CI runs on Node 20.', 'REINFORCE'],
+          [TIME, 'REINFORCE', then],
+        ],
+        { meanwhile: () => w.save([[rewritten, 'REFINE']]) },
+      );
+      expect(r.decisions.filter((d) => d.question === 'changed-meanwhile')).toHaveLength(2);
+      expect(r.memories.map((m) => m.outcome)).toEqual([
+        'reinforced',
+        then === 'ADD' ? 'added' : 'reinforced',
+      ]);
+      expect(await w.live()).toEqual(then === 'ADD' ? [rewritten, TIME].sort() : [rewritten]);
+    },
+  );
+
+  it.each([
+    ['REFINE', 'SUPERSEDE'],
+    // A correction ends the memory in its place without a date.
+    ['SUPERSEDE', 'CORRECT'],
+  ] as const)(
+    'confirmed.is-kept-when-another-turn-replaces-what-this-one-wrote (%s, then %s)',
+    async (mine, theirs) => {
+      const w = world();
+      const gone = 'CI runs on Node 24 and no longer takes 12 minutes.';
+      await w.save(
+        [
+          ['CI runs on Node 22 and takes 12 minutes.', mine],
+          [TIME, 'REINFORCE'],
+        ],
+        { after: () => w.save([[gone, theirs]]) },
+      );
+      expect(await w.live()).toEqual([gone, TIME].sort());
+    },
+  );
 
   it('confirmed.a-fact-decided-again-as-a-repeat-is-not-lost-to-the-next-fact', async () => {
     // The first fact had a change to make, another turn made it, and now it only confirms that.
