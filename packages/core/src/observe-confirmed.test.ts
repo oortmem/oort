@@ -267,6 +267,21 @@ describe('observe: a fact confirms a memory that another fact of its turn change
     );
 
     it.each(['CORRECT', 'REFINE'] as const)(
+      `confirmed.is-not-stored-twice-when-the-new-text-has-no-end-and-the-old-one-had (%s, ${order})`,
+      async (action) => {
+        const w = world([]);
+        const first = 'CI runs on Node 20 and takes 12 minutes until 20 November 2026.';
+        await w.save([[first, 'ADD']], { at: START });
+        const from = 'From 1 December 2026 CI runs on Node 22 and takes 12 minutes.';
+        await w.save(inOrder(order, [TIME, 'REINFORCE'], [from, action]));
+        for (const day of [NOW, new Date('2026-11-25T12:00:00Z'), new Date('2026-12-05T12:00:00Z')])
+          expect((await w.all()).filter((m) => isCurrent(m, day)).map((m) => m.text)).toEqual([
+            from,
+          ]);
+      },
+    );
+
+    it.each(['CORRECT', 'REFINE'] as const)(
       `confirmed.is-kept-when-a-memory-that-began-while-the-turn-waited-is-moved (%s, ${order})`,
       async (action) => {
         const w = world([]);
