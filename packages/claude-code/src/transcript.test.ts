@@ -964,28 +964,47 @@ describe('what the user types while Claude works (CON-237)', () => {
     const queued = r.queued('q1', 'Use port 4471.');
     const reply = r.reply('a2', 'It runs.');
     const end = r.reply('a3', 'On 4471.');
-    const once = [
+    // As a message of its own too, with the id that the queued one names: that one keeps the text.
+    const own = r.typed('m-q1', 'Port 4471, please.');
+    expect(said(...start, queued, own, end)).toEqual([
       ['Start the server.', 'a1'],
-      ['Use port 4471.', 'a3'],
-    ];
-    // As a message of its own too: with the same text, or with the id the queued one names.
-    expect(said(...start, queued, r.typed('u2', 'Use port 4471.'), end)).toEqual(once);
-    expect(said(...start, queued, r.typed('m-q1', 'Port 4471, please.'), end)).toEqual([
-      once[0],
       ['Port 4471, please.', 'a3'],
     ]);
-    // Also after Claude went on: the message that starts a turn keeps the text.
-    expect(said(...start, queued, reply, r.typed('u2', 'Use port 4471.'), end)).toEqual([
+    expect(said(...start, queued, reply, own, end)).toEqual([
       ['Start the server.', 'a2'],
-      ['Use port 4471.', 'a3'],
+      ['Port 4471, please.', 'a3'],
     ]);
     // A resumed session can write a row again.
     expect(said(...start, queued, queued, reply)).toEqual([
       ['Start the server.\nUse port 4471.', 'a2'],
     ]);
-    // Two messages that say the same are two.
-    expect(said(...start, r.queued('q1', 'Go on.'), r.queued('q2', 'Go on.'), reply)).toEqual([
-      ['Start the server.\nGo on.\nGo on.', 'a2'],
+  });
+
+  it('parser.messages-that-say-the-same-are-each-counted', () => {
+    const r = rowsOf(CWD);
+    const rows = [
+      r.typed('u1', 'Check the pull request.'),
+      r.reply('a1', 'It is fine. Shall I merge it?'),
+      r.call('a2', 'Bash', { command: 'gh pr checks' }),
+      r.result('t2', 'pass', 'a2'),
+      r.queued('q1', 'yes'),
+      r.reply('a3', 'Merged. Shall I delete the branch?'),
+      r.typed('u2', 'yes'),
+      r.reply('a4', 'Deleted.'),
+    ];
+    // Each "yes" answers something else: neither turn may lose its own.
+    expect(said(...rows)).toEqual([
+      ['Check the pull request.\nyes', 'a3'],
+      ['yes', 'a4'],
+    ]);
+    // Twice in one turn: both meanwhile, one before it, and one that Claude did not get to.
+    const [ask, call, end] = [r.typed('u1', 'yes'), r.call('a1', 'Bash', {}), r.reply('a2', 'Ok.')];
+    const [one, two] = [r.queued('q1', 'yes'), r.queued('q2', 'yes')];
+    expect(said(ask, call, one, end)).toEqual([['yes\nyes', 'a2']]);
+    expect(said(ask, call, one, two, end)).toEqual([['yes\nyes\nyes', 'a2']]);
+    expect(said(ask, call, one, r.typed('u2', 'yes'), end)).toEqual([
+      ['yes', 'a1'],
+      ['yes\nyes', 'a2'],
     ]);
   });
 

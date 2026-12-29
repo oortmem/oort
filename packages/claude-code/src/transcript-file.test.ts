@@ -171,6 +171,35 @@ describe('what the user types while Claude works, read from a file (CON-237)', (
     expect(seen).toBeGreaterThan(300);
   });
 
+  it('transcript-file.a-stop-after-a-turn-reads-what-a-whole-read-gives-for-it', PATIENT, () => {
+    let turns = 0;
+    for (const seed of Array.from({ length: 200 }, (_, i) => 7000 + i)) {
+      // Messages that come back with the same text, but none with the id of the queued one.
+      const text = randomTranscript(random(seed), 60).replaceAll('"uuid":"m-', '"uuid":"n-');
+      const bytes = Buffer.from(text);
+      const texts = (d: DetailedTurn[]) =>
+        turnsToObservations(d.map((x) => x.turn)).map((o) => [
+          o.turnRef,
+          o.userText,
+          o.assistantText,
+        ]);
+      const all = parseTranscriptDetailed(text);
+      const whole = texts(all);
+      let before = '';
+      for (const next of all) {
+        // A message that Claude did not get to is in the file at the Stop, as its last row.
+        if (next.turn.uuid.startsWith('q-')) continue;
+        const ends = before === 'assistant' && next.turn.role === 'user';
+        before = next.turn.role;
+        if (!ends) continue;
+        const then = texts(parseTranscriptDetailed(bytes.toString('utf8', 0, next.offset)));
+        expect(then, `seed ${seed}, before ${next.turn.uuid}`).toEqual(whole.slice(0, then.length));
+        turns++;
+      }
+    }
+    expect(turns).toBeGreaterThan(1000);
+  });
+
   it('transcript-file.no-turn-moves-because-of-a-queued-message', PATIENT, () => {
     for (const seed of SEEDS) {
       const text = randomTranscript(random(6000 + seed), 80);

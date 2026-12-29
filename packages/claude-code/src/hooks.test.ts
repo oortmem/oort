@@ -731,6 +731,25 @@ describe('Stop', () => {
     ]);
   });
 
+  it('hook.stop-after-each-turn-saves-what-one-stop-after-all-of-them-does (CON-237)', async () => {
+    const r = rowsOf('/synthetic/project');
+    const first = [
+      r.typed('u1', 'Check the pull request.'),
+      r.reply('a1', 'It is fine. Shall I merge it?'),
+      r.call('c1', 'Bash', { command: 'gh pr checks' }),
+      r.result('t1', 'pass', 'c1'),
+      r.queued('q1', 'yes'),
+      r.reply('a2', 'Merged. Shall I delete the branch?'),
+    ];
+    const second = [r.typed('u2', 'yes'), r.reply('a3', 'Deleted.')];
+    const each = await stops([first, second]);
+    expect(each.saved.map(([id, user]) => [id, user])).toEqual([
+      ['a2', 'Check the pull request.\nyes'],
+      ['a3', 'yes'],
+    ]);
+    expect((await stops([[...first, ...second]])).saved).toEqual(each.saved);
+  });
+
   it('hook.stop-saves-a-message-that-had-to-wait-once-and-with-its-reply (CON-237)', async () => {
     const r = rowsOf('/synthetic/project');
     const start = [r.typed('u1', 'Start the server.'), r.reply('a1', 'It runs.')];
