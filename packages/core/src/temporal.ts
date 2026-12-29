@@ -141,13 +141,26 @@ interface Turn {
 const dayAt = (t: number, offset: number): Day =>
   Math.floor((t + offset * MIN_MS) / DAY_MS) * DAY_MS;
 
+const FROM_NOW_TAG = /relativeDateAndTime|casualReference\/now/;
+/**
+ * The clock on the wall where `at` was said, as a local time of this machine. chrono reckons from
+ * a date it has read ("two weeks after 2026-11-10") on the machine's clock, whatever offset it is
+ * given; with this for its reference every date it reads is on that one clock.
+ */
+function wallClock(at: Date, offset: number): chrono.ParsingReference {
+  const t = new Date(at.getTime() + offset * MIN_MS);
+  const [y, m, d] = [t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()];
+  return { instant: new Date(y, m, d, t.getUTCHours(), t.getUTCMinutes()) };
+}
+
 function daysOf({ c, text }: DateRead, offset: number): Days {
   const get = (k: chrono.Component): number => c.get(k) ?? 0;
   const [y, m] = [get('year'), get('month') - 1];
   if (c.isCertain('month') && !c.isCertain('day'))
     return [Date.UTC(y, m, 1), Date.UTC(y, m + 1, 1)];
   let day = Date.UTC(y, m, get('day'));
-  if (c.isCertain('timezoneOffset')) {
+  // "Now" and "in 2 hours" are certain of a zone too: the machine's, which `wallClock` stands in.
+  if (c.isCertain('timezoneOffset') && ![...c.tags()].some((t) => FROM_NOW_TAG.test(t))) {
     // "23:00 PST" can be the next day where the turn was said.
     const local = Date.UTC(y, m, get('day'), get('hour'), get('minute'));
     day = dayAt(local - get('timezoneOffset') * MIN_MS, offset);
@@ -252,7 +265,7 @@ export function factInterval(text: string, at: Date, offset = 0): FactInterval {
   const said = text.slice(0, MAX_TIME_TEXT).replace(FROM_TODAY, '$1 now');
   const turn: Turn = { today: dayAt(at.getTime(), offset), offset };
   const phrases: Phrase[] = [];
-  for (const r of parse(said, ref(at, offset), true)) {
+  for (const r of parse(said, wallClock(at, offset), true)) {
     const [lead, end] = [leadIn(said, r), r.index + r.text.length];
     const [first, last] = datesOf(r);
     // "Monday to Friday" is every week's.
