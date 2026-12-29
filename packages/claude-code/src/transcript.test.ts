@@ -483,6 +483,34 @@ describe("a subagent's report (CON-236)", () => {
     ]);
   });
 
+  /** The senders in the Agent SDK's types (`SDKMessageOrigin`), and one it may add. */
+  it.each([
+    ['peer', ''],
+    ['channel', ''],
+    ['task-notification', ''],
+    ['coordinator', ''],
+    ['observer', ''],
+    ['auto-continuation', ''],
+    ['something-new', ''],
+    ['human', 'Yes, release it.'],
+    // Names nobody, like a row without `origin`.
+    ['unclassified', 'Yes, release it.'],
+  ])('parser.a-message-from-%s-is-the-users-only-when-they-sent-it', (kind, said) => {
+    const r = rowsOf(CWD);
+    const row = JSON.parse(r.typed('u2', 'Yes, release it.')) as object;
+    expect(
+      observed(
+        r.typed('u1', 'Which port?'),
+        r.reply('a1', 'Port 4471.'),
+        JSON.stringify({ ...row, origin: { kind } }),
+        r.reply('a2', 'Shall I release the beta?'),
+      ),
+    ).toEqual([
+      ['Which port?', 'Port 4471.', 'a1'],
+      [said, 'Shall I release the beta?', 'a2'],
+    ]);
+  });
+
   it('parser.other-injected-rows-never-cut-a-turn', () => {
     const r = rowsOf(CWD);
     const [one, ...more] = turnsToObservations(
