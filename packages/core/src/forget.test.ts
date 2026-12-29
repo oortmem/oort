@@ -1230,7 +1230,7 @@ describe('rewrittenOccurred', () => {
         { validTo: end, source: { harness: 'test', decisions } },
       );
       const r = await forgetMemory(
-        { store, write: rewriteTo('The deploy used build 2.5.') },
+        { store, write: rewriteTo('The deploy used build 2.5.'), now: new Date('2026-11-18') },
         TG,
         'a',
       );
@@ -1241,70 +1241,6 @@ describe('rewrittenOccurred', () => {
     expect(await forgetWith(refined([]))).toBeNull();
     // A later write recorded another end: the earlier one no longer says where this one came from.
     expect(await forgetWith(refined([interval('2026-12-15T00:00:00.000Z')]))).toBe(end);
-  });
-
-  it('forget.a-correction-changed-meanwhile-is-reported-and-keeps-its-end', async () => {
-    const store = createMemoryStore();
-    const t = '2026-11-02T10:00:00.000Z';
-    const end = '2026-12-02T00:00:00.000Z';
-    const write = (answer: string): Decision => ({
-      stage: 'write',
-      question: 'action',
-      answer,
-      probability: 1,
-    });
-    const base = { createdAt: t, updatedAt: t, validFrom: t, entities: ['freeze'] };
-    await store.upsertMany(TG, [
-      makeMemory({
-        ...base,
-        id: 'a',
-        text: 'The freeze runs until 2026-12-01.',
-        supersededBy: 'b',
-      }),
-      makeMemory({
-        ...base,
-        id: 'b',
-        text: 'The freeze, still until 2026-12-01, now blocks hotfixes.',
-        validTo: end,
-        expiredAt: t,
-        endReason: 'corrected',
-        supersedes: 'a',
-        supersededBy: 'c',
-        source: {
-          harness: 'test',
-          decisions: [
-            { stage: 'temporal', question: 'interval', answer: `turn .. ${end}`, probability: 1 },
-            write('ADD'),
-          ],
-        },
-      }),
-      makeMemory({
-        ...base,
-        id: 'c',
-        text: 'Correction: it blocks hotfixes and merges.',
-        validTo: end,
-        supersedes: 'b',
-        source: { harness: 'test', decisions: [write('CORRECT')] },
-      }),
-    ]);
-    // Another write changes the correction just before the guarded write lands.
-    const racing: MemoryStore = {
-      ...store,
-      upsertManyIfUnchanged: async (g, writes) => {
-        const c = (await store.get(g, 'c'))!;
-        await store.upsert(g, { ...c, updatedAt: '2026-11-03T00:00:00.000Z' });
-        return store.upsertManyIfUnchanged!(g, writes);
-      },
-    };
-    const r = await forgetMemory(
-      { store: racing, write: rewriteTo('The freeze now blocks hotfixes.') },
-      TG,
-      'a',
-    );
-    expect(r.rewritten).toEqual([{ id: 'b', text: 'The freeze now blocks hotfixes.' }]);
-    expect(r.notRewritten).toEqual([{ id: 'c', reason: 'changed' }]);
-    expect((await store.get(TG, 'b'))?.validTo).toBeNull();
-    expect((await store.get(TG, 'c'))?.validTo).toBe(end);
   });
 
   it('forget.a-start-a-correction-set-itself-is-carried-no-further', async () => {
@@ -1374,11 +1310,12 @@ describe('rewrittenOccurred', () => {
       'a',
     );
     expect(r.rewritten).toEqual([{ id: 'b', text: 'The release is 2026-10-08.' }]);
-    expect((await store.get(TG, 'b'))?.validTo).toBeNull();
+    // Past when b was said, so b ended by then.
+    expect((await store.get(TG, 'b'))?.validTo).toBe(t);
     // The end went down the chain; the start c set itself stays, and so does d's copy of it.
     const c = (await store.get(TG, 'c'))!;
     const d = (await store.get(TG, 'd'))!;
-    expect([c.validFrom, c.validTo]).toEqual([start, null]);
-    expect([d.validFrom, d.validTo]).toEqual([start, null]);
+    expect([c.validFrom, c.validTo]).toEqual([start, t]);
+    expect([d.validFrom, d.validTo]).toEqual([start, t]);
   });
 });

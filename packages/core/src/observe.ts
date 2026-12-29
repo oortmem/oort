@@ -29,7 +29,13 @@ import { textSaidAt, touched, withLateText, withSaidAt } from './late.js';
 import { isJudgment, type Decision, type Memory, type Scope } from './model.js';
 import { checkPlace, frameOf, placeDistance, type Place } from './place.js';
 import { scrubObservation } from './scrub.js';
-import { checkWriterDate, factInterval, startBefore, utcOffset } from './temporal.js';
+import {
+  checkWriterDate,
+  factInterval,
+  intervalDecision,
+  startBefore,
+  utcOffset,
+} from './temporal.js';
 import { checkOccurrences, occurrencesOf, type Occurrence } from './event-time.js';
 import { tokenizeLexical } from './tokenize.js';
 
@@ -380,14 +386,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
 
   // The fact's own bounds ("until Friday", "starting next week"), resolved in code.
   const bounds = factInterval(w.text, turnAt, offset);
-  if (bounds.validFrom !== undefined || bounds.validTo !== undefined) {
-    decisions.push({
-      stage: 'temporal',
-      question: 'interval',
-      answer: `${bounds.validFrom ?? 'turn'} .. ${bounds.validTo ?? 'open'}`,
-      probability: 1,
-    });
-  }
+  decisions.push(...intervalDecision(bounds));
   // A start, moved back a day before an end it would pass (`startBefore`).
   const validTo = bounds.validTo ?? null;
   const validFrom = startBefore(bounds.validFrom ?? turnAt.toISOString(), validTo);

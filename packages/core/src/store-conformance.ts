@@ -2410,7 +2410,8 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
      * that text first and refines it to `restating`; `how.newer` writes a newer memory that
      * supersedes it, or with `how.corrects` corrects it, and `how.newest` one that supersedes
      * the newer one, as `observe` writes each. `how.cold` moves the later one to the cold tier
-     * before the newer one is written, so its cold copy keeps the validity it had then.
+     * before the newer one is written, so its cold copy keeps the validity it had then. All are
+     * said on 2 November 2026, and the forget is on the 18th.
      */
     const forgetRestated = async (
       restating: string,
@@ -2545,7 +2546,8 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
         }),
       };
       const coldCopy = await store.coldGet(TG, 'later');
-      const outcome = await forgetMemory({ store, write }, TG, 'original');
+      const now = new Date('2026-11-18T09:00:00.000Z');
+      const outcome = await forgetMemory({ store, write, now }, TG, 'original');
       expect(outcome.rewritten).toEqual([{ id: 'later', text: rewritten }]);
       return {
         turn,
@@ -2556,6 +2558,12 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
         newest: await store.get(TG, 'newest'),
       };
     };
+
+    /** The validity of a memory that had ended, on no known day, when it was said at `turn`. */
+    const endedBy = (turn: Date) => [
+      new Date(turn.getTime() - 1).toISOString(),
+      turn.toISOString(),
+    ];
 
     it('occurrences.forget-rewrite-drops-a-date-only-the-forgotten-text-stated', async () => {
       const { turn, before, later } = await forgetRestated(
@@ -2595,10 +2603,10 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
         '2026-10-09T00:00:00.000Z',
       ]);
       expect(isCurrent(before, new Date('2026-10-02T12:00:00.000Z'))).toBe(true);
-      // The new text sets no bound: valid from the turn it was written in, with no end.
-      expect([later.validFrom, later.validTo]).toEqual([turn.toISOString(), null]);
+      // The new text sets no bound, but the memory had ended when it was said: it still has.
+      expect([later.validFrom, later.validTo]).toEqual(endedBy(turn));
       expect(isCurrent(later, new Date('2026-10-02T12:00:00.000Z'))).toBe(false);
-      expect(isCurrent(later, new Date('2026-11-03T00:00:00.000Z'))).toBe(true);
+      expect(isCurrent(later, new Date('2026-11-18T09:00:00.000Z'))).toBe(false);
     });
 
     it('occurrences.forget-rewrite-drops-a-start-moved-before-a-forgotten-end', async () => {
@@ -2613,7 +2621,7 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
         '2026-10-01T00:00:00.000Z',
         '2026-10-02T00:00:00.000Z',
       ]);
-      expect([later.validFrom, later.validTo]).toEqual([turn.toISOString(), null]);
+      expect([later.validFrom, later.validTo]).toEqual(endedBy(turn));
     });
 
     it('occurrences.forget-rewrite-keeps-the-end-a-newer-fact-gave', async () => {
@@ -2691,8 +2699,8 @@ export function occurrenceConformance(name: string, make: () => Promise<MemorySt
         ['release'],
         { newer: 'Correction: it is the beta release.', corrects: true },
       );
-      expect([later.validFrom, later.validTo]).toEqual([turn.toISOString(), null]);
-      expect([newer?.validFrom, newer?.validTo]).toEqual([turn.toISOString(), null]);
+      expect([later.validFrom, later.validTo]).toEqual(endedBy(turn));
+      expect([newer?.validFrom, newer?.validTo]).toEqual(endedBy(turn));
       expect(isCurrent(newer!, new Date('2026-10-02T12:00:00.000Z'))).toBe(false);
     });
 

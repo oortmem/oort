@@ -1,5 +1,6 @@
 import type * as chrono from 'chrono-node';
 import { chronoParse, queryRange, type TimeRange } from './event-time.js';
+import type { Decision } from './model.js';
 import { informativeTokens } from './relevance.js';
 
 /**
@@ -75,6 +76,13 @@ export interface FactInterval {
   validFrom?: string;
   /** ISO end (exclusive) of the fact's validity, when the text bounds it ("until Friday"). */
   validTo?: string;
+}
+
+/** The decision that records the bounds a write read from its text; none when it read none. */
+export function intervalDecision(b: FactInterval): Decision[] {
+  if (b.validFrom === undefined && b.validTo === undefined) return [];
+  const answer = `${b.validFrom ?? 'turn'} .. ${b.validTo ?? 'open'}`;
+  return [{ stage: 'temporal', question: 'interval', answer, probability: 1 }];
 }
 
 /**

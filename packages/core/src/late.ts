@@ -38,6 +38,13 @@ export function withSaidAt(decisions: Decision[], at: number): Decision[] {
   return [...rest, { stage: 'temporal', question: 'said-at', answer, probability: 1 }];
 }
 
+/** When the memory's current text was said, where its last write recorded it. */
+export function recordedSaidAt(m: Memory): string | undefined {
+  const { decisions } = m.source;
+  const at = decisions.slice(decisions.findLastIndex(isWrite) + 1).findLast(isSaidAt)?.answer;
+  return Number.isNaN(Date.parse(at ?? '')) ? undefined : at;
+}
+
 /**
  * The recorded time of the memory's current text. Without one: its start, unless something says
  * that the start is not the turn's. That is a refine or a correction, a date read from the text
@@ -46,10 +53,9 @@ export function withSaidAt(decisions: Decision[], at: number): Decision[] {
  */
 function knownSaidAt(m: Memory): string | undefined {
   const { decisions } = m.source;
-  const write = decisions.findLastIndex(isWrite);
-  const recorded = decisions.slice(write + 1).findLast(isSaidAt)?.answer;
-  if (recorded !== undefined && !Number.isNaN(Date.parse(recorded))) return recorded;
-  const action = decisions[write]?.answer;
+  const recorded = recordedSaidAt(m);
+  if (recorded !== undefined) return recorded;
+  const action = decisions.findLast(isWrite)?.answer;
   const moved =
     action === 'REFINE' ||
     action === 'CORRECT' ||
