@@ -415,7 +415,8 @@ describe('observe: another turn ends the memory while a fact that confirms it wa
 
     it('confirmed.is-kept-when-the-memory-is-retracted', async () => {
       const w = world();
-      // Written to the store as it is: a save that corrects the memory also links it to another.
+      // As `retireFeedback` ends a memory that was wrong: its dates stay, and so does its link. A
+      // save that corrects one links it to the correction instead.
       const retract = async () => {
         const m = (await w.get('m1'))!;
         const iso = NOW.toISOString();
