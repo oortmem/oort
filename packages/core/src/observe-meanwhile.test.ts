@@ -892,10 +892,14 @@ describe('observe: saves and forgets in any order, inside each other (CON-231)',
     return inside;
   }
 
-  it('meanwhile.any-order-of-saves-and-forgets-holds', async () => {
-    let inside = 0;
-    for (let seed = 1; seed <= 500; seed++) inside += await sequence(seed);
-    // They really were inside each other.
-    expect(inside).toBeGreaterThan(1_000);
-  });
+  // In five parts, so that none comes near the time limit on a slow machine.
+  it.each([1, 101, 201, 301, 401])(
+    'meanwhile.any-order-of-saves-and-forgets-holds: 100 orders from seed %i',
+    async (first) => {
+      let inside = 0;
+      for (let seed = first; seed < first + 100; seed++) inside += await sequence(seed);
+      // They really were inside each other.
+      expect(inside).toBeGreaterThan(200);
+    },
+  );
 });
