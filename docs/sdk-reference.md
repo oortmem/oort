@@ -1046,11 +1046,14 @@ export interface ResolveView {
    * and this is the first answer, its `judgment.outcome` now `unchanged`.
    */
   changed: boolean;
-  /** A judgment holds this decision, so judging can cite it from now on. */
+  /**
+   * A judgment was recorded for this decision, by this call or by the one it repeats. An agent's
+   * waits for a person to confirm it before judging uses it.
+   */
   recorded: boolean;
   /**
-   * With `recorded: false`, why this decision teaches nothing new: `agreed` (it is the predicted
-   * verdict, with a reason or without) or `no-reason` (it is not, and no reason was given).
+   * With `recorded: false`, why none was: `agreed` (it is the predicted verdict, with a reason or
+   * without) or `no-reason` (it is not, and no reason was given).
    */
   notRecorded?: 'agreed' | 'no-reason';
   /** The judgment the resolve recorded: a verdict other than the predicted one, with a reason. */
@@ -1418,8 +1421,8 @@ export interface JudgeOptions {
    * The verdicts a person may resolve this item with (at least two labels), as `record` takes
    * them. Default: those of the precedents, or approved and rejected when there are none, so give
    * your own set when an item can be the first of its domain. It does not change what is
-   * predicted; a predicted verdict it lacks is added. No effect in cloud mode, which keeps no
-   * prediction.
+   * predicted; a predicted verdict it lacks is added. Oort Cloud does not use them yet: it keeps
+   * no prediction.
    */
   verdicts?: readonly string[];
 }

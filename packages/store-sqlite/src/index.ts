@@ -1447,9 +1447,7 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       `SELECT 1 AS one FROM memories
        WHERE id = ? AND judgment IS NOT NULL AND json_extract(judgment, '$.withdrawn') IS NULL`,
     ),
-    memoryHeld: db.prepare<[string], { one: number }>(
-      'SELECT 1 AS one FROM memories WHERE id = ?',
-    ),
+    memoryHeld: db.prepare<[string], { one: number }>('SELECT 1 AS one FROM memories WHERE id = ?'),
     // Rows about a memory the store no longer holds: an older Oort forgot it without them.
     feedbackOrphans: db.prepare<[], { id: string }>(
       `DELETE FROM ${FEEDBACK_TABLE}
