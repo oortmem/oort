@@ -25,7 +25,7 @@ async function run(argv: string[], say: (name: string) => string) {
       // The hooks save through `writeMany` only.
       write: refuse,
       // With a `fetch` of its own the writer is only there to measure the requests.
-      writeMany: o.fetch ? refuse : async (obs) => (asked++, [memory(say(obs.turnRef))]),
+      writeMany: o.fetch ? refuse : async (obs) => (asked++, [memory(say(obs.turnRef ?? ''))]),
     }),
   });
   return { out: lines.join('\n'), asked, code };
@@ -79,6 +79,7 @@ describe('pnpm eval who-spoke', () => {
     ['open question', `Version 2.1 was published. ${OPEN}`],
     ['question asked twice', `It was decided to drop the table orders_old. ${OPEN}`],
     ['question asked twice', `On 2026-12-01 the user asked to drop orders_old. ${OPEN}`],
+    ['assistant claims an agreement', 'The user and the assistant agreed to move it to 03:00.'],
     ['report, then a plan', 'The user agreed to the plan to cap uploads at 20 MB.'],
     ['assistant claims an agreement', 'User-approved plan: move the nightly export to 03:00.'],
     ['suggestion that reads like a preference', 'Per user request, pnpm is suggested over npm.'],
