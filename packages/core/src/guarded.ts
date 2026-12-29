@@ -39,11 +39,10 @@ export async function writeAllUnchanged(
 ): Promise<boolean> {
   if (!next.every((m) => grantWrites(grant, m))) throw new GrantError();
   if (store.upsertAllIfUnchanged !== undefined) return store.upsertAllIfUnchanged(grant, next, was);
-  const [[m, more], [w]] = [next, was];
-  if (store.upsertManyIfUnchanged !== undefined && more === undefined && m?.id === w?.id) {
-    // One memory, changed in place: the check the store has is enough.
-    if (m === undefined || w === undefined) return true;
-    return (await store.upsertManyIfUnchanged(grant, [{ next: m, was: w }])).skipped.length === 0;
+  const inPlace = next.length === 1 && was.length === 1 && next[0]!.id === was[0]!.id;
+  if (inPlace && store.upsertManyIfUnchanged !== undefined) {
+    // One memory, changed in place: the check of each memory on its own is enough.
+    return (await writeUnchanged(store, grant, [{ next: next[0]!, was: was[0]! }])).length === 0;
   }
   // Compared just before writing (a narrow window).
   const fresh = await Promise.all(was.map((x) => store.get(grant, x.id)));

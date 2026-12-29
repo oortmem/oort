@@ -61,8 +61,8 @@ export interface MemoryOutcome {
   /**
    * Why it was skipped: `secret`, `no-facts`, `late` or `forgotten`. A late turn refines or
    * corrects a memory (`memoryId`) whose text a newer turn wrote: that text stays, and the memory's
-   * decisions keep what the late turn said (`refine` or `correct` / `late-text`). `forgotten`: the
-   * turn only repeated a memory (`memoryId`) that was forgotten while it was saved.
+   * decisions keep what the late turn said (`refine` or `correct` / `late-text`). `forgotten`: that
+   * memory, or one that the turn only repeated, was forgotten while the turn was saved.
    */
   reason?: string;
 }
@@ -535,7 +535,8 @@ async function attempt(
       // The save fails, so a queue or an import tries the turn again.
       throw new Error(`memory ${prior.id} kept changing while a late turn was saved`);
     }
-    return { outcome: 'skipped', memoryId: prior.id, reason: 'late' };
+    const kept = (await store.get(grant, prior.id)) !== null;
+    return { outcome: 'skipped', memoryId: prior.id, reason: kept ? 'late' : 'forgotten' };
   }
 
   // A change that goes behind the prior is worded on its own too: what comes after it is not its
