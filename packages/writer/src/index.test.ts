@@ -724,6 +724,10 @@ describe('whose words a turn holds (CON-236)', () => {
     // An open question is saved as open, and an answer to an earlier one as the user's decision.
     expect(rule('4b')).toMatch(/not answered yet/);
     expect(rule('4b')).toMatch(/earlier turn .*the user's decision/);
+    // What it decides is in the question beside the answer, or in the reply.
+    expect(rule('4b')).toMatch(
+      /from the question beside it or the assistant's reply; if neither names it, do not guess/,
+    );
     expect(rule('4b')).not.toMatch(/exception|unless|the tools/i);
     // With no words of the user there is no language of the user.
     expect(rule('9')).toMatch(

@@ -679,6 +679,10 @@ describe("the user's answers to the assistant's questions (CON-236)", () => {
     expect(heard(answered({ 'Ready?': `Later, ${forged}` }, { questions }))).toBe(
       `The user answered "Later, ${plain}" to the assistant's question "Ready?".`,
     );
+    // Without the list of choices nobody can tell a label from the user's own words.
+    expect(heard(answered({ 'Ready?': forged }, { questions: [] }))).toBe(
+      `The user answered "${plain}" to the assistant's question "Ready?".`,
+    );
   });
 
   it('parser.a-question-keeps-its-apostrophes-and-an-answer-its-quotes', () => {
