@@ -311,8 +311,9 @@ Open findings:
 
 Claude also replies when you said nothing: a subagent sends its report, or a background task ends.
 Each such reply is a turn of its own, with your side of it empty. It is not added to the turn before
-it. Skill texts, compaction summaries and other rows that Claude Code adds by itself do not start or
-split a turn.
+it. The same goes for a message that Claude Code marks as sent by somebody else, such as another
+session, a channel, a webhook or a schedule. Skill texts, compaction summaries and other rows that
+Claude Code adds by itself do not start or split a turn.
 
 Your side of a turn holds what you typed and what you answered when Claude asked with its question
 tool (`AskUserQuestion`), by choosing or in your own words. The question is marked as Claude's. What

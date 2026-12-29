@@ -179,6 +179,8 @@ type Row = Record<string, unknown>;
 type Block = Record<string, unknown>;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const objectOf = (v: unknown): Row | undefined =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Row) : undefined;
 
 function blocksOf(content: unknown): Block[] | string | undefined {
   if (typeof content === 'string') return content;
@@ -248,23 +250,22 @@ function toolResultSummary(b: Block): string {
 }
 
 /**
- * Whether an injected row is a message from somebody else, such as a subagent's report: Claude Code
- * says who sent it (`origin`, `peer` for a subagent), which it does not for a caveat, a skill body
- * or a summary. Nobody typed it, and what Claude says next answers it. Older versions of Claude Code
- * have no `origin`: there a report is skipped like the other injected rows.
+ * Whether a user row is a message from somebody else: a subagent's report (`peer`), another
+ * session, a channel, a webhook, a schedule. Claude Code names the sender (`origin`), which it does
+ * not for a caveat, a skill body or a summary. The user did not say it, and what Claude says next
+ * answers it. A plain row of an `unclassified` sender counts like one without `origin`, as the
+ * user's. Older versions of Claude Code have no `origin`: there a report is skipped like the other
+ * injected rows.
  */
-function isReport(row: Row): boolean {
-  if (row['type'] !== 'user' || row['isMeta'] !== true) return false;
-  const kind = (row['origin'] as Row | null | undefined)?.['kind'];
-  return typeof kind === 'string' && kind !== 'human';
+function isFromOthers(row: Row): boolean {
+  const kind = objectOf(row['origin'])?.['kind'];
+  if (row['type'] !== 'user' || typeof kind !== 'string' || kind === 'human') return false;
+  return row['isMeta'] === true || kind !== 'unclassified';
 }
 
 /** Claude Code's own question tool. An MCP tool cannot take the name: it is `mcp__<server>__<tool>`. */
 const QUESTION_TOOL = 'AskUserQuestion';
 const QUESTION_CHARS = 500;
-
-const objectOf = (v: unknown): Row | undefined =>
-  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Row) : undefined;
 
 /**
  * The id of a call that asks the user something. A call that brings `answers` or notes along does
@@ -315,7 +316,7 @@ function answerOf(row: Row): string | undefined {
   return lines.length === 0 ? undefined : lines.join('\n');
 }
 
-/** A row that is conversation: a user or assistant message on the main chain, or a report to it. */
+/** A row that is conversation: a user or assistant message on the main chain, or a message to it. */
 function messageRow(line: string): Row | undefined {
   if (!MESSAGE_ROW.test(line)) return undefined;
   let r: unknown;
@@ -330,7 +331,7 @@ function messageRow(line: string): Row | undefined {
   if (row['isSidechain'] === true) return undefined;
   // Injected rows: caveats, skill bodies, compaction summaries, synthetic API errors.
   if (
-    (row['isMeta'] === true && !isReport(row)) ||
+    (row['isMeta'] === true && !isFromOthers(row)) ||
     row['isCompactSummary'] === true ||
     row['isVisibleInTranscriptOnly'] === true ||
     row['isApiErrorMessage'] === true
@@ -358,7 +359,7 @@ export interface MessageRow {
   sessionId: string;
   cwd: string;
   text: string;
-  /** Whether the row had any text before harness blocks were stripped, or is a report. */
+  /** Whether the row had any text before harness blocks were stripped, or is not the user's. */
   hadText: boolean;
   /** `tool_use` summaries. */
   summaries: string[];
@@ -406,8 +407,8 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
   // The row's data is of one result. With several, whose it is cannot be told.
   if (results.length > 1) answer = undefined;
   const raw = texts.filter((t) => t.length > 0).join('\n');
-  const report = isReport(row);
-  const text = report ? '' : stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
+  const others = isFromOthers(row);
+  const text = others ? '' : stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
   return {
     role,
     uuid: row['uuid'] as string,
@@ -416,7 +417,7 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
     sessionId: str(row['sessionId']) ?? '',
     cwd: str(row['cwd']) ?? '',
     text: text.length < raw.length ? copy(text) : text,
-    hadText: raw.length > 0 || report,
+    hadText: raw.length > 0 || others,
     summaries,
     results,
     asks,
@@ -452,8 +453,8 @@ export interface MergedTurns {
  *   the call by id. The call must be in that same turn, so a read that starts later cannot differ;
  * - `HARNESS_TAGS` blocks and `<oort-memory>` are stripped from user text, and
  *   `<oort-memory>` from assistant text; a user row holding only harness output,
- *   or a subagent's report, becomes a user turn with empty text, so the reply to
- *   it is a turn of its own.
+ *   or a message from somebody else (`isFromOthers`), becomes a user turn with
+ *   empty text, so the reply to it is a turn of its own.
  */
 export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
   const turns: DetailedTurn[] = [];
@@ -469,7 +470,7 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
       }
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
-      // A row of only harness output, or a report, becomes an empty user turn: what Claude
+      // A row of only harness output, or not from the user, becomes an empty user turn: what Claude
       // says next answers that, not the previous prompt.
       if (
         cut < 0 &&
