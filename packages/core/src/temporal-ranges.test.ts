@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { occurrencesOf } from './event-time.js';
+import type { ParsedResult } from 'chrono-node';
+import { describe, expect, it, vi } from 'vitest';
+import { chronoParse, occurrencesOf } from './event-time.js';
 import { factInterval } from './temporal.js';
 
 /** A Tuesday. */
@@ -628,12 +629,28 @@ describe('factInterval: the turn, not the machine', () => {
     expect(read(other)).toEqual(['-', '2026-12-02']);
   });
 
-  it('temporal.a-long-text-is-read-in-time', () => {
-    const long = 'The build ran on 2026-10-01 and 5 to 9 of it failed. '.repeat(2_000);
-    const start = performance.now();
-    factInterval(long, new Date(AT));
-    // Read whole it takes tens of seconds; the readers of a text stop at 8,000 characters.
-    expect(performance.now() - start).toBeLessThan(5_000);
+  it('temporal.the-cost-of-a-text-grows-with-its-length-and-then-stops', () => {
+    // Counted, for a time limit says more about the machine. chrono builds a set of tags on each
+    // read: once per pair of dates, a text of 16 KB took seconds.
+    const [result] = chronoParse('on 2026-10-01', { instant: new Date(AT), timezone: 0 });
+    const tags = vi.spyOn(Object.getPrototypeOf(result) as ParsedResult, 'tags');
+    const cost = (sentences: number) => {
+      tags.mockClear();
+      // A minute of its own each, or the last parse is kept and costs nothing.
+      const at = new Date(Date.parse(AT) + sentences * 60_000);
+      factInterval('It ran on 2026-10-01 and 5 to 9 failed. '.repeat(sentences), at);
+      return tags.mock.calls.length;
+    };
+    try {
+      const one = cost(20);
+      expect(one).toBeGreaterThan(0);
+      expect(cost(40)).toBeLessThanOrEqual(2 * one);
+      expect(cost(80)).toBeLessThanOrEqual(4 * one);
+      // 8,000 characters are 200 of them.
+      expect(cost(5_000)).toBe(cost(200));
+    } finally {
+      tags.mockRestore();
+    }
     expect(read(`${'x '.repeat(4_000)} The freeze holds until 2026-12-01.`)).toEqual(NONE);
   });
 });

@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import type { Chrono } from 'chrono-node';
+import { describe, expect, it, vi } from 'vitest';
+import { loadChrono } from './date-cue.js';
 import {
   checkOccurrences,
   formatRange,
   MAX_OCCURRENCE_DAYS,
+  MAX_TIME_TEXT,
   occurrencesOf,
   queryRange,
   type Occurrence,
@@ -259,17 +262,21 @@ describe('formatRange', () => {
 
 describe('cost on long text', () => {
   it('parse.a-megabyte-of-dates-stays-cheap', () => {
-    // Text full of dates must not cost more than a few milliseconds per kilobyte: the write path
-    // and the store migration read it inside a transaction. Generous bound: the machine may be busy.
+    // The write path and the store migration read a text inside a transaction. What it costs is
+    // what chrono reads of it: counted, for a time limit says more about the machine.
     const big = 'last week 2023-05-01 '.repeat(50_000);
     expect(big.length).toBeGreaterThan(1_000_000);
-    occurrencesOf('warm up chrono on 2023-05-01', NOW);
-    const t = performance.now();
-    const o = occurrencesOf(big, NOW);
-    const q = queryRange(`what did I do ${big}`, NOW);
-    expect(performance.now() - t).toBeLessThan(200);
-    expect(o.length).toBeGreaterThan(1);
-    expect(q).toBeDefined();
+    const parse = vi.spyOn(Object.getPrototypeOf(loadChrono().casual) as Chrono, 'parse');
+    try {
+      const o = occurrencesOf(big, NOW);
+      const q = queryRange(`what did I do ${big}`, NOW);
+      expect(o.length).toBeGreaterThan(1);
+      expect(q).toBeDefined();
+      const read = parse.mock.calls.map(([text]) => text.length);
+      expect(read).toEqual([MAX_TIME_TEXT, MAX_TIME_TEXT]);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('parse.an-unreadable-time-places-nothing', () => {
