@@ -1,5 +1,5 @@
 import type { MemoryStore } from './adapters.js';
-import { grantWrites, type Grant } from './grant.js';
+import { GrantError, grantWrites, type Grant } from './grant.js';
 import type { Memory } from './model.js';
 
 /** How often a change is made again when another write lands before it. */
@@ -24,6 +24,34 @@ export async function writeUnchanged(
     );
   }
   return writes.filter((x) => !ok.includes(x)).map((x) => x.was.id);
+}
+
+/**
+ * Writes all of `next` in one write, only while every memory in `was` is still as it was read:
+ * false, with nothing written, when another write changed or removed one. A memory the grant may
+ * not write is refused first, so it never passes for one that changed.
+ */
+export async function writeAllUnchanged(
+  store: MemoryStore,
+  grant: Grant,
+  next: Memory[],
+  was: Memory[],
+): Promise<boolean> {
+  if (!next.every((m) => grantWrites(grant, m))) throw new GrantError();
+  if (store.upsertAllIfUnchanged !== undefined) return store.upsertAllIfUnchanged(grant, next, was);
+  const [[m, more], [w]] = [next, was];
+  if (store.upsertManyIfUnchanged !== undefined && more === undefined && m?.id === w?.id) {
+    // One memory, changed in place: the check the store has is enough.
+    if (m === undefined || w === undefined) return true;
+    return (await store.upsertManyIfUnchanged(grant, [{ next: m, was: w }])).skipped.length === 0;
+  }
+  // Compared just before writing (a narrow window).
+  const fresh = await Promise.all(was.map((x) => store.get(grant, x.id)));
+  const same = was.every(
+    (x, i) => fresh[i]?.updatedAt === x.updatedAt && fresh[i]?.tier === x.tier,
+  );
+  if (same) await store.upsertMany(grant, next);
+  return same;
 }
 
 /**
