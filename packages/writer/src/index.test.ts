@@ -662,6 +662,87 @@ describe('aiSdkWriter.writeMany (CON-56)', () => {
   });
 });
 
+describe('a turn that nobody spoke in (CON-236)', () => {
+  const quiet: Observation = {
+    ...obs,
+    userText: '',
+    assistantText: 'The tests pass. Do you want me to release the beta?',
+  };
+  const NOBODY = /Nobody spoke in this turn/;
+  type Send = (o: Observation, model: MockLanguageModelV4) => Promise<unknown>;
+  const WAYS: Record<string, Send> = {
+    ADD: (o, model) => aiSdkWriter({ model }).write(o, 'ADD'),
+    UPDATE: (o, model) => aiSdkWriter({ model }).write(o, 'UPDATE', prior),
+    SUPERSEDE: (o, model) => aiSdkWriter({ model }).write(o, 'SUPERSEDE', prior),
+    many: (o, model) => aiSdkWriter({ model }).writeMany!(o, 5),
+  };
+  /** What the model is sent: the rules, the turn (which is data) and what follows it. */
+  async function sent(way: string, o: Observation) {
+    const model = mock(way === 'many' ? { memories: [good] } : good);
+    await WAYS[way]!(o, model);
+    const [system, user] = model.doGenerateCalls[0]!.prompt as unknown as [
+      { content: string },
+      { content: { text: string }[] },
+    ];
+    const [turn = '', after = ''] = user.content[0]!.text.split('</observation>');
+    return { rules: system.content, turn, after };
+  }
+
+  it.each(Object.keys(WAYS))('writer.%s-is-told-that-nobody-spoke', async (way) => {
+    for (const userText of ['', ' \n\t']) {
+      const { turn, after } = await sent(way, { ...quiet, userText });
+      expect(after).toMatch(NOBODY);
+      expect(after).toMatch(/not write that the user asked for, decided, approved, refused/);
+      // Said by Oort, not by the turn: what is inside the turn is data.
+      expect(turn).not.toMatch(NOBODY);
+      // The request itself still comes last, as before.
+      expect(after.trim().split('\n').at(-1)).toMatch(/^Write /);
+    }
+    expect((await sent(way, quiet)).after).toMatch(way === 'many' ? /at most 5 memories/ : /^/);
+  });
+
+  it.each(Object.keys(WAYS))('writer.%s-is-not-told-so-when-the-user-spoke', async (way) => {
+    for (const userText of ['yes, go ahead', 'nej', '好']) {
+      const { turn, after } = await sent(way, { ...quiet, userText });
+      expect(turn).toContain(`<user>\n${userText}\n</user>`);
+      expect(after).not.toMatch(NOBODY);
+    }
+  });
+
+  it.each(['ADD', 'many'])('writer.%s-has-the-rules-on-who-said-what', async (way) => {
+    const { rules } = await sent(way, quiet);
+    const rule = (n: string): string => rules.split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
+    // Whose words count: a question, an offer or a plan is the assistant's, also when repeated.
+    expect(rule('4a')).toMatch(/Only the <user> part holds the user's words/);
+    expect(rule('4a')).toMatch(/question, offer, plan or suggestion .* stays the assistant's/);
+    // An empty user part, for every action, and the answers that reach Oort as a tool's result.
+    expect(rule('4b')).toMatch(/empty <user> part means that nobody spoke/);
+    expect(rule('4b')).toMatch(/UPDATE or SUPERSEDE/);
+    expect(rule('4b')).toMatch(/result in <tools> that is the user's own answer/);
+    // An open question is saved as open, and an answer to an earlier one as the user's decision.
+    expect(rule('4c')).toMatch(/not answered yet/);
+    expect(rule('4c')).toMatch(/earlier turn .*the user's decision/);
+    expect(rule('4c')).toMatch(/replaces a prior memory/);
+    // With no words of the user there is no language of the user.
+    expect(rule('9')).toMatch(/<user> part is empty, use the language of the assistant/);
+  });
+
+  it('writer.a-turn-that-nobody-spoke-in-holds-no-preference-in-any-language', async () => {
+    const claim = { ...good, text: 'Använd pnpm, inte npm.', type: 'preference' };
+    const typeOf = async (o: Observation): Promise<string[]> => [
+      (await aiSdkWriter({ model: mock(claim) }).write(o, 'ADD')).type,
+      ...(await aiSdkWriter({ model: mock({ memories: [claim] }) }).writeMany!(o, 5)).map(
+        (m) => m.type,
+      ),
+    ];
+    expect(await typeOf(quiet)).toEqual(['semantic', 'semantic']);
+    expect(await typeOf({ ...quiet, userText: 'använd pnpm' })).toEqual([
+      'preference',
+      'preference',
+    ]);
+  });
+});
+
 describe('aiSdkWriter.rewriteCurrent (CON-144)', () => {
   const successor = {
     id: 'b',

@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempHome } from '../test/helpers.js';
 import { random, randomTranscript } from '../test/random-transcript.js';
+import { fileOf, rowsOf } from '../test/rows.js';
 import {
   parseTranscriptDetailed,
   resumeOffset,
@@ -82,6 +83,31 @@ describe('readTranscript', () => {
 });
 
 describe('readNewest', () => {
+  it('transcript-file.a-window-can-start-at-a-report (CON-236)', () => {
+    const r = rowsOf('/tmp/project');
+    const text = fileOf(
+      r.typed('u0', 'Run the whole plan.'),
+      r.reply('a0', 'Started.'),
+      ...Array.from({ length: 40 }, (_, i) => [
+        r.report(`p${i + 1}`, 'done'),
+        r.reply(`a${i + 1}`, `Report ${i + 1} is in.`),
+      ]).flat(),
+    );
+    const got = readNewest(
+      tempFile(text),
+      { cursor: 'a30', offset: 0, most: () => 2 },
+      { ...READ_LIMITS, chunk: 512, window: 2000, ms: FOREVER },
+    );
+    expect(got.fresh.slice(-2).map((o) => [o.userText, o.assistantText])).toEqual([
+      ['', 'Report 39 is in.'],
+      ['', 'Report 40 is in.'],
+    ]);
+    // It did not go back to the prompt, 40 reports ago.
+    expect(got.base).toBe(0);
+    expect(got.detailed[0]?.turn).toMatchObject({ role: 'user', text: '' });
+    expect(got.detailed.length).toBeLessThan(20);
+  });
+
   it('transcript-file.the-newest-turns-are-those-of-a-whole-read (CON-230)', PATIENT, () => {
     let unread = 0;
     for (const seed of SEEDS) {

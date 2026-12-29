@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { AWS_KEY, SESSION, cpuMs, fixtureText } from '../test/helpers.js';
+import { random, randomTranscript } from '../test/random-transcript.js';
+import { fileOf, rowsOf } from '../test/rows.js';
 import {
   HARNESS_TAGS,
   OORT_MEMORY_TAG,
   parseTranscript,
   parseTranscriptDetailed,
   resumeOffset,
+  selectAfterCursor,
   turnsToObservations,
 } from './transcript.js';
 
@@ -422,6 +425,126 @@ describe('harness blocks', () => {
       },
     ]);
   });
+});
+
+describe("a subagent's report (CON-236)", () => {
+  const r = rowsOf(CWD);
+  const observed = (...rows: string[]) =>
+    turnsToObservations(parseTranscript(fileOf(...rows))).map((o) => [
+      o.userText,
+      o.assistantText,
+      o.turnRef,
+    ]);
+
+  it('parser.a-reply-to-a-report-is-a-turn-that-nobody-spoke-in', () => {
+    const rows = [
+      r.typed('u1', 'Write the changelog for the beta.'),
+      r.reply('a1', 'Written. Do you want me to release the beta?'),
+      r.report('p1', 'REPORT-TEXT all tests pass'),
+      r.reply('a2', 'The tests pass. Do you want me to release the beta?'),
+      r.report('p2', 'REPORT-TEXT the docs are built'),
+      r.call('a3', 'Read', { file_path: 'docs.md' }),
+      r.result('t3', 'built'),
+      r.reply('a3b', 'The docs are built.'),
+      r.typed('u4', 'Yes, go ahead.'),
+      r.reply('a4', 'The beta is released.'),
+    ];
+    expect(observed(...rows)).toEqual([
+      ['Write the changelog for the beta.', 'Written. Do you want me to release the beta?', 'a1'],
+      ['', 'The tests pass. Do you want me to release the beta?', 'a2'],
+      ['', 'The docs are built.', 'a3b'],
+      ['Yes, go ahead.', 'The beta is released.', 'a4'],
+    ]);
+    // Another agent's words are not the user's, and not the assistant's.
+    expect(JSON.stringify(parseTranscript(fileOf(...rows)))).not.toContain('REPORT-TEXT');
+  });
+
+  it('parser.a-report-before-the-reply-to-a-prompt-leaves-the-prompt-its-reply', () => {
+    expect(
+      observed(
+        r.typed('u1', 'Which port does the beta use?'),
+        r.report('p1', 'done'),
+        r.reply('a1', 'Port 4471.'),
+      ),
+    ).toEqual([['Which port does the beta use?', 'Port 4471.', 'a1']]);
+  });
+
+  it('parser.an-empty-report-starts-a-turn-too', () => {
+    expect(
+      observed(
+        r.typed('u1', 'Which port?'),
+        r.reply('a1', 'Port 4471.'),
+        r.report('p1', ''),
+        r.reply('a2', 'The worker sent nothing.'),
+      ),
+    ).toEqual([
+      ['Which port?', 'Port 4471.', 'a1'],
+      ['', 'The worker sent nothing.', 'a2'],
+    ]);
+  });
+
+  it('parser.other-injected-rows-never-cut-a-turn', () => {
+    const r = rowsOf(CWD);
+    const [one, ...more] = turnsToObservations(
+      parseTranscript(
+        fileOf(
+          r.meta('m0', '<local-command-caveat>META-TEXT</local-command-caveat>'),
+          r.typed('u1', 'Release the beta.'),
+          r.call('a1', 'Skill', { skill: 'release' }),
+          r.result('t1', 'Launching skill: release'),
+          r.meta('m1', 'META-TEXT the body of the skill'),
+          r.call('a2', 'Bash', { command: 'pnpm release' }),
+          r.result('t2', 'ok'),
+          r.summary('c1', 'META-TEXT what was said so far'),
+          r.reply('a3', 'The beta is released.'),
+          r.meta('m2', '<system-reminder>META-TEXT</system-reminder>'),
+          r.reply('a4', 'Anything else?'),
+        ),
+      ),
+    );
+    expect(more).toEqual([]);
+    expect(one).toEqual({
+      userText: 'Release the beta.',
+      assistantText: 'The beta is released.\nAnything else?',
+      toolSummaries: [
+        'Skill({"skill":"release"})',
+        'result: Launching skill: release',
+        'Bash({"command":"pnpm release"})',
+        'result: ok',
+      ],
+      sessionId: SESSION,
+      turnRef: 'a4',
+      at: '2026-12-01T09:00:10.000Z',
+    });
+  });
+
+  /**
+   * Oort 0.12.0 skipped a report like any meta row, as this version does with one that does not say
+   * who sent it. So the same transcript without `origin` gives the turns 0.12.0 saved.
+   */
+  it(
+    'parser.after-an-update-every-turn-0-12-0-saved-is-behind-the-cursor',
+    { timeout: 60_000 },
+    () => {
+      const said = (os: { assistantText: string }[]): string =>
+        os.flatMap((o) => (o.assistantText === '' ? [] : [o.assistantText])).join('\n');
+      let split = 0;
+      for (let seed = 0; seed < 50; seed++) {
+        const text = randomTranscript(random(5000 + seed), 80);
+        const now = parseTranscriptDetailed(text);
+        const before = parseTranscriptDetailed(text.replaceAll('"origin":', '"was":'));
+        for (const { turnRef } of turnsToObservations(before.map((d) => d.turn))) {
+          if (turnRef === undefined) continue;
+          const [a, b] = [selectAfterCursor(before, turnRef), selectAfterCursor(now, turnRef)];
+          expect(b.cursorFound).toBe(true);
+          // The same words, each once: nothing saved is taken again, and nothing new is left out.
+          expect(said(b.fresh), `seed ${seed}, cursor ${turnRef}`).toBe(said(a.fresh));
+          if (b.fresh.length > a.fresh.length) split++;
+        }
+      }
+      expect(split).toBeGreaterThan(50);
+    },
+  );
 });
 
 describe('tool summaries and stripping cost', () => {

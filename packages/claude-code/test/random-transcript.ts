@@ -11,6 +11,9 @@ export function random(seed: number): () => number {
   };
 }
 
+/** What marks a subagent's report: a row that nobody typed and that the next reply answers. */
+const REPORT = { isMeta: true, promptSource: 'system', origin: { kind: 'peer', from: 'worker-1' } };
+
 /** `n` rows of a made-up transcript with everything a real one can hold, broken rows included. */
 export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/project'): string {
   const chance = (p: number): boolean => rnd() < p;
@@ -47,6 +50,7 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
         [result()],
         [result(), { type: 'text', text: chance(0.5) ? reminder : text(8) }],
         reminder,
+        `<task-notification>${text(9)}</task-notification>`,
         `${reminder}${text(8)}`,
       ]);
     } else {
@@ -57,10 +61,13 @@ export function randomTranscript(rnd: () => number, n: number, cwd = '/tmp/proje
         [{ type: 'thinking', thinking: text(20) }],
       ]);
     }
+    const report = role === 'user' && chance(0.15);
+    if (report) content = text(12);
     const row = JSON.stringify({
       parentUuid: uuids.at(-1) ?? null,
       ...(chance(0.05) && { isSidechain: true }),
       ...(chance(0.05) && { isMeta: true }),
+      ...(report && REPORT),
       type: role,
       uuid,
       ...time(),
