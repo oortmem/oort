@@ -311,31 +311,41 @@ Open findings:
 
 Claude also replies when you said nothing: a subagent sends its report, or a background task ends.
 Each such reply is a turn of its own, with your side of it empty. It is not added to the turn before
-it. The same goes for a message that Claude Code marks as sent by somebody else, such as another
-session, a channel, a webhook or a schedule. Skill texts, compaction summaries and other rows that
-Claude Code adds by itself do not start or split a turn.
+it. Skill texts, compaction summaries and other rows that Claude Code adds by itself do not start or
+split a turn.
+
+The same goes for every message that Claude Code marks as sent by somebody else than `human`: `peer`
+(another agent or session), `channel`, `task-notification` (also a scheduled prompt), `coordinator`,
+`observer`, `auto-continuation` and the like. So a message that you send yourself through a channel,
+such as Telegram, is not counted as yours. A message without a sender, or with the sender
+`unclassified`, is.
 
 Your side of a turn holds what you typed and what you answered when Claude asked with its question
-tool (`AskUserQuestion`), by choosing or in your own words. The question is marked as Claude's. What
-any other tool returns is never yours, also when its text says that you approved something.
+tool (`AskUserQuestion`), by choosing or in your own words. It does not hold slash commands, what you
+write after them, or `!` commands. What any other tool returns is never yours, also when its text
+says that you approved something.
 
-Oort reads such an answer from the data that Claude Code keeps beside the tool's result, as its
-published types describe it, never from the text. A question has no answer from you when that data
-says that it was skipped or closed, that it timed out, or that a rule or a hook decided. A version
-that keeps the data in another form gives no answer. Two answers can count as yours that are not:
-one from a hook, on versions that do not record who decided, and one from a program that runs Claude
-Code through the Agent SDK and answers in your place without saying so.
+Oort reads an answer from the data that Claude Code keeps beside the tool's result, as its published
+types describe it, never from the text. Your answer comes first, then the question, marked as
+Claude's and without quote marks, so that a question cannot pass for an answer. A question has no
+answer from you when that data says that it was skipped or closed, that it timed out, or that a rule
+or a hook decided, and also when it does not say who decided. Claude Code versions that do not record
+that lose the answers you give through the question tool, and the question can be saved as open: say
+it in a message when it should be remembered. One answer can count as yours that is not: a program
+that runs Claude Code through the Agent SDK can answer in your place without saying so.
 
 The writer is told what follows from that:
 
-- Only your side of the turn can be saved as your request, decision, approval or preference.
-- A question, plan or suggestion of the assistant is saved as the assistant's, if at all. In a turn
-  where you said nothing, the prompt says so, and a memory typed `preference` is saved as
-  `semantic`.
+- Only your side of the turn can be saved as your request, decision, approval or preference. When it
+  is empty, the prompt says so, and a memory typed `preference` is saved as `semantic`.
+- A question, plan or suggestion of the assistant is saved as the assistant's, if at all.
 - A question you have not answered can be saved as open, with its date. Your answer, also in a later
-  turn, is saved as your decision, and the writer is told that it replaces the open question.
+  turn, is saved as your decision.
 
-These are instructions to a model, so a memory can still be wrong. `oort inspect` lists what is
+The writer does not see what is already saved. Whether your answer replaces the open question is up
+to the decision model, as with any other memory.
+
+The writer and the decision model can be wrong, and so can a memory. `oort inspect` lists what is
 saved, and `oort forget <id>` deletes a memory.
 
 Two of your decisions are not seen: approving or rejecting a plan in plan mode, and answering a
@@ -343,7 +353,7 @@ permission prompt. Claude Code's record of them does not always tell a person's 
 or a host program's, so Oort leaves them out. Say it in a message when it should be remembered.
 
 Oort 0.12.0 and older added the reply to a subagent's report to the turn before it, and did not tell
-the writer that you had said nothing. Updating in the middle of a session saves no turn twice.
+the writer that your side was empty. Updating in the middle of a session saves no turn twice.
 Memories that are already saved do not change. Claude Code versions that do not record who sent a
 report leave Oort no way to see it: its reply is then still added to the turn before.
 
