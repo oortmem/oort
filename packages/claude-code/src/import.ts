@@ -80,7 +80,7 @@ export interface ImportResult {
   /** Sessions with at least one observation to import. */
   sessions: number;
   observations: number;
-  /** Writer tokens: Σ(chars / 4 + 1200) × writerFraction. No price table in Phase 1. */
+  /** Writer tokens: Σ(chars / 4 + 1250) × writerFraction. No price table in Phase 1. */
   estimatedTokens: number;
   /**
    * Sessions with observations that were left out because their project could
@@ -154,8 +154,8 @@ export function failureReason(e: unknown): string {
   return parts.length === 0 ? e.name : `${e.name} (${parts.join(', ')})`;
 }
 
-/** Fixed per-call writer overhead (system prompt, schema), in tokens: about 4,900 bytes / 4. */
-const WRITER_OVERHEAD_TOKENS = 1200;
+/** Fixed per-call writer overhead (system prompt, schema), in tokens: about 5,000 bytes / 4. */
+const WRITER_OVERHEAD_TOKENS = 1250;
 const DEFAULT_WRITER_FRACTION = 0.25;
 
 interface Item {

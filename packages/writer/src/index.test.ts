@@ -733,7 +733,7 @@ describe('a turn that nobody spoke in (CON-236)', () => {
     expect(rule('4c')).toMatch(/replaces a prior memory/);
     // With no words of the user there is no language of the user.
     expect(rule('9')).toMatch(
-      /<user> part is empty or holds only such answers, use the language of the assistant/,
+      /<user> part is empty or holds only such answers \(rule 4a\), use the language of the assistant/,
     );
   });
 

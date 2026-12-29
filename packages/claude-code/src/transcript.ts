@@ -15,6 +15,8 @@ export interface Turn {
   role: 'user' | 'assistant';
   text: string;
   toolSummaries: string[];
+  /** What the user answered to the questions this assistant turn asked (`answerOf`). */
+  answers?: string[];
   /** The last row's timestamp. */
   timestamp: string;
   sessionId: string;
@@ -257,6 +259,62 @@ function isReport(row: Row): boolean {
   return typeof kind === 'string' && kind !== 'human';
 }
 
+/** Claude Code's own question tool. An MCP tool cannot take the name: it is `mcp__<server>__<tool>`. */
+const QUESTION_TOOL = 'AskUserQuestion';
+const QUESTION_CHARS = 500;
+
+const objectOf = (v: unknown): Row | undefined =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Row) : undefined;
+
+/**
+ * The id of a call that asks the user something. A call that brings `answers` or notes along does
+ * not count: those are the model's.
+ */
+function askId(b: Block): string | undefined {
+  const input = objectOf(b['input']);
+  if (b['name'] !== QUESTION_TOOL || input === undefined) return undefined;
+  return 'answers' in input || 'annotations' in input ? undefined : str(b['id']);
+}
+
+/** On one line and in quotes, so that no text can look like the end of it. */
+const quoted = (s: string): string => JSON.stringify(s.replace(/[\s\u0085]+/g, ' ').trim());
+
+/**
+ * What the user answered, from the data Claude Code keeps beside a result of its question tool
+ * (`AskUserQuestionOutput` in the Agent SDK's types). The result's text is not read: any tool can
+ * return the same words. The question is named as the assistant's, so that it cannot pass for the
+ * user's request. Undefined when nobody answered: skipped, dismissed, timed out, or decided by a
+ * rule or a hook. Older versions of Claude Code do not record who decided.
+ */
+function answerOf(row: Row): string | undefined {
+  const out = objectOf(row['toolUseResult']);
+  if (out === undefined || out['afkTimeoutMs'] !== undefined) return undefined;
+  const by = objectOf(row['permissionDecision']);
+  if (by !== undefined) {
+    const person = by['source'] === 'user_temporary' || by['source'] === 'user_permanent';
+    if (by['decision'] !== 'accept' || !person) return undefined;
+  }
+  const line = (question: string, answer: string, notes = ''): string =>
+    `The assistant asked ${quoted(scrubThenCut(question, QUESTION_CHARS))} and the user answered ` +
+    `${quoted(scrub(answer).text)}${notes === '' ? '' : ` and noted ${quoted(scrub(notes).text)}`}.`;
+
+  const reply = str(out['response'])?.trim() ?? '';
+  if (reply !== '') {
+    const asked = Array.isArray(out['questions']) ? (out['questions'] as unknown[]) : [];
+    return line(asked.map((q) => str(objectOf(q)?.['question']) ?? '').join(' '), reply);
+  }
+  const lines: string[] = [];
+  for (const [question, value] of Object.entries(objectOf(out['answers']) ?? {})) {
+    const about = objectOf(objectOf(out['annotations'])?.[question]);
+    const answer = (
+      Array.isArray(value) ? value.filter((v) => str(v)).join(', ') : str(value)
+    )?.trim();
+    if (!answer || answer === '[No preference]' || about?.['unanswered'] !== undefined) continue;
+    lines.push(line(question, answer, str(about?.['notes'])?.trim()));
+  }
+  return lines.length === 0 ? undefined : lines.join('\n');
+}
+
 /** A row that is conversation: a user or assistant message on the main chain, or a report to it. */
 function messageRow(line: string): Row | undefined {
   if (!MESSAGE_ROW.test(line)) return undefined;
@@ -306,6 +364,10 @@ export interface MessageRow {
   summaries: string[];
   /** `tool_result` summaries: they belong to the turn before. */
   results: string[];
+  /** The ids of its calls that ask the user something. */
+  asks: string[];
+  /** What the user answered to the call `to`: of the turn before, like the results. */
+  answer?: { to: string; text: string };
   offset: number;
 }
 
@@ -319,6 +381,8 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
   const texts: string[] = [];
   const summaries: string[] = [];
   const results: string[] = [];
+  const asks: string[] = [];
+  let answer: MessageRow['answer'];
   if (typeof content === 'string') {
     texts.push(content);
   } else {
@@ -329,11 +393,18 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
         if (t !== undefined) texts.push(t);
       } else if (type === 'tool_use') {
         summaries.push(copy(toolUseSummary(b)));
+        const id = askId(b);
+        if (role === 'assistant' && id !== undefined) asks.push(copy(id));
       } else if (type === 'tool_result') {
         results.push(copy(toolResultSummary(b)));
+        const to = str(b['tool_use_id']);
+        const said = to === undefined || b['is_error'] === true ? undefined : answerOf(row);
+        if (to !== undefined && said !== undefined) answer = { to: copy(to), text: copy(said) };
       }
     }
   }
+  // The row's data is of one result. With several, whose it is cannot be told.
+  if (results.length > 1) answer = undefined;
   const raw = texts.filter((t) => t.length > 0).join('\n');
   const report = isReport(row);
   const text = report ? '' : stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
@@ -348,6 +419,8 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
     hadText: raw.length > 0 || report,
     summaries,
     results,
+    asks,
+    ...(answer !== undefined && { answer }),
     offset,
   };
 }
@@ -375,6 +448,8 @@ export interface MergedTurns {
  * - a user row holding only `tool_result` blocks merges into the previous
  *   turn's summaries as `"result: <first 200 chars>"`; mixed rows contribute
  *   their results to the previous turn and their text to a new user turn;
+ * - the user's answer to a question the turn asked (`answerOf`) is kept in its `answers`, matched to
+ *   the call by id. The call must be in that same turn, so a read that starts later cannot differ;
  * - `HARNESS_TAGS` blocks and `<oort-memory>` are stripped from user text, and
  *   `<oort-memory>` from assistant text; a user row holding only harness output,
  *   or a subagent's report, becomes a user turn with empty text, so the reply to
@@ -383,10 +458,15 @@ export interface MergedTurns {
 export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
   const turns: DetailedTurn[] = [];
   let cut = -1;
+  /** The questions of the last turn that have no answer yet. */
+  let open = new Set<string>();
   for (const r of rows) {
     const prev = turns.at(-1);
     if (r.role === 'user') {
       if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
+      if (r.answer !== undefined && prev !== undefined && open.delete(r.answer.to)) {
+        (prev.turn.answers ??= []).push(r.answer.text);
+      }
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
       // A row of only harness output, or a report, becomes an empty user turn: what Claude
@@ -403,11 +483,13 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
       const t = prev.turn;
       if (r.text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${r.text}` : r.text;
       t.toolSummaries.push(...r.summaries);
+      for (const id of r.asks) open.add(id);
       t.uuid = r.uuid;
       t.timestamp = r.timestamp ?? t.timestamp;
       prev.rowUuids.push(r.uuid);
       continue;
     }
+    open = new Set(r.asks);
     turns.push({
       turn: {
         uuid: r.uuid,
@@ -479,7 +561,8 @@ function nearestKnownTimestamps(turns: Turn[]): string[] {
  * assistant turn without a user turn before it, and a trailing unanswered user
  * turn, yield nothing. A reply to harness-only rows (a background task report,
  * say) or to a subagent's report is observed with `userText: ""`: no text is
- * invented for the user. When both sides are empty after stripping, the pair
+ * invented for the user. What the user answered to the turn's questions comes after
+ * what they typed. When both sides are empty after stripping, the pair
  * yields nothing.
  */
 export function pairTurns(turns: Turn[]): PairedObservation[] {
@@ -492,8 +575,7 @@ export function pairTurns(turns: Turn[]): PairedObservation[] {
       return;
     }
     if (pending.length === 0) return;
-    const userText = pending
-      .map((u) => u.text)
+    const userText = [...pending.map((u) => u.text), ...(t.answers ?? [])]
       .filter((x) => x.length > 0)
       .join('\n');
     if (userText.length === 0 && t.text.length === 0) {
