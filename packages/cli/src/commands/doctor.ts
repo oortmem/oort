@@ -299,8 +299,8 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       group: 'keys',
       name: 'decide model',
       status: 'warn',
-      detail: otherModelText(other),
-      fix: `run oort update: a newer Oort may have a cut-off for ${other.answered}`,
+      detail: otherModelText(other, deciding.via !== 'none'),
+      fix: `run oort update: a newer Oort may have a cut-off for ${other.answered}. If it has none, let Jev decide, with a TypeSafe key or Oort Pro: set decide.provider to "jev" in ${configFile(env)}`,
     });
   }
   const unused = isDecideProvider(named)

@@ -26,10 +26,13 @@ afterEach(() => {
 
 type Machine = ReturnType<typeof machine>;
 const noteFile = (home: string): string => path.join(home, 'decide-model.json');
-const row = async (m: Machine): Promise<Record<string, unknown> | undefined> =>
-  (data((await m.run(['doctor', '--json'])).stdout)['checks'] as Record<string, unknown>[]).find(
-    (c) => c['name'] === 'decide model',
-  );
+const row = async (
+  m: Machine,
+  env?: Record<string, string>,
+): Promise<Record<string, unknown> | undefined> =>
+  (
+    data((await m.run(['doctor', '--json'], env)).stdout)['checks'] as Record<string, unknown>[]
+  ).find((c) => c['name'] === 'decide model');
 const remember = async (m: Machine, fact = FACT) =>
   data((await m.run(['remember', fact, '--json'])).stdout)['results'];
 
@@ -56,11 +59,20 @@ describe('doctor.says-when-another-drex-model-answers', () => {
     expect(detail).toMatch(/still saved/);
     const since = /since (\d{4}-\d\d-\d\d) (\d\d:\d\d) UTC/.exec(detail);
     expect(`${since?.[1]}T${since?.[2]}` >= before).toBe(true);
-    expect(found?.['fix']).toContain('oort update');
+    // The newest Oort may have no cut-off for it either: there is another way out.
+    expect(found?.['fix']).toMatch(/oort update.*decide\.provider to "jev"/);
+    expect((await m.run(['doctor'])).stdout).toContain(OTHER);
+  });
 
-    const people = await m.run(['doctor']);
-    expect(people.stdout).toContain(OTHER);
-    expect(people.stdout + people.stderr).not.toMatch(/typesafe|\bjev\b/i);
+  it.each([
+    [OTHER, ASKED, true],
+    [ASKED, OTHER, false],
+  ])('by the gate: it was %s, and the next question %s', async (gate, next, warns) => {
+    const m = machine();
+    m.answer((q, request) => from('should_store' in q ? gate : next)(q, request));
+    await remember(m);
+    expect(m.requests).toHaveLength(2);
+    expect((await row(m)) !== undefined).toBe(warns);
   });
 
   it('since the first such reply, keeping only the names and that time', async () => {
@@ -103,19 +115,9 @@ describe('doctor.says-when-another-drex-model-answers', () => {
     }
   });
 
-  it.each<[string, file: string, content: unknown]>([
+  it.each([
     ['Jev decides now', 'config.json', { decide: { provider: 'jev' } }],
     ['Oort Cloud decides now', 'cloud.json', { store: 'cloud' }],
-    [
-      'this Oort asks for another model than the one that noted it',
-      'decide-model.json',
-      { asked: 'drex-max-v2', answered: ASKED, since: '2026-11-03T10:00:00.000Z' },
-    ],
-    [
-      'the note is damaged',
-      'decide-model.json',
-      { asked: ASKED, answered: '\u001b[2J', since: 'soon' },
-    ],
   ])('nor when %s', async (_name, file, content) => {
     const m = machine();
     m.answer(from(OTHER));
@@ -123,6 +125,48 @@ describe('doctor.says-when-another-drex-model-answers', () => {
     expect(await row(m)).toBeDefined();
     fs.writeFileSync(path.join(m.oortHome, file), JSON.stringify(content));
     expect(await row(m)).toBeUndefined();
+  });
+
+  it('and says nothing of turns still saved where there is no Nace.AI key', async () => {
+    const m = machine();
+    m.answer(from(OTHER));
+    await remember(m);
+    const detail = String((await row(m, {}))?.['detail']);
+    expect(detail).toContain(OTHER);
+    expect(detail).not.toMatch(/still saved|leave out|keep some/);
+  });
+
+  const good = { asked: ASKED, answered: OTHER, since: '2026-11-03T10:00:00.000Z' };
+  it.each<[string, note: unknown, shown?: true]>([
+    ['whole', good, true],
+    ['of an Oort that asks for another model', { ...good, asked: 'drex-max-v2' }],
+    ['that names the model asked for', { ...good, answered: ASKED }],
+    ['with a name that cannot be shown', { ...good, answered: 'drex-\u001b[2J' }],
+    ['with a name Nace.AI does not use', { ...good, answered: 'other-1' }],
+    ['with a list for a name', { ...good, answered: [OTHER] }],
+    ['with no date', { ...good, since: undefined }],
+    ['with words for a date', { ...good, since: 'soon' }],
+    ['with a number for a date', { ...good, since: 2026 }],
+    ['with a date in the future', { ...good, since: new Date(Date.now() + 3_600_000) }],
+    ['that is not an object', null],
+  ])('and reads a note %s', async (_name, note, shown = undefined) => {
+    const m = machine();
+    fs.writeFileSync(noteFile(m.oortHome), JSON.stringify(note));
+    expect((await row(m)) !== undefined).toBe(shown === true);
+  });
+
+  it('and saves when the note can be neither read, written nor removed', async () => {
+    const m = machine();
+    fs.mkdirSync(path.join(noteFile(m.oortHome), 'in-the-way'), { recursive: true });
+    for (const [model, fact] of [
+      [OTHER, FACT],
+      [ASKED, 'The team deploys on Tuesdays.'],
+    ] as const) {
+      m.answer(from(model));
+      expect(await remember(m, fact)).toMatchObject([{ outcome: 'added' }]);
+    }
+    expect(await row(m)).toBeUndefined();
+    expect(fs.readdirSync(m.oortHome).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 });
 
@@ -148,8 +192,9 @@ describe('a save warns while another Drex model answers', () => {
     return dir;
   }
 
-  it('in the SDK, from the next reply on', async () => {
+  it.each(['', ', also when it cannot be noted'])('in the SDK%s', async (unwritable) => {
     const dir = home();
+    if (unwritable !== '') fs.mkdirSync(noteFile(dir));
     const cwd = path.dirname(dir);
     const oort = await createOortWith(
       {

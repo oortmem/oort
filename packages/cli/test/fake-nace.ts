@@ -98,10 +98,10 @@ export function machine() {
     const w = await wire(dir, { ...opts, keychain: async () => undefined, fetch: naceOnly });
     return Object.assign(w, { embed: embedder, write: writer });
   };
-  const run = async (args: string[]) => {
+  const run = async (args: string[], env: Record<string, string> = { NACE_API_KEY: KEY }) => {
     const io = fakeIo({
       cwd,
-      env: { HOME: root, OORT_HOME: oortHome, OORT_NO_KEYCHAIN: '1', NACE_API_KEY: KEY },
+      env: { HOME: root, OORT_HOME: oortHome, OORT_NO_KEYCHAIN: '1', ...env },
     });
     const code = await runCli(args, io, wired);
     return { code, stdout: io.stdout, stderr: io.stderr, io };

@@ -439,7 +439,7 @@ export interface Engine {
   keyStore: boolean;
   routes: Record<AdapterRole, RouteSummary>;
   relayErrors: OortRelayError[];
-  /** Set while the newest reply about a decision came from another model than the one asked for. */
+  /** Set while another model than the one asked for says whether a turn is worth keeping. */
   otherModel?: OtherModel | undefined;
   warnings: WireWarning[];
   /** The cwd's project, resolved once (`resolveProject`). */
