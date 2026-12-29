@@ -981,6 +981,52 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
       }
     });
 
+    describe('an end that the fact itself states', () => {
+      const LEAVE = 'Ana is on leave until 2026-11-10.';
+      const OVER = '2026-11-11T00:00:00.000Z';
+      const ends = async (store: MemoryStore, id?: string) => (await store.get(TG, id!))?.validTo;
+
+      it('observe.a-later-fact-never-moves-the-old-ones-end-later', async () => {
+        const { store, say, found } = calendar();
+        const a = await say(LEAVE, 0, 'ADD');
+        const b = await say('Starting 2026-12-01 Ana works in Oslo.', 1, 'SUPERSEDE', a.memoryId);
+        expect(await ends(store, a.memoryId)).toBe(OVER);
+        expect(await found('Ana', 2)).toEqual([a.memoryId]);
+        // Between the two neither holds.
+        expect(await found('Ana', 15)).toEqual([]);
+        expect(await found('Ana', 30)).toEqual([b.memoryId]);
+      });
+
+      it('observe.a-fact-that-starts-before-the-old-ones-end-moves-it-forward', async () => {
+        const { store, say } = calendar();
+        const a = await say(LEAVE, 0, 'ADD');
+        await say('Starting 2026-11-08 Ana works in Oslo.', 1, 'SUPERSEDE', a.memoryId);
+        expect(await ends(store, a.memoryId)).toBe('2026-11-08T00:00:00.000Z');
+      });
+
+      it('observe.an-older-turn-slotted-in-keeps-its-own-end', async () => {
+        const { store, say } = calendar();
+        const b = await say('Ana works in Oslo.', 20, 'ADD');
+        const c = await say('Ana works in Rome.', 25, 'SUPERSEDE', b.memoryId);
+        // Behind both of them, then between them.
+        const deep = await say(LEAVE, 0, 'SUPERSEDE', c.memoryId);
+        expect(await ends(store, deep.memoryId)).toBe(OVER);
+        const between = 'Ana is on leave until 2026-11-25.';
+        const slotted = await say(between, 20.5, 'SUPERSEDE', c.memoryId);
+        expect(await ends(store, slotted.memoryId)).toBe('2026-11-26T00:00:00.000Z');
+        expect(await ends(store, b.memoryId)).toBe(later(20.5).toISOString());
+      });
+
+      it('observe.a-turn-slotted-in-keeps-the-end-of-what-came-before-it', async () => {
+        const { store, say } = calendar();
+        const a = await say(LEAVE, 0, 'ADD');
+        const b = await say('Starting 2026-12-01 Ana works in Oslo.', 1, 'SUPERSEDE', a.memoryId);
+        // Said while the second still waits: it goes between them.
+        await say('Ana works in Rome.', 15, 'SUPERSEDE', b.memoryId);
+        expect(await ends(store, a.memoryId)).toBe(OVER);
+      });
+    });
+
     it('observe.a-plan-that-is-cancelled-is-found-and-ended', async () => {
       const { store, spy, say, found } = calendar();
       const { memoryId } = await say(VACATION, 0, 'ADD');

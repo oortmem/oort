@@ -606,7 +606,8 @@ async function attempt(
   const ahead = bounds.validFrom !== undefined && Date.parse(bounds.validFrom) > turnAt.getTime();
   // A plan ("on vacation from December 20 until January 5") is known from when it is said; the start
   // it states stays in the `interval` decision. A start with no end is waited for, and so is a
-  // change: what it changes holds until then, also where this write may not close it (`chosen`).
+  // change: what it changes holds until then or its own end, also where this write may not close
+  // it (`chosen`).
   const isPlan = ahead && bounds.validTo !== undefined && chosen.action !== 'SUPERSEDE';
   const from = (isPlan ? undefined : bounds.validFrom) ?? turnAt.toISOString();
   const validFrom = startBefore(from, validTo);
@@ -757,6 +758,10 @@ async function attempt(
   }
   const memory = withDecisions(base);
 
+  // What a memory's own end says stays: another fact only ever ends it sooner.
+  const endBy = (m: Memory, at: string): string =>
+    m.validTo !== null && Date.parse(m.validTo) < Date.parse(at) ? m.validTo : at;
+
   // A supersede or out-of-order insert changes several records; they land
   // together in one atomic write so a crash cannot leave a half-linked chain.
   if (prior === undefined) {
@@ -765,11 +770,14 @@ async function attempt(
     return { outcome: OUTCOME[action], memoryId: id };
   }
   if (inOrder) {
-    // Close the prior where the new fact starts, not where we observed it (but never before
-    // the prior's own start). A fact starting in the future leaves the prior current until
-    // then (`expiredAt` stays null; consolidation expires it once `validTo` has passed).
-    const closeAt =
-      Date.parse(validFrom) > Date.parse(prior.validFrom) ? validFrom : prior.validFrom;
+    // Close the prior where the new fact starts, not where we observed it (but never before the
+    // prior's own start, nor after its own end). A fact starting in the future leaves the prior
+    // current until then (`expiredAt` stays null; consolidation expires it once `validTo` has
+    // passed).
+    const closeAt = endBy(
+      prior,
+      Date.parse(validFrom) > Date.parse(prior.validFrom) ? validFrom : prior.validFrom,
+    );
     return write(id, [
       memory,
       {
@@ -789,7 +797,7 @@ async function attempt(
       [
         {
           ...memory,
-          validTo: pred.validFrom,
+          validTo: endBy(memory, pred.validFrom),
           expiredAt: iso,
           endReason: 'superseded',
           supersededBy: pred.id,
@@ -822,7 +830,7 @@ async function attempt(
     was.push(m);
     before.push({
       ...touched(m, clock.after(m)),
-      ...(cut && { validTo: validFrom }),
+      ...(cut && { validTo: endBy(m, validFrom) }),
       ...(m === pred && { supersededBy: id }),
     });
     m = late && m.supersedes !== null ? await store.get(grant, m.supersedes) : null;
@@ -832,7 +840,7 @@ async function attempt(
     [
       {
         ...memory,
-        validTo: held,
+        validTo: endBy(memory, held),
         expiredAt: iso,
         endReason: 'superseded',
         supersededBy: prior.id,

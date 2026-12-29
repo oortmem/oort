@@ -416,7 +416,7 @@ fact was never right) and add. The call count does not change: one reconcile cal
 | The model's choice | What happens to the old memory | Outcome |
 | --- | --- | --- |
 | refine | Rewritten in place; its earlier text is kept in its decisions (`refine` / `previous-text`). | `updated` |
-| supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |
+| supersede | Closed at the new fact's start, or at its own end when that comes first: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |
 | correct | Retracted: `expiredAt` (now) and `endReason: corrected`. The correction takes its valid interval. | `corrected` |
 
 A turn can still arrive late (an import, a save tried again, a queued drain). A memory keeps the

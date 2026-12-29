@@ -1209,9 +1209,10 @@ const history = await oort.recall(question, { mode: 'history' });
 for (const m of history.memories) console.log(m.validFrom, m.validTo, m.text);
 ```
 
-- **Two times.** Each memory has a valid time, `validFrom` to `validTo`: when the fact held in the
-  world. It also has a transaction time, from `recordedAt`: when Oort believed it. A recall reads
-  one slice of them.
+- **Two times.** Each memory has a valid time, `validFrom` to `validTo`: when the fact holds in the
+  world, or, for a plan with a start and an end that lie ahead ("on vacation from December 20 until
+  January 5"), from when it was said until it is over. It also has a transaction time, from
+  `recordedAt`: when Oort believed it. A recall reads one slice of them.
 - **Two ways a fact ends.** When the situation changes, the old fact is **superseded**: it gets
   `validTo`, its `status` becomes `superseded`, and it still answers questions about the past.
   When a fact was wrong from the start, it is **corrected**: its `status` becomes `corrected`, and

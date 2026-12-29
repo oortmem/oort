@@ -1723,13 +1723,15 @@ oort recall "which plan is Acme on" --known-at 2026-03-15   # what Oort believed
 
 Every memory carries two times:
 
-- **Valid time** (`validFrom` to `validTo`) is when the fact held in the world.
+- **Valid time** (`validFrom` to `validTo`) is when the fact holds in the world. A plan with a start
+  and an end that lie ahead holds from when it was said (see below).
 - **Transaction time** (`createdAt` to `expiredAt`) is when Oort believed it.
 
 A fact can end in two ways, and Oort records which:
 
-- **Superseded.** The situation changed. The old fact gets `validTo` (the new fact's start) and
-  `endReason: superseded`. It stays true for questions about the past.
+- **Superseded.** The situation changed. The old fact gets `validTo` (the new fact's start, or its
+  own end when that comes first) and `endReason: superseded`. It stays true for questions about the
+  past.
 - **Corrected.** The old fact was wrong from the start. It gets `expiredAt` (when Oort learned)
   and `endReason: corrected`, and the correction takes its valid interval. It never shows as
   having been true.
@@ -1776,7 +1778,7 @@ turn's UTC offset when its timestamp has one:
 - A new fact with both a start that lies ahead and an end is current from when it is said until its
   end: "on vacation from December 20 until January 5" is found in November. One with only a start
   ("starting 1 April") is not found until then, and one that supersedes another waits too: the old
-  one holds until its start.
+  one holds until its start, or until its own end when that comes first.
 - A start earlier than the fact it replaces ("since October" for a fact stored in November) still
   makes the new fact current; the old one is closed at its own start.
 
