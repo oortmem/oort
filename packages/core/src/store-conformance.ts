@@ -29,7 +29,14 @@ import type { Memory, Scope } from './model.js';
 import type { NearQuery, Place, SpatialFilter } from './place.js';
 import type { Occurrence } from './event-time.js';
 import type { Feedback } from './feedback.js';
-import { labelOrigin } from './judgment.js';
+import { forgetMemory } from './forget.js';
+import {
+  confirmJudgment,
+  labelOrigin,
+  purgeJudgment,
+  recordJudgment,
+  withdrawJudgment,
+} from './judgment.js';
 import type { Prediction } from './prediction.js';
 import { localScope } from './scope.js';
 import { isolationViolations, nonInterference } from './isolation.js';
@@ -2668,6 +2675,179 @@ export function predictionsConformance(name: string, make: () => Promise<MemoryS
       expect((await store.purgePredictionsCiting!(TG, 'j1', 'grace', at)).purged).toEqual([]);
     });
 
+    it('predictions.purge-citing-needs-a-judgment-the-grant-may-change-or-one-that-is-gone', async () => {
+      const theirs = { orgId: 'other', customerId: 'c', agentId: 'a' };
+      const scope = localScope(undefined);
+      await store.upsert(TG, makeMemory({ id: 'j1', scope, type: 'judgment' }));
+      await s.putPrediction(TG, makePrediction({ id: 'mine', precedentIds: ['j1'] }));
+      await s.putPrediction(
+        other,
+        makePrediction({ id: 'theirs', scope: theirs, precedentIds: ['j1'] }),
+      );
+      const at = new Date('2026-11-16T12:00:00.000Z');
+      const purge = (g: Grant) => store.purgePredictionsCiting!(g, 'j1', 'grace', at);
+      // One who reads it but writes a Star of their own, and one who cannot see it.
+      const reader = principalGrant({ ...scope, agentId: 'cursor' }, { home: 'star' });
+      expect(await store.get(reader, 'j1')).not.toBeNull();
+      for (const g of [reader, other]) await expect(purge(g)).rejects.toBeInstanceOf(GrantError);
+      expect((await s.getPrediction(TG, 'mine'))?.purged).toBeUndefined();
+      expect((await s.getPrediction(other, 'theirs'))?.purged).toBeUndefined();
+      // Its own person reaches the predictions others wrote.
+      expect([...(await purge(TG)).purged].sort()).toEqual(['mine', 'theirs']);
+      // Gone, it guards nothing: what still cites it is an orphan.
+      await s.putPrediction(TG, makePrediction({ id: 'orphan', precedentIds: ['j1'] }));
+      await store.forget(TG, 'j1');
+      expect((await purge(reader)).purged).toEqual(['orphan']);
+    });
+
+    describe('a judgment another call changes meanwhile', () => {
+      const now = new Date('2026-11-16T12:00:00.000Z');
+      /** When the other call lands: after this one started. */
+      const later = new Date('2026-11-16T12:00:05.000Z');
+      const theirs = { at: later.toISOString(), by: 'grace' };
+      const calls = {
+        withdraw: (on: MemoryStore, m: Memory, by: string, at: Date) =>
+          withdrawJudgment(on, TG, m, by, at),
+        purge: (on: MemoryStore, m: Memory, by: string, at: Date) =>
+          purgeJudgment(on, TG, m, by, at),
+        confirm: (on: MemoryStore, m: Memory, by: string, at: Date) =>
+          confirmJudgment(on, TG, m, by, at),
+        forget: async (on: MemoryStore, m: Memory, _by: string, at: Date) =>
+          (await forgetMemory({ store: on, now: at }, TG, m.id)).forgotten !== null,
+      };
+      type Call = keyof typeof calls;
+
+      /** An agent's judgment, so that a person can confirm it. */
+      const recorded = async (): Promise<Memory> => {
+        const scope = localScope(undefined);
+        const input = { subject: 'A zanzibar post', verdict: 'rejected', reason: 'No zanzibar.' };
+        const deps = { store, grant: TG, scope, now, via: 'mcp' as const };
+        return (await recordJudgment({ ...input, domain: 'content', by: 'ada' }, deps)).memory;
+      };
+      /** The store, with `act` landing once: during the purge of what cites it, or before the write. */
+      const racing = (point: 'purge' | 'write', act: () => Promise<unknown>): MemoryStore => {
+        let landed = false;
+        const at = async (here: typeof point) => {
+          if (here !== point || landed) return;
+          landed = true;
+          await act();
+        };
+        const guarded = store.upsertManyIfUnchanged?.bind(store);
+        return {
+          ...store,
+          purgePredictionsCiting: async (...a) => {
+            await at('purge');
+            return store.purgePredictionsCiting!(...a);
+          },
+          upsert: async (...a) => {
+            await at('write');
+            return store.upsert(...a);
+          },
+          ...(guarded !== undefined && {
+            upsertManyIfUnchanged: async (...a: Parameters<typeof guarded>) => {
+              await at('write');
+              return guarded(...a);
+            },
+          }),
+        };
+      };
+
+      /** What the other call did is all still there, and nothing it removed is back. */
+      async function kept(other: Call, id: string): Promise<Memory | null> {
+        const m = await store.get(TG, id);
+        if (other === 'forget') expect(m).toBeNull();
+        else if (other === 'confirm') expect(m?.judgment?.confirmed).toEqual(theirs);
+        else expect(m?.judgment?.withdrawn).toEqual(theirs);
+        if (other === 'purge') expect(m?.judgment?.purged).toEqual(theirs);
+        if (other === 'purge' || other === 'forget') {
+          expect(JSON.stringify(m)).not.toMatch(/zanzibar/);
+          expect(await store.lexical(TG, 'zanzibar', 5)).toEqual([]);
+        }
+        return m;
+      }
+
+      /** What each call answers when the other one landed first. */
+      const answers: [Call, Call, boolean][] = [
+        ['withdraw', 'forget', false],
+        ['withdraw', 'purge', false],
+        ['withdraw', 'withdraw', false],
+        ['withdraw', 'confirm', true],
+        ['purge', 'forget', false],
+        ['purge', 'purge', false],
+        ['purge', 'withdraw', true],
+        ['purge', 'confirm', true],
+        ['confirm', 'forget', false],
+        ['confirm', 'purge', false],
+        ['confirm', 'withdraw', false],
+        ['confirm', 'confirm', false],
+      ];
+      for (const point of ['purge', 'write'] as const) {
+        // A confirm purges nothing.
+        const rows = answers.filter(([call]) => point === 'write' || call !== 'confirm');
+        it.each(rows)(
+          `predictions.a-%s-keeps-a-%s-that-landed-before-its-${point} (%s)`,
+          async (call, other, answer) => {
+            // A store without the guarded write compares just before it: nothing can be promised.
+            if (point === 'write' && store.upsertManyIfUnchanged === undefined) return;
+            const m = await recorded();
+            const on = racing(point, () => calls[other](store, m, 'grace', later));
+            expect(await calls[call](on, m, 'ada', now)).toBe(answer);
+            const left = await kept(other, m.id);
+            if (!answer) return;
+            // Both are on the record, in the order they happened.
+            const j = left!.judgment!;
+            expect((call === 'purge' ? j.purged : j.withdrawn)?.by).toBe('ada');
+            const { at } = (call === 'purge' ? j.purged : j.withdrawn)!;
+            expect(Date.parse(at)).toBeGreaterThan(later.getTime());
+            expect(left!.updatedAt).toBe(at);
+            expect(left!.expiredAt).toBe(j.withdrawn!.at);
+            expect(left!.validTo).toBe(j.withdrawn!.at);
+          },
+        );
+
+        it.each(['forget', 'purge', 'withdraw', 'confirm'] as const)(
+          `predictions.a-forget-that-stops-keeps-a-%s-that-landed-before-its-${point}`,
+          async (other) => {
+            if (point === 'write' && store.upsertManyIfUnchanged === undefined) return;
+            const m = await recorded();
+            const on: MemoryStore = {
+              ...racing(point, () => calls[other](store, m, 'grace', later)),
+              // It stops after it withdrew the judgment, so what it wrote stays to be seen.
+              feedback: true,
+              purgeFeedbackFor: async () => ({ removed: [], leftover: ['f1'] }),
+            };
+            const failed = await calls.forget(on, m, 'ada', now).catch((e: unknown) => e);
+            if (other !== 'forget') expect(failed).toMatchObject({ name: 'FeedbackPurgeError' });
+            await kept(other, m.id);
+          },
+        );
+      }
+
+      it.each(['withdraw', 'purge', 'confirm', 'forget'] as const)(
+        'predictions.a-%s-of-a-judgment-that-keeps-changing-is-a-conflict',
+        async (call) => {
+          if (store.upsertManyIfUnchanged === undefined) return;
+          const m = await recorded();
+          const busy: MemoryStore = {
+            ...store,
+            upsertManyIfUnchanged: async (g, writes) => {
+              const was = (await store.get(TG, m.id))!;
+              const updatedAt = new Date(Date.parse(was.updatedAt) + 1).toISOString();
+              await store.upsert(TG, { ...was, updatedAt });
+              return store.upsertManyIfUnchanged!(g, writes);
+            },
+          };
+          // Neither done nor "already": the caller can run it again.
+          await expect(calls[call](busy, m, 'ada', now)).rejects.toMatchObject({
+            name: 'PredictionError',
+            kind: 'conflict',
+          });
+          expect((await store.get(TG, m.id))?.judgment).toEqual(m.judgment);
+          expect(await calls[call](store, m, 'ada', now)).toBe(true);
+        },
+      );
+    });
+
     it('predictions.prune-and-count-pending', async () => {
       const theirs = { orgId: 'other', customerId: 'c', agentId: 'a' };
       const resolution = {
@@ -2785,6 +2965,56 @@ export function predictionsConformance(name: string, make: () => Promise<MemoryS
         ),
       );
       expect(more.filter((w) => w === true)).toHaveLength(1);
+    });
+
+    it('predictions.a-new-one-citing-a-withdrawn-or-missing-judgment-is-refused', async () => {
+      const judgment = {
+        subject: { summary: 'Post claims a cure' },
+        verdict: 'rejected',
+        verdicts: ['approved', 'rejected'],
+        reason: 'No cited source.',
+        criteria: [],
+        domain: 'content',
+        by: 'ada',
+        decidedAt: '2026-01-01T00:00:00.000Z',
+        via: 'cli' as const,
+      };
+      const recorded = (id: string, over = {}) =>
+        makeMemory({
+          id,
+          scope: localScope(undefined),
+          type: 'judgment',
+          judgment: { ...judgment, ...over },
+        });
+      await store.upsert(TG, recorded('stands'));
+      await store.upsert(
+        TG,
+        recorded('withdrawn', { withdrawn: { at: '2026-02-01T00:00:00.000Z', by: 'ada' } }),
+      );
+      await store.upsert(TG, makeMemory({ id: 'no-judgment', scope: localScope(undefined) }));
+      const put = (id: string, precedentIds: string[]) =>
+        s.putPrediction(
+          TG,
+          makePrediction({ id, precedentIds }),
+          { revision: null },
+          { citedStand: true },
+        );
+      expect(await put('none', [])).toBe(true);
+      expect(await put('one', ['stands'])).toBe(true);
+      for (const gone of ['withdrawn', 'missing', 'no-judgment']) {
+        expect(await put(gone, ['stands', gone]), gone).toBe(false);
+        expect(await s.getPrediction(TG, gone)).toBeNull();
+      }
+      // Only a new one: a record that is there already is still resolved and purged.
+      await s.putPrediction(TG, makePrediction({ id: 'old', precedentIds: ['withdrawn'] }));
+      expect(
+        await s.putPrediction(
+          TG,
+          makePrediction({ id: 'old', precedentIds: ['withdrawn'], revision: 1 }),
+          { revision: 0 },
+          { citedStand: true },
+        ),
+      ).toBe(true);
     });
 
     it('predictions.are-not-memories', async () => {

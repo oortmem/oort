@@ -2,6 +2,7 @@ import {
   VERSION,
   activation,
   isLabelOrigin,
+  judgmentVerdicts,
   normaliseJudgment,
   truncateUtf8,
   type Memory,
@@ -634,8 +635,10 @@ export function cloudRecordView(raw: unknown): RecordJudgmentView {
 export async function applyJudgments(
   ctx: Ctx,
   item: JudgeItem,
-  o: JudgeOptions,
+  { verdicts, ...o }: JudgeOptions,
 ): Promise<JudgeResult> {
+  // Checked, not sent: they are for a kept prediction, and Oort Cloud keeps none.
+  judgmentVerdicts(verdicts);
   return cloudJudgeResult(
     await clientOf(ctx).applyJudgments({
       item: {

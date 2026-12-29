@@ -530,6 +530,15 @@ class ResolveResult:
     #: (``not-writable``, it stays unconfirmed) or confirmed by a person (``confirmed``).
     agent_judgment_kept: Optional[str] = None
     agent_judgment_kept_reason: Optional[str] = None
+    #: False when this is the same resolve sent again: nothing was written, and this is the first
+    #: answer, its ``judgment.outcome`` now ``unchanged``. None from an Oort that does not say.
+    changed: Optional[bool] = None
+    #: A judgment was recorded for this decision, by this call or by the one it repeats. An
+    #: agent's waits for a person to confirm it before judging uses it.
+    recorded: Optional[bool] = None
+    #: With ``recorded`` False: ``agreed`` (the predicted verdict, with a reason or without) or
+    #: ``no-reason``.
+    not_recorded: Optional[str] = None
 
 
 @dataclass(**_FROZEN)

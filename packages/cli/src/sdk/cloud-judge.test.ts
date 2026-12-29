@@ -162,11 +162,18 @@ describe('judgments in cloud mode', () => {
     await seedFakeJudgment(c, { ...input, subject: 'Post claims a cure', via: 'mcp' }, at);
     const r = await oort.judge.apply(
       { summary: 'Post claims a secret cure', domain: 'content' },
-      { limit: 3 },
+      // `verdicts` is for a kept prediction, so it is not sent: the service would refuse it.
+      { limit: 3, verdicts: ['approved', 'rejected', 'escalate'] },
     );
     expect(r.precedents.every((p) => !p.agentRecorded)).toBe(true);
     expect(r.agentRecordedExcluded).toBe(1);
     expect(r).not.toHaveProperty('predictionId');
+    // Not used is not unchecked: a set that is wrong here is wrong before the request.
+    const sent = c.seen.length;
+    await expect(
+      oort.judge.apply({ summary: 'Post' }, { verdicts: ['approved'] }),
+    ).rejects.toMatchObject({ code: 'usage', reason: 'invalid-argument' });
+    expect(c.seen).toHaveLength(sent);
     // Predictions stay local: nothing a cloud handle could resolve.
     await expect(oort.judge.listPredictions()).rejects.toMatchObject({ reason: 'local-only' });
     await oort.close();

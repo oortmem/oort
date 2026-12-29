@@ -81,7 +81,7 @@ export async function findLocal(ctx: Ctx, ref: string): Promise<Memory> {
 }
 
 /** Refuses a change the grant cannot make (a Planet memory, for an agent whose home is its Star). */
-function writable(ctx: Ctx, m: Memory): void {
+export function writable(ctx: Ctx, m: Memory): void {
   if (!grantWrites(ctx.principal.grant, m)) {
     throw new OortRefusedError(
       'This agent keeps its memories in its own Star: it reads the Planet but cannot change it.',
