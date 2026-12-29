@@ -245,7 +245,19 @@ function toolResultSummary(b: Block): string {
   return `result: ${scrubThenCut(resultText(b['content']), TOOL_RESULT_CHARS)}`;
 }
 
-/** A row that is conversation: a user or assistant message on the main chain, not injected. */
+/**
+ * Whether an injected row is a message from somebody else, such as a subagent's report: Claude Code
+ * says who sent it (`origin`, `peer` for a subagent), which it does not for a caveat, a skill body
+ * or a summary. Nobody typed it, and what Claude says next answers it. Older versions of Claude Code
+ * have no `origin`: there a report is skipped like the other injected rows.
+ */
+function isReport(row: Row): boolean {
+  if (row['type'] !== 'user' || row['isMeta'] !== true) return false;
+  const kind = (row['origin'] as Row | null | undefined)?.['kind'];
+  return typeof kind === 'string' && kind !== 'human';
+}
+
+/** A row that is conversation: a user or assistant message on the main chain, or a report to it. */
 function messageRow(line: string): Row | undefined {
   if (!MESSAGE_ROW.test(line)) return undefined;
   let r: unknown;
@@ -260,7 +272,7 @@ function messageRow(line: string): Row | undefined {
   if (row['isSidechain'] === true) return undefined;
   // Injected rows: caveats, skill bodies, compaction summaries, synthetic API errors.
   if (
-    row['isMeta'] === true ||
+    (row['isMeta'] === true && !isReport(row)) ||
     row['isCompactSummary'] === true ||
     row['isVisibleInTranscriptOnly'] === true ||
     row['isApiErrorMessage'] === true
@@ -288,7 +300,7 @@ export interface MessageRow {
   sessionId: string;
   cwd: string;
   text: string;
-  /** Whether the row had any text before harness blocks were stripped. */
+  /** Whether the row had any text before harness blocks were stripped, or is a report. */
   hadText: boolean;
   /** `tool_use` summaries. */
   summaries: string[];
@@ -323,7 +335,8 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
     }
   }
   const raw = texts.filter((t) => t.length > 0).join('\n');
-  const text = stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
+  const report = isReport(row);
+  const text = report ? '' : stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
   return {
     role,
     uuid: row['uuid'] as string,
@@ -332,7 +345,7 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
     sessionId: str(row['sessionId']) ?? '',
     cwd: str(row['cwd']) ?? '',
     text: text.length < raw.length ? copy(text) : text,
-    hadText: raw.length > 0,
+    hadText: raw.length > 0 || report,
     summaries,
     results,
     offset,
@@ -363,8 +376,9 @@ export interface MergedTurns {
  *   turn's summaries as `"result: <first 200 chars>"`; mixed rows contribute
  *   their results to the previous turn and their text to a new user turn;
  * - `HARNESS_TAGS` blocks and `<oort-memory>` are stripped from user text, and
- *   `<oort-memory>` from assistant text; a user row holding only harness output
- *   becomes a user turn with empty text, so the reply to it is a turn of its own.
+ *   `<oort-memory>` from assistant text; a user row holding only harness output,
+ *   or a subagent's report, becomes a user turn with empty text, so the reply to
+ *   it is a turn of its own.
  */
 export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
   const turns: DetailedTurn[] = [];
@@ -375,8 +389,8 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
       if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
-      // A row of only harness output becomes an empty user turn: what Claude says
-      // next answers the harness, not the previous prompt.
+      // A row of only harness output, or a report, becomes an empty user turn: what Claude
+      // says next answers that, not the previous prompt.
       if (
         cut < 0 &&
         prev?.turn.role === 'assistant' &&
@@ -464,8 +478,9 @@ function nearestKnownTimestamps(turns: Turn[]): string[] {
  * Consecutive user turns (an interrupted prompt and its retry) are joined; an
  * assistant turn without a user turn before it, and a trailing unanswered user
  * turn, yield nothing. A reply to harness-only rows (a background task report,
- * say) is observed with `userText: ""`: no text is invented for the user. When
- * both sides are empty after stripping, the pair yields nothing.
+ * say) or to a subagent's report is observed with `userText: ""`: no text is
+ * invented for the user. When both sides are empty after stripping, the pair
+ * yields nothing.
  */
 export function pairTurns(turns: Turn[]): PairedObservation[] {
   const at = nearestKnownTimestamps(turns);
