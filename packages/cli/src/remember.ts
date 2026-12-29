@@ -59,6 +59,7 @@ export async function rememberFacts(
     | 'write'
     | 'unavailable'
     | 'keyStore'
+    | 'routes'
   >,
   facts: readonly string[],
   opts: {

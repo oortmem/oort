@@ -43,7 +43,7 @@ const USAGE = `usage: pnpm eval decisions run --decider jev|drex [--model <id>] 
        pnpm eval decisions split <pool.jsonl>...           writes both gate sets from labelled turns
 
 Sends the synthetic rows in eval/decisions/ to the vendor. The key comes from the environment
-(TYPESAFE_API_KEY) or, on macOS, from the Keychain item the CLI uses.`;
+(TYPESAFE_API_KEY, NACE_API_KEY) or, on macOS, from the Keychain item the CLI uses.`;
 
 const SETS = ['rows', 'gate-tuning', 'gate-test'] as const;
 type RowSet = (typeof SETS)[number];

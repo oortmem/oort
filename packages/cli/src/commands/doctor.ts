@@ -14,6 +14,8 @@ import {
   localGrant,
   principalGrant,
   readAgents,
+  DECIDE_VENDORS,
+  isDecideProvider,
   resolveConfig,
   resolveHome,
 } from '@oortmem/core';
@@ -31,8 +33,11 @@ import { HOSTS, HOST_LABEL, detectHosts, inspectHost, type HostStatus } from '..
 import {
   ROLES,
   ROLE_VENDOR,
+  decideRoute,
+  decideProviderOf,
   keyLookup,
   routeFor,
+  unusedNaceKey,
   type AdapterRole,
   type KeyOrigin,
 } from '../credentials.js';
@@ -47,6 +52,7 @@ import { emit, jsonMode } from '../output.js';
 import { uiFor, type Ui } from '../ui.js';
 import {
   Refusal,
+  configFile,
   echo,
   fixForRoles,
   shellWord as sh,
@@ -61,7 +67,7 @@ import { VERSION } from '@oortmem/core';
 import { hookBinaryOf, hookCommandPath, settingsFile, unstableCopy } from './install.js';
 
 export { unstableCopy };
-import { hookTrouble } from '../hook-notice.js';
+import { heldQueue, hookTrouble } from '../hook-notice.js';
 import { binPath } from '../io.js';
 import { compareVersions } from '../serve-protocol.js';
 import { availableUpdate, noticeText, readUpdateCache, updateCheckOff } from '../update-check.js';
@@ -215,6 +221,9 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
   } catch {
     config = undefined; // the store check reports an invalid config
   }
+  const named = config?.decide.provider ?? 'jev';
+  const deciding = await decideRoute(decideProviderOf(named), lookup);
+  const decider = DECIDE_VENDORS[deciding.decider];
   const checks: Check[] = [];
   let relayed = false;
   for (const role of ROLES) {
@@ -222,7 +231,17 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       checks.push(await localModelCheck(role, config));
       continue;
     }
-    const r = await routeFor(role, lookup);
+    if (role === 'decide' && !isDecideProvider(named)) {
+      checks.push({
+        group: 'keys',
+        name: role,
+        status: 'fail',
+        detail: `decide.provider ${echo(named)} is not one this version knows, so nothing new is saved`,
+        fix: `set decide.provider to "jev" or "drex" in ${configFile(env)}`,
+      });
+      continue;
+    }
+    const r = await routeFor(role, lookup, deciding.decider);
     const where = (source: KeyOrigin, provider: string): string =>
       source === 'explicit'
         ? 'given in code'
@@ -243,10 +262,10 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
         group: 'keys',
         name: role,
         status: 'warn',
-        detail: `no ${r.provider} key and no Oort key, so ${ROLE_NEED[role]}`,
+        detail: `no ${r.provider} key${r.provider === 'nace' ? '' : ' and no Oort key'}, so ${ROLE_NEED[role]}`,
         // The shared remedy: local models first (embed and rerank), never `export KEY=...`.
-        fix: keyRemedy({ roles: [role], keyStore: ctx.keychain.supported, code: false }),
-        ...withCommand(fixForRoles([role], ctx.keychain.supported)),
+        fix: keyRemedy({ roles: [role], keyStore: ctx.keychain.supported, code: false, decider }),
+        ...withCommand(fixForRoles([role], ctx.keychain.supported, decider)),
       });
       continue;
     }
@@ -268,6 +287,17 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       name: role,
       status: 'ok',
       detail: `Oort Pro (${where(r.source, 'oort')}), through the relay`,
+    });
+  }
+  const unused = isDecideProvider(named)
+    ? await unusedNaceKey(deciding, lookup, configFile(env))
+    : undefined;
+  if (unused !== undefined) {
+    checks.push({
+      group: 'keys',
+      name: 'nace',
+      status: deciding.via === 'none' ? 'warn' : 'info',
+      detail: unused,
     });
   }
   if (ctx.keychain.kind === 'file') {
@@ -1663,17 +1693,34 @@ export async function doctorCommand(
 function hookRunChecks(ctx: Ctx): Check[] {
   const home = resolveHome(ctx.io.env);
   const trouble = hookTrouble(home, Date.now(), readCloudSettings(home).store === 'cloud');
-  if (trouble === undefined) return [];
-  return [
-    {
+  const held = heldQueue(home);
+  const checks: Check[] = [];
+  // One cause, one row: a queue held for over a day is trouble too, and its own row says more.
+  if (trouble !== undefined && !(held && trouble.text.endsWith(` because ${held.because}`))) {
+    checks.push({
       group: 'hooks',
       name: 'hook runs',
       status: 'warn',
       detail: `${trouble.text}; ~/.oort/logs/hooks.log has every run. This goes once a later run works`,
       ...(trouble.storeNewer === true && { fix: updateCommand(ctx) }),
       ...(trouble.fix !== undefined && { fix: trouble.fix }),
-    },
-  ];
+    });
+  }
+  if (held !== undefined) {
+    const since = held.since.toISOString().slice(0, 16).replace('T', ' ');
+    checks.push({
+      group: 'hooks',
+      name: 'queue',
+      status: 'warn',
+      detail: `turns have been waiting to be saved since ${since} UTC because ${held.because}; Oort tries again after the next Claude Code turn`,
+      // Where the next step is this command, there is nothing to do but wait.
+      ...(!held.next.endsWith('oort doctor') && {
+        fix: held.next,
+        ...withCommand(/ run: (.+)$/.exec(held.next)?.[1]),
+      }),
+    });
+  }
+  return checks;
 }
 
 /**

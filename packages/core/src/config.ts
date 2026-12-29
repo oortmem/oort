@@ -20,6 +20,10 @@ const rerank = z
   })
   .default({ provider: 'voyage', model: 'rerank-3-lite', topK: 10 });
 
+/**
+ * Who answers the save decisions: `jev` or `drex`. Read from the home config only: a repository's
+ * `oort.config.json` cannot choose which company receives your text.
+ */
 const decide = z.strictObject({ provider: z.string().default('jev') }).default({ provider: 'jev' });
 
 const writer = z
@@ -302,7 +306,7 @@ export type ResolvedConfig = OortConfig & {
    * Keys a project's `oort.config.json` set that only the home config may set (`serve`: a
    * repository must not start processes on this machine; `judge`: nor name experts; `updates`:
    * the update check is your preference; `store`: one store per home; `feedback`: how much your
-   * own feedback weighs; `recall.adaptiveStop` and
+   * own feedback weighs; `decide`: which company your text goes to; `recall.adaptiveStop` and
    * `recall.sufficientAt`: a model call on your recalled text; `recall.links` and
    * `recall.userLinks`: which links bring memories into a prompt). Ignored;
    * absent when there are none.
@@ -317,7 +321,15 @@ const HOME_ONLY_KEYS: ReadonlySet<string> = new Set([
   'updates',
   'store',
   'feedback',
+  'decide',
 ]);
+
+/**
+ * A project file that names Jev is dropped without a report: Jev was the only value `decide` took
+ * before Drex, so old project files hold it and nothing about them changed.
+ */
+const reported = (key: string, value: unknown): boolean =>
+  key !== 'decide' || ((value as { provider?: unknown } | null)?.provider ?? 'jev') !== 'jev';
 
 /**
  * Keys inside a section that only the home config may set, though the rest of the section may
@@ -416,7 +428,8 @@ export function resolveConfig(
   const sources: Record<string, ConfigSource> = {};
   const ignored: string[] = [];
   for (const key of CONFIG_KEYS) {
-    if (key in projectRaw && HOME_ONLY_KEYS.has(key)) ignored.push(key);
+    if (key in projectRaw && HOME_ONLY_KEYS.has(key) && reported(key, projectRaw[key]))
+      ignored.push(key);
     if (key in projectRaw && !HOME_ONLY_KEYS.has(key)) {
       merged[key] = projectRaw[key];
       sources[key] = 'project';

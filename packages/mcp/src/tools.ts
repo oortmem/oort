@@ -373,6 +373,10 @@ export interface ToolDefinition {
   annotations: ToolAnnotations;
 }
 
+/** The `judge` tool's description, naming the company that receives the item and the reasons. */
+export const judgeDescription = (company: string): string =>
+  `Predict an expert's verdict on a new item from their judgments, with probability and cited precedents, or say it needs the expert. Sends the item and reasons to ${company}.`;
+
 /** Name, title, description and annotations of every tool, in TOOL_NAMES order. */
 export const TOOLS: readonly ToolDefinition[] = [
   {
@@ -470,9 +474,8 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'judge',
     title: "Apply an expert's judgments",
-    description:
-      "Predict an expert's verdict on a new item from their judgments, with probability and cited precedents, or say it needs the expert. Sends the item and reasons to TypeSafe.",
-    // Sends the item and the precedents' reasons to TypeSafe for the prediction, and writes the
+    description: judgeDescription('TypeSafe'),
+    // Sends the item and the precedents' reasons to that company for the prediction, and writes the
     // prediction record a later resolve_prediction closes. It changes no memory.
     annotations: {
       title: "Apply an expert's judgments",

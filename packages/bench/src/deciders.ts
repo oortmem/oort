@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import * as os from 'node:os';
-import type { DecisionController } from '@oortmem/core';
+import { DECIDE_VENDORS, type DecisionController } from '@oortmem/core';
 
 /** A decision model the eval can ask, and what its saved runs say about how it was asked. */
 export interface Decider {
@@ -16,20 +16,21 @@ export interface Decider {
   open(o: { apiKey: string; model: string; fetch: typeof fetch }): Promise<DecisionController>;
 }
 
-/** `null`: named, not built yet. Its client is a DecisionController added here. */
-export const DECIDERS: Record<'jev' | 'drex', Decider | null> = {
+const adapterPackage = () =>
+  JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.resolve('@oortmem/decide-jev')), 'utf8'),
+  ) as { version: string; dependencies: Record<string, string> };
+
+const DREX = DECIDE_VENDORS.drex;
+
+export const DECIDERS: Record<'jev' | 'drex', Decider> = {
   jev: {
     vendor: 'TypeSafe',
     keyEnv: 'TYPESAFE_API_KEY',
     keychainItem: 'oort.typesafe',
     defaultModel: 'jev-latest',
     client() {
-      const pkg = JSON.parse(
-        readFileSync(
-          new URL('../package.json', import.meta.resolve('@oortmem/decide-jev')),
-          'utf8',
-        ),
-      ) as { version: string; dependencies: Record<string, string> };
+      const pkg = adapterPackage();
       return {
         adapter: `@oortmem/decide-jev ${pkg.version}`,
         sdk: `@typesafe-ai/sdk ${pkg.dependencies['@typesafe-ai/sdk']}`,
@@ -38,18 +39,24 @@ export const DECIDERS: Record<'jev' | 'drex', Decider | null> = {
     },
     open: async (o) => (await import('@oortmem/decide-jev')).jevDecider(o),
   },
-  drex: null,
+  drex: {
+    vendor: DREX.company,
+    keyEnv: DREX.envVar,
+    keychainItem: `oort.${DREX.key}`,
+    defaultModel: DREX.transport.model,
+    client: () => ({
+      adapter: `@oortmem/decide-jev ${adapterPackage().version}`,
+      sdk: 'none: fetch',
+      settings: `${DREX.transport.timeoutMs / 1000} s for the whole call, 1 retry`,
+    }),
+    open: async (o) => (await import('@oortmem/decide-jev')).drexDecider(o),
+  },
 };
 
 export function deciderNamed(name: string): Decider {
   if (!Object.hasOwn(DECIDERS, name))
     throw new Error(`--decider: ${name} is not one of ${Object.keys(DECIDERS).join(', ')}`);
-  const d = DECIDERS[name as keyof typeof DECIDERS];
-  if (d === null)
-    throw new Error(
-      `--decider ${name}: no client in this build; add it to packages/bench/src/deciders.ts`,
-    );
-  return d;
+  return DECIDERS[name as keyof typeof DECIDERS];
 }
 
 export type Exec = (file: string, args: string[]) => Promise<string>;

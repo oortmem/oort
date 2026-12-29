@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -115,6 +116,24 @@ describe('oort login', () => {
     expect(r.io.stdout + r.io.stderr).not.toContain(s.minted);
     expect(r.io.stdout + r.io.stderr).not.toContain((s.minted ?? '').slice(0, 12));
     expect(r.sleeps).toEqual([2000, 2000]);
+  });
+
+  it('login.does-not-move-decisions-from-drex-and-says-so (CON-216)', async () => {
+    const signIn = async (config: unknown) => {
+      const home = tmpdir();
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
+      return login(await site({ approveAtPoll: 1 }), {
+        keychain: memoryKeychain().kc,
+        env: { NACE_API_KEY: 'fake-nace-key', OORT_HOME: home },
+      });
+    };
+    const drex = await signIn({ decide: { provider: 'drex' } });
+    expect(drex.code).toBe(0);
+    expect(drex.io.stdout).toMatch(/relay +embed, rerank, write$/m);
+    expect(drex.io.stdout).toContain('Decisions stay with Drex and your own Nace.AI key');
+    expect(drex.io.stdout).not.toContain('fake-nace-key');
+    // A key in the environment never decided, so signing in moves nothing.
+    expect((await signIn({})).io.stdout).not.toMatch(/nace|drex/i);
   });
 
   it('login.the-secret-never-leaves-in-a-url-or-on-screen-and-only-its-hash-starts-the-session', async () => {

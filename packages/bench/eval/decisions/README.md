@@ -13,7 +13,8 @@ model may replace another.
 | `LABELS.md`         | The rule every label follows                                                         |
 | `results/`          | Saved answers of the models that were asked                                          |
 
-Results so far are in `../../baselines/2026-12-28-decisions-jev.md`.
+Results so far are in `../../baselines/2026-12-28-decisions-jev.md` and
+`../../baselines/2026-12-28-decisions-drex.md`.
 
 ## Run it
 
@@ -23,9 +24,10 @@ pnpm eval decisions report jev.jsonl                             # the tables ag
 pnpm eval decisions compare packages/bench/eval/decisions/results/jev-1.14.0.jsonl other.jsonl
 ```
 
-The key comes from `TYPESAFE_API_KEY` or, on macOS, from the Keychain item the CLI uses. A saved
-file holds answers, not scores, so a corrected label rescores it. `report` and `compare` refuse a
-file when a question has changed since, or when a row is missing, repeated or unknown in any run.
+The key comes from `TYPESAFE_API_KEY` (Jev) or `NACE_API_KEY` (Drex) or, on macOS, from the Keychain
+item the CLI uses. A saved file holds answers, not scores, so a corrected label rescores it.
+`report` and `compare` refuse a file when a question has changed since, or when a row is missing,
+repeated or unknown in any run.
 
 A gate threshold has its own commands ([the rule](#choosing-a-gate-threshold)):
 
