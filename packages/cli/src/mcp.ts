@@ -24,6 +24,7 @@ import {
   forgetMemory,
   isAgentVia,
   isCurrent,
+  isJudgment,
   judge,
   normaliseJudgment,
   recordJudgment,
@@ -394,6 +395,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
 
     async forget({ id }) {
       const m = await findMemory(w.store, filter, id);
+      refuseJudgment(m);
       // The later memories that restate it are rewritten to their current fact (CON-144).
       const r = await forgetMemory(
         {
@@ -415,6 +417,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
 
     async pin({ id, pinned }) {
       const m = await findMemory(w.store, filter, id);
+      refuseJudgment(m);
       if (m.pinned === pinned) return { id: m.id, pinned, changed: false };
       await w.store.upsert(writeGrantFor(w, m), { ...m, pinned, updatedAt: now().toISOString() });
       return { id: m.id, pinned, changed: true };
@@ -624,8 +627,8 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
       // The whole id, never a prefix: an agent cannot reach a prediction by guessing.
       const p = await asToolError(() => getPrediction(w.store, grant, i.prediction_id));
       const day = now().toISOString().slice(0, 10);
-      // A slot only for a resolve that will record a judgment.
-      const slot = resolveRecordsJudgment(p, i);
+      // A slot only for a resolve that will record a judgment, so none for one sent again.
+      const slot = p.resolution === undefined && resolveRecordsJudgment(p, i);
       if (slot) await reserveMcpJudgment(w.config.home, day);
       let wrote = false;
       try {
@@ -652,17 +655,25 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
         );
         wrote = r.judgment !== undefined && r.judgment.outcome !== 'unchanged';
         const short = p.id.slice(0, 8);
+        // Only one sent again can have been confirmed since.
+        const confirmed = r.prediction.resolution?.confirmed !== undefined;
+        const until =
+          `the live evaluation leaves it out until a person runs \`oort judge confirm ${short}\`.` +
+          (r.judgment !== undefined
+            ? ' The reason was recorded as a judgment, also unconfirmed; judging leaves it out until then.'
+            : '');
         return {
           prediction_id: p.id,
           verdict: r.prediction.resolution?.verdict,
           agrees: r.agrees,
-          status: 'agent-recorded, unconfirmed',
+          changed: r.changed,
+          status: `agent-recorded, ${confirmed ? 'confirmed by a person' : 'unconfirmed'}`,
+          recorded: r.recorded,
+          ...(r.notRecorded !== undefined && { not_recorded: r.notRecorded }),
           ...(r.judgment !== undefined && { judgment_id: r.judgment.memory.id }),
-          note:
-            `Saved as agent-recorded and unconfirmed: the live evaluation leaves it out until a person runs \`oort judge confirm ${short}\`.` +
-            (r.judgment !== undefined
-              ? ' The reason was recorded as a judgment, also unconfirmed; judging leaves it out until then.'
-              : ''),
+          note: r.changed
+            ? `Saved as agent-recorded and unconfirmed: ${until}`
+            : `Already recorded like this; nothing changed. ${confirmed ? 'A person confirmed it.' : `Unconfirmed: ${until}`}`,
         };
       } finally {
         if (slot && !wrote) await refundMcpJudgment(w.config.home, day);
@@ -778,6 +789,14 @@ function judgeOutput(r: JudgeResult, company: string): Record<string, unknown> {
           : 'Not kept as a prediction: it could not be saved. The answer is the same.',
     }),
   };
+}
+
+/** Over MCP the caller is always an agent, and only a person changes or removes a judgment. */
+function refuseJudgment(m: Memory): void {
+  if (!isJudgment(m)) return;
+  throw new MemoryToolError(
+    `This memory is a judgment: only a person changes or removes it. Nothing was changed. Ask them to run \`oort judge withdraw ${m.id}\` to take it back, or \`oort forget ${m.id}\` to delete it.`,
+  );
 }
 
 /** The `forget` tool's note for later memories left as they were (CON-144; Oort Cloud's, CON-161). */

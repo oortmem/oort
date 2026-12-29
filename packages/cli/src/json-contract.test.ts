@@ -862,8 +862,16 @@ describe('oort.v1: judgment memory', () => {
       'judge resolve',
     );
     expect(r).toHaveProperty('agrees');
+    expect(r).toMatchObject({ changed: true, recorded: false });
+    expect(r).toHaveProperty('notRecorded');
+    expect(
+      ok(
+        await run(['judge', 'resolve', id, '--verdict', 'rejected', '--by', 'ada', '--json']),
+        'judge resolve',
+      ),
+    ).toEqual({ ...r, changed: false });
     bad(
-      await run(['judge', 'resolve', id, '--verdict', 'rejected', '--by', 'ada', '--json']),
+      await run(['judge', 'resolve', id, '--verdict', 'approved', '--by', 'ada', '--json']),
       'judge resolve',
       'refused',
     );
