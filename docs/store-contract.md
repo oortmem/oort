@@ -207,7 +207,16 @@ rejects it, and every store rejects it at run time with a `TypeError`.
 - **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still
   has the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the
   others (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a
-  rewrite never overwrites a change made while the writer answered.
+  rewrite never overwrites a change made while the writer answered, and `observe` for a turn saved
+  late.
+- **`upsertAllIfUnchanged`** (optional, CON-231): `upsertMany` for a list that can hold new
+  memories, only while every record it was computed from still has the `updatedAt` and `tier` it was
+  read with. Returns `true` when the list was written, and `false` with nothing written when one
+  record changed, is gone or is outside the grant. The check and the writes are one transaction: a
+  check in an earlier one lets a forget by another process land in between, and the write then
+  brings the memory back. `observe` uses it for every change to a stored memory. Without it a change
+  to one memory goes through `upsertManyIfUnchanged`, and a change to several is compared just
+  before `upsertMany`, which leaves that short gap.
 
 ## Links
 

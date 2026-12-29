@@ -443,8 +443,9 @@ export interface MemoryStore {
    * when one record does not match, is gone or is outside `grant.write`. `ms` can hold memories
    * that are new. The check and the writes are one transaction, so no write of another process
    * comes between them.
-   * Optional; `observe` uses it, so a save never undoes a forget or another save. Without it the
-   * records are compared just before `upsertMany`, and a write that lands between the two is undone.
+   * Optional; `observe` uses it, so a save never undoes a forget or another save. Without it, and
+   * for one memory without `upsertManyIfUnchanged`, the records are compared just before
+   * `upsertMany`, and a write that lands between the two is undone.
    */
   upsertAllIfUnchanged?(
     grant: Grant,
