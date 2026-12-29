@@ -613,8 +613,13 @@ function correctedValidity(
   const took = own.validTo === undefined && ends.has(m.validTo);
   const isStated = took || (m.validTo !== null && m.validTo === own.validTo);
   let until = isSuperseded(m) && !isStated ? null : m.validTo;
-  // One with a start of its own does not end with the prior, which a forget can end (`staysEnded`).
-  if (took) until = isOwnStart ? end : (ends.get(m.validTo) ?? null);
+  if (took && !isOwnStart) until = ends.get(m.validTo) ?? null;
+  else if (took) {
+    // One with a start of its own does not end with the prior, which a forget can end
+    // (`staysEnded`), nor at an end from before that start that only the prior's new text sets.
+    const isNew = end !== null && end !== m.validTo;
+    until = isNew && Date.parse(end) <= Date.parse(start) ? null : end;
+  }
   return asItHeld(m, between(m, start, until, closedAt(m, isStated, next)), end, now);
 }
 

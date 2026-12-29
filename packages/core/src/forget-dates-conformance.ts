@@ -20,7 +20,7 @@ import { isCurrent, type Memory } from './model.js';
 import { observe } from './observe.js';
 import { localScope } from './scope.js';
 import { TG, vec } from './store-conformance.js';
-import { carriedInterval, intervalDecision } from './temporal.js';
+import { carriedInterval, intervalDecision, startBefore } from './temporal.js';
 
 type Action = 'ADD' | 'REFINE' | 'SUPERSEDE' | 'CORRECT';
 const MINUTE = 60_000;
@@ -736,6 +736,35 @@ export function forgetDatesConformance(
         expect(validity(await s.get(c))).toEqual(was);
       });
 
+      it('forget-dates.a-correction-keeps-its-start-when-a-rewrite-shows-an-end-long-past', async () => {
+        const s = await story();
+        // Two ends in one text set none; the new text has one, before the correction starts.
+        const text = 'The freeze, planned until 2026-09-14, blocks hotfixes until 2026-09-28.';
+        const next = 'The freeze blocks hotfixes until 2026-09-28.';
+        const a = await s.say('The freeze starts on 2026-09-14.', A);
+        const b = await s.say(text, SAID, 'SUPERSEDE', a);
+        const c = await s.say('Correction: it blocks merges since October 20.', C, 'CORRECT', b);
+        const was = validity(await s.get(c));
+        expect(was).toEqual(['2026-10-20T00:00:00.000Z', null]);
+        const r = await s.forget(a, AHEAD, { [text]: next });
+        expect(r.rewritten).toEqual([{ id: b, text: next }]);
+        expect(validity(await s.get(c))).toEqual(was);
+      });
+
+      it('forget-dates.a-waiting-correction-keeps-its-start-when-a-rewrite-shows-an-end', async () => {
+        const s = await story();
+        const text = 'The freeze, still starting 2026-12-05, blocks hotfixes until 2026-10-20.';
+        const next = 'The freeze blocks hotfixes until 2026-10-20.';
+        const a = await s.say('The freeze is starting 2026-12-05.', A);
+        const b = await s.say(text, SAID, 'CORRECT', a);
+        const c = await s.say('Correction: it is starting 2026-12-10.', C, 'CORRECT', b);
+        const was = validity(await s.get(c));
+        expect(was).toEqual(['2026-12-10T00:00:00.000Z', null]);
+        const r = await s.forget(a, AHEAD, { [text]: next });
+        expect(r.rewritten).toEqual([{ id: b, text: next }]);
+        expect(validity(await s.get(c))).toEqual(was);
+      });
+
       it('forget-dates.an-end-it-states-itself-that-is-also-the-forgotten-one-stays', async () => {
         const s = await story();
         const a = await s.say(FREEZE.first, A);
@@ -1025,14 +1054,15 @@ export function forgetDatesConformance(
 
             const own = carriedInterval(m.source.decisions);
             // The dates it can have taken: those of the forgotten one and of any other that
-            // changed, now or stated before a refine.
+            // changed, now or stated before a refine, or the day before one that was an end.
             const others = after.filter((x) => x.id !== m.id && isRedated(x));
             const taken = [target, ...others.map((x) => x.id)]
               .map((id) => was.get(id)!)
               .flatMap((x) => [
                 ...validity(x),
                 ...x.source.decisions.flatMap((d) => Object.values(carriedInterval([d]))),
-              ]);
+              ])
+              .flatMap((d) => (d === null ? [d] : [d, startBefore(d, d)]));
             // One that did not hold and would now, by its own dates alone, is kept ended.
             const t = forgetAt.getTime();
             const from = own.validFrom === undefined ? textSaidAt(m) : Date.parse(own.validFrom);
@@ -1044,7 +1074,8 @@ export function forgetDatesConformance(
                 expect([bound, m[bound]], told(m)).toEqual([bound, own[bound]]);
               }
               // One that restates nothing changes only where the date came from another.
-              if (!isRewritten(m) && m[bound] !== old[bound]) {
+              const isEnded = isHeldBack && bound === 'validTo';
+              if (!isRewritten(m) && !isEnded && m[bound] !== old[bound]) {
                 expect(taken, `${bound}\n${told(m)}`).toContain(old[bound]);
               }
             }
