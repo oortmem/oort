@@ -204,12 +204,10 @@ rejects it, and every store rejects it at run time with a `TypeError`.
 - Copies of the file the store made before a migration (`oort.sqlite.pre-v*`), the cold blob files
   the filesystem has freed, and any backup you took are out of its reach: `oort doctor` lists the
   migration copies.
-- **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still has
-  the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the others
-  (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a rewrite
-  never overwrites a change made while the writer answered. Withdrawing, purging and confirming a
-  judgment use it too (newer than 0.12.0), so none of them brings back a judgment forgotten
-  meanwhile, or its text.
+- **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still
+  has the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the
+  others (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a
+  rewrite never overwrites a change made while the writer answered.
 
 ## Links
 
@@ -380,9 +378,10 @@ and the memory methods never see it. It carries an address like a memory (`scope
   judgment and it is outside `grant.write` (newer than 0.12.0). For a judgment that is gone it
   purges what still cites it. It returns `{ purged, leftover }`; core fails the withdraw, purge or
   forget when `leftover` is not empty. Core calls it before it changes the judgment and once more
-  after, for a prediction that judging kept in between, and again when a failed call is repeated. A
-  forget withdraws the judgment before it deletes the row, so there is always a record to repeat it
-  on.
+  after, for a prediction that judging kept in between, and again when a failed call is repeated. It
+  makes the change through `upsertManyIfUnchanged`, so a forget or purge that lands in between is
+  not undone (newer than 0.12.0). A forget withdraws the judgment before it deletes the row, so
+  there is always a record to repeat it on.
 - `pruneExpiredPredictions(now, limit)` deletes up to `limit` unresolved records whose
   `expiresAt` is at or before `now`, at every address. Resolved records are never pruned.
   It is not limited to a grant because an expired pending prediction can no longer be resolved by anyone.
