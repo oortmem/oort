@@ -806,6 +806,28 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
     );
   });
 
+  it('observe.a-fact-with-opening-hours-is-still-recalled-a-week-later', async () => {
+    const WEEK_LATER = new Date('2026-11-11T10:00:00.000Z');
+    for (const fact of [
+      'Support hours are from 9:00 to 17:00.',
+      'The office is open Monday through Friday.',
+      'Sessions expire after 30 minutes.',
+      'The API has used v2 since March.',
+      'The deploy freeze holds from 2026-10-01 until 2026-12-01.',
+    ]) {
+      const { store, deps } = setup(gate(0.9), [rec(null, 'ADD')]);
+      const { memoryId } = await observe(obs(fact, WED), localScope(), { ...deps, ...at(WED) });
+      const r = await recall(
+        { text: fact, scope: FILTER, mode: 'current' },
+        { store, config, now: WEEK_LATER },
+      );
+      expect(
+        r.memories.map((m) => m.id),
+        fact,
+      ).toEqual([memoryId]);
+    }
+  });
+
   it('observe.starting-next-week-starts-the-fact-and-closes-the-prior-then', async () => {
     let next: ReconcileDecision[] = [rec(null, 'ADD')];
     const { store, deps } = setup(gate(0.9), () => next);
