@@ -79,6 +79,16 @@ const isAmbiguous = (r: chrono.ParsedResult): boolean => {
   return m !== null && m[1] !== m[2] && Number(m[1]) <= 12 && Number(m[2]) <= 12;
 };
 
+const ENDS_ON_TIME =
+  /(?:\b(?:to|until|till|through)|(?<!-\d{2})[-–])\s*(?:\d{1,2}(?::\d{2}){0,2}\s*(?:[ap]\.?m\.?)?|noon|midnight)(?:\s+[a-z]{3,4})?$/i;
+const STARTS_ON_TIME = /^(?:from\s+)?(?:\d{1,2}(?::\d{2}|\s*[ap]\.?m)|noon|midnight)/i;
+/**
+ * "1 December 9am to 5pm": a day, then hours that can be those of every day from then on. "9am on
+ * 1 December until 5pm" is one stretch.
+ */
+const isDayThenHours = (r: Range): boolean =>
+  r.end.isCertain('hour') && ENDS_ON_TIME.test(r.text) && !STARTS_ON_TIME.test(r.text);
+
 /** The start of the day after `c`, or of the day itself; for a month, of the month. */
 function edge(c: Components, offset: number, after: 0 | 1): number {
   const d = new Date(c.date().getTime() + offset * MIN_MS);
@@ -125,8 +135,8 @@ export interface FactInterval {
  * chose pnpm") dates an event and sets no bound.
  *
  * "From October 1 until December 1" sets both, read as one range: the one that holds at `at` when
- * no year is stated. A time of day alone ("from 9am until 5pm") sets nothing, nor does a range of
- * weekdays, which is a schedule. In doubt there is no end, since a memory that stays can be
+ * no year is stated. A time of day alone ("from 9am until 5pm") sets nothing, and after a start
+ * ("since October 1, 9am to 5pm") it is no end. A range of weekdays is a schedule and sets nothing. In doubt there is no end, since a memory that stays can be
  * corrected and one that ended is no longer seen: a range without a year that is already over, and
  * an end at or before the stated start, end nothing.
  */
@@ -159,6 +169,11 @@ export function factInterval(text: string, at: Date, offset = 0): FactInterval {
       : !SINCE.test(lead) && away(r) <= Math.min(away(back), 7 * DAY_MS);
     const pick = ahead ? r : back;
     let [first, last] = spanOf(pick, now, offset);
+    if (starts && isRange(pick) && isDayThenHours(pick)) {
+      // "From now until 5pm" ends today.
+      const today = first <= now && now < first + DAY_MS;
+      if (!today || SINCE.test(lead) || AHEAD.test(lead)) last = undefined;
+    }
     // "Since March", said in November, is not next March.
     if (SINCE.test(lead) && first > now) {
       if (noYear(pick.start)) first = addYears(first, -1, offset);

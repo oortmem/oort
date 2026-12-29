@@ -69,6 +69,34 @@ describe('factInterval: a time of day', () => {
     ).toEqual([]);
   });
 
+  it('temporal.hours-after-a-start-do-not-end-it', () => {
+    expect(
+      wrong([
+        // The hours of every day from then on, or of that day alone: the text does not say.
+        ['The desk is staffed since 1 October 2026 9am to 5pm.', ['2026-10-01', '-']],
+        ['The desk is staffed since 1 October 2026 to 5pm.', ['2026-10-01', '-']],
+        ['Since 2026-10-01, 9:00 to 17:00 are the support hours.', ['2026-10-01', '-']],
+        ['As of October 1, 9 to 5 is the schedule.', ['2026-10-01', '-']],
+        ['The desk is staffed from December 1, 9:00 to 17:00.', ['2026-12-01', '-']],
+        ['The desk is staffed from 2026-12-01 9:00-17:00 UTC.', ['2026-12-01', '-']],
+        ['The store is open from 1 December 9am until noon.', ['2026-12-01', '-']],
+        ['Backups run from 1 December 22:00 to 06:00.', ['2026-12-01', '-']],
+        ['The site is down from tomorrow 9am until 5pm.', ['2026-11-04', '-']],
+        ['Starting today, 9am to 5pm are the support hours.', ['2026-11-03', '-']],
+        ['The site is down from today 9am until 5pm.', ['2026-11-03', '2026-11-04']],
+        ['The site is down today from 9am until 5pm.', ['-', '2026-11-04']],
+        // No start word: the date is the day itself.
+        ['The site is down tomorrow until 5pm.', ['-', '2026-11-05']],
+        ['The site is down on 1 December 2026 until 5pm.', ['-', '2026-12-02']],
+        ['The site is down from 9am until 5pm on 2026-11-12.', ['2026-11-12', '2026-11-13']],
+        [
+          'The site is down from 2026-12-01 09:00 until 2026-12-01 17:00.',
+          ['2026-12-01', '2026-12-02'],
+        ],
+      ]),
+    ).toEqual([]);
+  });
+
   it('temporal.a-stretch-from-now-counts', () => {
     expect(
       wrong([

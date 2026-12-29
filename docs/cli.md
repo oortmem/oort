@@ -1763,7 +1763,8 @@ turn's UTC offset when its timestamp has one:
   one. When that one is already over, it sets no end.
 - These set nothing: a time of day ("open from 9:00 to 17:00", "until 6pm"), a range of weekdays
   ("Monday through Friday"), and a length of time that does not count from now ("expires after 30
-  minutes"). A time with its day counts as that day ("until 3pm today").
+  minutes"). A time with its day counts as that day ("until 3pm today"), but hours after a start
+  ("since October 1, 9am to 5pm") are no end.
 - A start earlier than the fact it replaces ("since October" for a fact stored in November) still
   makes the new fact current; the old one is closed at its own start.
 
