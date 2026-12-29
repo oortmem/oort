@@ -227,6 +227,35 @@ describe('oort judge resolve', () => {
     ).judgments.find((j) => j.reason === 'Labelled satire.');
     expect(made?.confirmed).toBeDefined();
   });
+  it('mcp.forget-and-pin-refuse-a-judgment-and-a-terminal-forget-still-deletes-it', async () => {
+    const h = judging();
+    await seed(h);
+    const w = await h.wire(h.cwd);
+    w.config = { ...w.config, judge: { ...w.config.judge, experts: ['ada'] } };
+    const b = localBackend({ wired: w });
+    const grant = writeGrant(w);
+    const id = await apply(h, 'Post says a vitamin cures the flu fast');
+    const cited = (await h.store.getPrediction!(grant, id))!.precedentIds;
+    const own = await b.recordJudgment!({
+      subject: 'Post says a vitamin cures sleep',
+      verdict: 'rejected',
+      reason: 'No source.',
+      domain: 'content',
+      by: 'ada',
+    });
+    const before = await h.store.list(grant, { validOnly: false });
+    for (const jid of [cited[0]!, own['id'] as string]) {
+      await expect(b.forget({ id: jid })).rejects.toThrow(`oort judge withdraw ${jid}`);
+      await expect(b.pin({ id: jid, pinned: false })).rejects.toThrow('is a judgment');
+    }
+    expect(await h.store.list(grant, { validOnly: false })).toEqual(before);
+    expect((await h.store.getPrediction!(grant, id))!.purged).toBeUndefined();
+
+    expect((await h.run(['forget', cited[0]!, '--yes'])).code).toBe(0);
+    expect(await h.store.get(grant, cited[0]!)).toBeNull();
+    expect((await h.store.getPrediction!(grant, id))!.purged).toMatchObject({ by: 'forget' });
+  });
+
   it('cli.judge-confirm-refuses-a-prefix-of-both-a-judgment-and-a-prediction', async () => {
     const h = judging();
     await seed(h);

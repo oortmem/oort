@@ -55,7 +55,9 @@ protects the expert's record from the model:
   `daily-limit`.
 - What it records is agent-recorded and unconfirmed, so `judge.apply` leaves it out until a person
   confirms it, and it never corrects a person's judgment.
-- `judge.confirm` is refused (`expert-only`).
+- `judge.confirm` and `judge.withdraw` are refused (`expert-only`), and so are `forget`, `pin` and
+  `unpin` of a judgment (newer than 0.12.0), its own unconfirmed record included. It corrects that
+  one by recording it again with the same `ref`.
 
 ## Expert role
 

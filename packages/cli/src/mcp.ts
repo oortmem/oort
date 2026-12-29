@@ -24,6 +24,7 @@ import {
   forgetMemory,
   isAgentVia,
   isCurrent,
+  isJudgment,
   judge,
   normaliseJudgment,
   recordJudgment,
@@ -394,6 +395,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
 
     async forget({ id }) {
       const m = await findMemory(w.store, filter, id);
+      refuseJudgment(m);
       // The later memories that restate it are rewritten to their current fact (CON-144).
       const r = await forgetMemory(
         {
@@ -415,6 +417,7 @@ export function localBackend(deps: OortServerDeps): MemoryBackend {
 
     async pin({ id, pinned }) {
       const m = await findMemory(w.store, filter, id);
+      refuseJudgment(m);
       if (m.pinned === pinned) return { id: m.id, pinned, changed: false };
       await w.store.upsert(writeGrantFor(w, m), { ...m, pinned, updatedAt: now().toISOString() });
       return { id: m.id, pinned, changed: true };
@@ -778,6 +781,14 @@ function judgeOutput(r: JudgeResult, company: string): Record<string, unknown> {
           : 'Not kept as a prediction: it could not be saved. The answer is the same.',
     }),
   };
+}
+
+/** Over MCP the caller is always an agent, and only a person changes or removes a judgment. */
+function refuseJudgment(m: Memory): void {
+  if (!isJudgment(m)) return;
+  throw new MemoryToolError(
+    `This memory is a judgment: only a person changes or removes it. Nothing was changed. Ask them to run \`oort judge withdraw ${m.id}\` to take it back, or \`oort forget ${m.id}\` to delete it.`,
+  );
 }
 
 /** The `forget` tool's note for later memories left as they were (CON-144; Oort Cloud's, CON-161). */
