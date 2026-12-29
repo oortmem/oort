@@ -257,6 +257,24 @@ export function endBy(m: { validTo: string | null }, at: string): string {
   return m.validTo !== null && Date.parse(m.validTo) < Date.parse(at) ? m.validTo : at;
 }
 
+/**
+ * The start of a memory that starts at `was`, once its text, said at `at` (epoch ms), states
+ * `stated`. One that is current then stays so: its start never moves to a later day.
+ */
+export function startAfter(stated: string | undefined, was: string, at: number): string {
+  if (stated === undefined) return was;
+  const isCurrent = Date.parse(was) <= at;
+  return isCurrent && Date.parse(stated) > Date.parse(was) ? was : stated;
+}
+
+/**
+ * The start of a memory that corrects one from `was`, as `startAfter`: also a later day, once that
+ * has passed ("since June, not since April").
+ */
+export function correctedStart(stated: string | undefined, was: string, at: number): string {
+  return stated !== undefined && Date.parse(stated) <= at ? stated : startAfter(stated, was, at);
+}
+
 export interface FactInterval {
   /** ISO start of the fact's validity, when the text bounds it ("since", "starting"). */
   validFrom?: string;

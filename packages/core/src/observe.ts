@@ -32,9 +32,11 @@ import { scrubObservation } from './scrub.js';
 import {
   carriedInterval,
   checkWriterDate,
+  correctedStart,
   endBy,
   factInterval,
   intervalDecision,
+  startAfter,
   startBefore,
   utcOffset,
 } from './temporal.js';
@@ -636,14 +638,6 @@ async function attempt(
   const inOrder = prior === undefined || isInOrder(prior) || (isPlan && !late);
   const from = (isPlan ? undefined : bounds.validFrom) ?? turnAt.toISOString();
   const validFrom = startBefore(from, validTo);
-  // The start of `m` rewritten or corrected. One that is current stays so: a refine never moves it to
-  // a later day, a correction only to one that has passed ("since June, not since April").
-  const startAfter = (m: Memory): string => {
-    const stated = bounds.validFrom ?? m.validFrom;
-    const isCurrent = Date.parse(m.validFrom) <= turnAt.getTime();
-    const isLater = action === 'CORRECT' ? ahead : Date.parse(stated) > Date.parse(m.validFrom);
-    return isCurrent && isLater ? m.validFrom : stated;
-  };
   // When what it tells of happened, read against the turn's own time, then the turn's
   // day: recall ranks time questions by it. It never bounds validity.
   const occurred = occurredFor(w.text, turnAt, offset);
@@ -664,7 +658,7 @@ async function attempt(
       embedding: a.embedding,
       tier: prior.tier === 'cold' ? 'warm' : prior.tier,
       salience: Math.max(prior.salience, a.salience),
-      validFrom: startBefore(startAfter(prior), to),
+      validFrom: startBefore(startAfter(bounds.validFrom, prior.validFrom, turnAt.getTime()), to),
       validTo: to,
       // Undefined when the reader failed: the earlier text's event time does not carry over.
       occurred,
@@ -750,9 +744,12 @@ async function attempt(
   if (action === 'CORRECT' && prior !== undefined) {
     // The prior was never true: retract it in transaction time and put the correction in its
     // place in valid time. Its valid interval is left alone, so as-of reads skip it by reason.
-    // The correction keeps bounds its own text states, else takes the prior's (see `startAfter`).
+    // The correction keeps bounds its own text states, else takes the prior's (`correctedStart`).
     const to = bounds.validTo ?? prior.validTo;
-    const from = startBefore(startAfter(prior), to);
+    const from = startBefore(
+      correctedStart(bounds.validFrom, prior.validFrom, turnAt.getTime()),
+      to,
+    );
     return write(id, [
       withDecisions({ ...base, validFrom: from, validTo: to }),
       {

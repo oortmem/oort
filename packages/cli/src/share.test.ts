@@ -939,10 +939,12 @@ describe('oort forget reports what Oort Cloud rewrote (CON-161)', () => {
   it('forget.cloud-names-each-memory-left-as-it-was-with-its-reason-and-exits-3', async () => {
     const e = setup();
     chain(e);
-    const ids = ['a', 'b', 'd', 'e', 'c', 'f', '9'].map(
+    const ids = ['a', 'b', 'd', 'e', 'c', 'f', '9', '7', '8'].map(
       (x) => `${x.repeat(8)}-0000-4000-8000-000000000000`,
     );
-    const [q, u, t, w, c, n, m] = ids as [string, string, string, string, string, string, string];
+    const [q, u, t, w, c, n, m, k, o] = ids as [
+      ...[string, string, string, string, string, string, string, string, string],
+    ];
     e.cloud.forgetAnswer = {
       rewritten: [LATER],
       notRewritten: ids,
@@ -955,6 +957,9 @@ describe('oort forget reports what Oort Cloud rewrote (CON-161)', () => {
         // A reason from a newer Oort Cloud, with an escape sequence: shown, never run.
         [n]: 'brand-new\u001b[31m',
         // m: none given.
+        // Also given for a memory that restates nothing and keeps a date (CON-212).
+        [k]: 'changed',
+        [o]: 'not-writable',
       },
     };
     const r = await e.run(['forget', ID, '--yes', '--json']);
@@ -992,6 +997,14 @@ describe('oort forget reports what Oort Cloud rewrote (CON-161)', () => {
       {
         code: 'not-rewritten',
         message: `99999999 may still restate it, because Oort Cloud left it as it was.${tail(m)}`,
+      },
+      {
+        code: 'not-rewritten',
+        message: `77777777 may still restate it, or keep a date that came from it, because it changed while this command ran.${tail(k)}`,
+      },
+      {
+        code: 'not-rewritten',
+        message: `88888888 may still restate it, or keep a date that came from it, because it is outside what this agent may change.${tail(o)}`,
       },
     ]);
     expect(r.io.stderr).toContain(

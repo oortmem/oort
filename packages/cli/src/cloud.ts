@@ -531,7 +531,7 @@ export type CloudNotRewrittenReason = NotRewrittenReason | 'quota' | 'unpaid' | 
 export interface CloudRewrites {
   /** Rewritten to their current fact: memory ids. */
   rewritten: string[];
-  /** May still restate it, left as they were: memory ids, each with the reason given, if any. */
+  /** May restate it or keep its dates, left as they were: ids, each with the reason, if given. */
   notRewritten: { id: string; reason?: string }[];
   /**
    * Also left as they were, but named with something that is not a memory id: `name` is the value

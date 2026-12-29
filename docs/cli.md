@@ -3061,7 +3061,8 @@ A later memory that holds a forgotten value and was not rewritten is left as it 
 reason, and the command exits 3. The reasons: no memory writer is set up; the writer failed; the
 rewrite added words or kept a value, so it was not used; the writer left it as it was; it changed
 while the command ran; it belongs to another agent; or it lies past the first 64 later memories of
-the chain.
+the chain. A memory that restates nothing but keeps a date that came from the forgotten one is
+named in the same way, when it changed meanwhile or belongs to another agent.
 
 ```
 $ oort forget 1b2c3d4e --yes

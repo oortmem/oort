@@ -13,13 +13,15 @@ import { resolveConfig } from './config.js';
 import { consolidateGrant } from './consolidate.js';
 import { forgetMemory } from './forget.js';
 import { isVisible } from './fusion.js';
+import { localGrant } from './grant.js';
 import { seededRng } from './isolation.js';
-import { textSaidAt } from './late.js';
+import { textSaidAt, withSaidAt } from './late.js';
 import { createMemoryStore } from './memory-store.js';
 import { isCurrent, type Memory } from './model.js';
 import { observe } from './observe.js';
 import { localScope } from './scope.js';
 import { TG, vec } from './store-conformance.js';
+import { intervalDecision } from './temporal.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-forget-dates-'));
 const config = resolveConfig(home, { OORT_HOME: home }, { projectConfig: false });
@@ -113,10 +115,10 @@ const FREEZE = {
   later: 'The freeze, still until 2026-12-01, now blocks hotfixes.',
   current: 'The freeze now blocks hotfixes.',
 };
-const RELEASE = {
-  first: 'The release is on 2026-10-01.',
-  later: 'The release moved from 2026-10-01 to 2026-10-08.',
-  current: 'The release is 2026-10-08.',
+const PAST = {
+  first: 'The freeze is planned for 2026-10-01.',
+  later: 'The freeze ran from 2026-10-01 to 2026-10-08.',
+  current: 'The freeze ran to 2026-10-08.',
 };
 const LIVE = {
   first: 'The release went live on 2026-10-01.',
@@ -127,14 +129,14 @@ const LIVE = {
 describe('forget: a memory that had ended stays ended', () => {
   it('forget-dates.an-end-past-when-it-was-said-becomes-that-time', async () => {
     const s = story();
-    const a = await s.say(RELEASE.first, '2026-11-01T10:00:00.000Z');
-    const b = await s.say(RELEASE.later, SAID, 'SUPERSEDE', a);
+    const a = await s.say(PAST.first, '2026-11-01T10:00:00.000Z');
+    const b = await s.say(PAST.later, SAID, 'SUPERSEDE', a);
     expect(validity(await s.get(b))).toEqual([
       '2026-10-01T00:00:00.000Z',
       '2026-10-09T00:00:00.000Z',
     ]);
-    const r = await s.forget(a, NOW, { [RELEASE.later]: RELEASE.current });
-    expect(r.rewritten).toEqual([{ id: b, text: RELEASE.current }]);
+    const r = await s.forget(a, NOW, { [PAST.later]: PAST.current });
+    expect(r.rewritten).toEqual([{ id: b, text: PAST.current }]);
     const after = await s.get(b);
     // It had ended when it was said, on a day that is forgotten: it holds at no other time.
     expect(validity(after)).toEqual([before(SAID), SAID]);
@@ -190,8 +192,13 @@ describe('forget: a memory that had ended stays ended', () => {
     const later = 'The freeze, first until 2026-10-15, now runs until 2026-12-30.';
     const a = await s.say('The freeze was set for 2026-10-15.', '2026-10-10T10:00:00.000Z');
     const b = await s.say(later, SAID, 'SUPERSEDE', a);
-    // The write path took the first date it read: stored as ended.
-    expect((await s.get(b)).validTo).toBe('2026-10-16T00:00:00.000Z');
+    // Versions before 0.13.0 took the first of two ends, and recorded it: stored as ended.
+    const m = await s.get(b);
+    expect(validity(m)).toEqual([SAID, null]);
+    const [validFrom, validTo] = ['2026-10-15T00:00:00.000Z', '2026-10-16T00:00:00.000Z'];
+    const read = [...intervalDecision({ validTo }), ...m.source.decisions];
+    const decisions = withSaidAt(read, Date.parse(SAID));
+    await s.store.upsert(TG, { ...m, validFrom, validTo, source: { ...m.source, decisions } });
     await s.forget(a, NOW, { [later]: 'The freeze now runs until 2026-12-30.' });
     const after = await s.get(b);
     expect(validity(after)).toEqual([before(SAID), SAID]);
@@ -477,6 +484,253 @@ describe('forget: the memories around a changed one', () => {
     expect(validity(await s.get(b))).toEqual([A, null]);
     // Its cold copy held them too.
     expect(await s.store.coldGet(TG, b)).toBeNull();
+  });
+});
+
+describe('forget: a plan, and ends that two memories can give', () => {
+  const A = '2026-11-01T10:00:00.000Z';
+  const C = '2026-11-03T10:00:00.000Z';
+  const current = async (s: ReturnType<typeof story>, ids: string[], at: string) => {
+    const out: string[] = [];
+    for (const id of ids) if (isCurrent(await s.get(id), new Date(at))) out.push(id);
+    return out;
+  };
+
+  it('forget-dates.a-plan-its-new-text-still-states-stays-current', async () => {
+    const s = story();
+    const plan = 'My vacation, before in cabin 7102, is from December 20 until January 5.';
+    const first = await s.say('Cabin 7102 is booked.', A);
+    const c = await s.say(plan, SAID, 'CORRECT', first);
+    const was = validity(await s.get(c));
+    expect(was).toEqual([A, '2027-01-06T00:00:00.000Z']);
+    const next = 'My vacation is from December 20 until January 5.';
+    const r = await s.forget(first, AHEAD, { [plan]: next });
+    expect(r.rewritten).toEqual([{ id: c, text: next }]);
+    expect(validity(await s.get(c))).toEqual(was);
+  });
+
+  it('forget-dates.a-plan-keeps-its-start-when-only-its-end-goes', async () => {
+    const s = story();
+    const later = 'The freeze, still until 2026-12-24, starting 2026-12-10 blocks hotfixes.';
+    const a = await s.say('The freeze ends on 2026-12-24.', A);
+    const b = await s.say(later, SAID, 'ADD');
+    await s.store.upsertMany(TG, [
+      { ...(await s.get(a)), supersededBy: b },
+      { ...(await s.get(b)), supersedes: a },
+    ]);
+    expect(validity(await s.get(b))).toEqual([SAID, '2026-12-25T00:00:00.000Z']);
+    await s.forget(a, AHEAD, { [later]: 'The freeze starting 2026-12-10 blocks hotfixes.' });
+    // Found since it was said: a forget does not take it away until December 10.
+    expect(validity(await s.get(b))).toEqual([SAID, null]);
+  });
+
+  it('forget-dates.a-planned-correction-follows-the-start-it-took', async () => {
+    const s = story();
+    const a = await s.say('Since 2026-10-05 the freeze blocks hotfixes until 2026-12-01.', A);
+    const plan = 'Correction: the freeze is from December 10 until December 20.';
+    const c = await s.say(plan, C, 'CORRECT', a);
+    // It holds since the fact it corrects did, and its own start is in the `interval` decision.
+    expect(validity(await s.get(c))).toEqual([
+      '2026-10-05T00:00:00.000Z',
+      '2026-12-21T00:00:00.000Z',
+    ]);
+    await s.forget(a, AHEAD);
+    expect(validity(await s.get(c))).toEqual([A, '2026-12-21T00:00:00.000Z']);
+  });
+
+  it('forget-dates.a-correction-moved-before-the-end-it-took-starts-when-it-says', async () => {
+    const s = story();
+    const p = await s.say('Deploys are open.', '2026-10-31T10:00:00.000Z');
+    const plan = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
+    const a = await s.say(plan, A, 'SUPERSEDE', p);
+    const c = await s.say('Correction: the freeze is starting 2027-01-05.', C, 'CORRECT', a);
+    // A day before the end it took from the plan, which its own start would pass.
+    expect(validity(await s.get(c))).toEqual([
+      '2026-12-20T00:00:00.000Z',
+      '2026-12-21T00:00:00.000Z',
+    ]);
+    await s.forget(a, AHEAD);
+    expect(validity(await s.get(c))).toEqual(['2027-01-05T00:00:00.000Z', null]);
+  });
+
+  it('forget-dates.a-plan-is-moved-again-after-the-first-one-was-forgotten', async () => {
+    const s = story();
+    const moved = 'My vacation, before in cabin 7102, is now from January 10 until January 19.';
+    const next = 'My vacation is now from January 10 until January 19.';
+    const a = await s.say('My vacation in cabin 7102 is from December 21 until January 5.', A);
+    const b = await s.say(moved, SAID, 'SUPERSEDE', a);
+    const r = await s.forget(a, '2026-11-04T10:00:00.000Z', { [moved]: next });
+    expect(r.rewritten).toEqual([{ id: b, text: next }]);
+    expect(await current(s, [b], '2026-11-05T10:00:00.000Z')).toEqual([b]);
+    const again = 'My vacation is now from February 1 until February 7.';
+    const c = await s.say(again, '2026-11-09T10:00:00.000Z', 'SUPERSEDE', b);
+    expect(await current(s, [b, c], '2026-11-10T10:00:00.000Z')).toEqual([c]);
+    expect(await current(s, [b, c], '2027-01-15T10:00:00.000Z')).toEqual([c]);
+  });
+
+  it('forget-dates.the-memory-before-goes-back-to-the-end-it-states-itself', async () => {
+    const s = story();
+    const P = '2026-09-01T10:00:00.000Z';
+    const p = await s.say('The dev server runs on port 2000 until October 15.', P);
+    const a = await s.say('Since 2026-10-01 the dev server runs on port 3000.', A);
+    // Linked by hand, as an import can: said when the one before had ended.
+    const [was, next] = [await s.get(p), await s.get(a)];
+    await s.store.upsertMany(TG, [
+      { ...was, validTo: next.validFrom, endReason: 'superseded', supersededBy: a },
+      { ...next, supersedes: p },
+    ]);
+    await s.forget(a, NOW);
+    // Not where the forgotten one was said: it had ended by then.
+    expect(validity(await s.get(p))).toEqual([P, '2026-10-16T00:00:00.000Z']);
+  });
+
+  it.each(['its-own', 'taken'])(
+    'forget-dates.a-memory-that-still-holds-goes-back-to-%s-end',
+    async (whose) => {
+      const s = story();
+      const text = 'The freeze runs until December 31.';
+      let p = await s.say(text, '2026-10-31T10:00:00.000Z');
+      if (whose === 'taken') p = await s.say('Correction: it blocks merges.', A, 'CORRECT', p);
+      const lifted = 'Starting 2026-12-10 the freeze is lifted.';
+      const a = await s.say(lifted, SAID, 'SUPERSEDE', p);
+      expect((await s.get(p)).validTo).toBe('2026-12-10T00:00:00.000Z');
+      await s.forget(a, AHEAD);
+      expect((await s.get(p)).validTo).toBe('2027-01-01T00:00:00.000Z');
+    },
+  );
+
+  it('forget-dates.a-superseded-memory-that-ended-on-the-forgotten-day-ends-at-the-next', async () => {
+    const s = story();
+    const a = await s.say(FREEZE.first, A);
+    const b = await s.say(FREEZE.later, SAID, 'SUPERSEDE', a);
+    const c = await s.say('Correction: it blocks merges.', C, 'CORRECT', b);
+    const lifted = 'Starting 2026-12-10 the freeze is lifted.';
+    await s.say(lifted, '2026-11-05T10:00:00.000Z', 'SUPERSEDE', c);
+    // Its own end, a week before the next one starts.
+    expect((await s.get(c)).validTo).toBe('2026-12-02T00:00:00.000Z');
+    await s.forget(a, AHEAD, { [FREEZE.later]: FREEZE.current });
+    expect(validity(await s.get(c))).toEqual([SAID, '2026-12-10T00:00:00.000Z']);
+
+    const t = story();
+    const first = await t.say(FREEZE.first, A);
+    const second = await t.say(FREEZE.later, SAID, 'SUPERSEDE', first);
+    await t.say(lifted, '2026-11-05T10:00:00.000Z', 'SUPERSEDE', second);
+    expect((await t.get(second)).validTo).toBe('2026-12-02T00:00:00.000Z');
+    await t.forget(first, AHEAD, { [FREEZE.later]: FREEZE.current });
+    expect(validity(await t.get(second))).toEqual([SAID, '2026-12-10T00:00:00.000Z']);
+  });
+
+  it('forget-dates.a-start-that-a-refine-kept-from-the-old-text-goes-too', async () => {
+    const s = story();
+    const refined = 'The release is live since 2026-10-15 in Lyon.';
+    const a = await s.say(LIVE.first, A);
+    const b = await s.say(LIVE.later, SAID, 'SUPERSEDE', a);
+    await s.say(refined, C, 'REFINE', b);
+    // A refine never moves a start to a later day.
+    expect((await s.get(b)).validFrom).toBe('2026-10-01T00:00:00.000Z');
+    await s.forget(a, NOW, { [refined]: 'The release is live since 2026-10-15.' });
+    expect(validity(await s.get(b))).toEqual(['2026-10-15T00:00:00.000Z', null]);
+  });
+});
+
+describe('forget: what a memory states itself stays', () => {
+  const A = '2026-11-01T10:00:00.000Z';
+  const C = '2026-11-03T10:00:00.000Z';
+
+  it('forget-dates.a-correction-with-its-own-start-and-no-end-gets-none', async () => {
+    const s = story();
+    const t = (day: string) => `${day}T16:20:00.000Z`;
+    const a = await s.say('The release uses build 7102 starting 2027-02-10.', t('2026-09-05'));
+    const b = await s.say('The release uses build 7103.', t('2026-09-06'), 'CORRECT', a);
+    const text = 'The release uses build 7104 since 2027-03-20.';
+    const c = await s.say(text, t('2026-09-07'), 'CORRECT', b);
+    const was = await s.get(c);
+    expect(validity(was)).toEqual(['2027-03-20T00:00:00.000Z', null]);
+    await s.forget(a, '2026-11-28T09:00:00.000Z');
+    expect(await s.get(c)).toEqual(was);
+    // The one that took its start from the forgotten one was still to begin, and does not.
+    expect(isCurrent(await s.get(b), new Date('2027-04-01'))).toBe(false);
+  });
+
+  it('forget-dates.a-day-it-states-itself-that-is-also-the-forgotten-one-stays', async () => {
+    const s = story();
+    const a = await s.say('Since 2026-10-05 the freeze blocks hotfixes until 2026-12-01.', A);
+    const text = 'Correction: it blocks merges since October 5 until December 1.';
+    const c = await s.say(text, C, 'CORRECT', a);
+    const was = validity(await s.get(c));
+    expect(was).toEqual(['2026-10-05T00:00:00.000Z', '2026-12-02T00:00:00.000Z']);
+    await s.forget(a, AHEAD);
+    expect(validity(await s.get(c))).toEqual(was);
+  });
+
+  it('forget-dates.a-turn-that-slotted-in-after-the-forgotten-one-stays', async () => {
+    const s = story();
+    const a = await s.say('The freeze blocks hotfixes until 2026-11-10.', A);
+    await s.say('The freeze blocks hotfixes until 2026-12-01.', SAID, 'REFINE', a);
+    const midnight = '2026-11-11T00:00:00.000Z';
+    const c = await s.say('Correction: it blocks merges.', midnight, 'CORRECT', a);
+    // Said between the two and saved after both. It ends when the correction was said, by chance
+    // on the day the forgotten one first stated.
+    const late = '2026-11-05T10:00:00.000Z';
+    const x = await s.say('It blocks deploys.', late, 'SUPERSEDE', c, '2026-11-12T10:00:00.000Z');
+    const was = await s.get(x);
+    expect([was.supersedes, was.supersededBy]).toEqual([a, c]);
+    expect(validity(was)).toEqual([late, midnight]);
+    await s.forget(a, AHEAD);
+    expect(validity(await s.get(x))).toEqual([late, midnight]);
+    expect(validity(await s.get(c))).toEqual([A, null]);
+  });
+
+  /** p, which the forgotten a superseded from a day only a's text states. */
+  async function closed(change: (p: Memory) => Memory) {
+    const s = story();
+    const p = await s.say('The dev server runs on port 2000.', '2026-09-01T10:00:00.000Z');
+    const a = await s.say('Since 2026-10-01 the dev server runs on port 3000.', A, 'SUPERSEDE', p);
+    await s.store.upsert(TG, change(await s.get(p)));
+    return { s, a, p, was: await s.get(p) };
+  }
+
+  it('forget-dates.a-judgment-in-the-chain-keeps-its-dates', async () => {
+    const { s, a, p, was } = await closed((m) => ({ ...m, type: 'judgment' }));
+    expect(was.validTo).toBe('2026-10-01T00:00:00.000Z');
+    const r = await s.forget(a, NOW);
+    expect(r.notRewritten).toEqual([]);
+    expect(await s.get(p)).toEqual(was);
+  });
+
+  it('forget-dates.a-neighbour-this-agent-may-not-change-is-named', async () => {
+    const { s, a, was } = await closed((m) => m);
+    const there = { ...was, id: 'elsewhere', scope: localScope('elsewhere') };
+    await s.store.upsertMany(TG, [there, { ...(await s.get(a)), supersedes: there.id }]);
+    const self = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
+    const grant = localGrant(
+      { ...self, projectIds: [null, 'elsewhere'] },
+      { write: { ...self, projectIds: [null] } },
+    );
+    const r = await forgetMemory({ store: s.store, now: new Date(NOW) }, grant, a);
+    expect(r).toEqual({
+      forgotten: a,
+      rewritten: [],
+      notRewritten: [{ id: there.id, reason: 'not-writable' }],
+    });
+    expect(validity(await s.get(there.id))).toEqual(validity(was));
+  });
+
+  it('forget-dates.the-forgotten-memory-is-not-written-to-on-the-way', async () => {
+    const s = story();
+    const a = await s.say(LIVE.first, '2026-09-20T10:00:00.000Z');
+    const b = await s.say(LIVE.later, SAID, 'SUPERSEDE', a);
+    const writes: string[] = [];
+    const counted: MemoryStore = {
+      ...s.store,
+      upsertManyIfUnchanged: async (g, ws) => {
+        writes.push(...ws.map((w) => w.was.id));
+        return s.store.upsertManyIfUnchanged!(g, ws);
+      },
+    };
+    expect((await s.get(a)).validTo).toBe((await s.get(b)).validFrom);
+    await s.forget(a, NOW, { [LIVE.later]: LIVE.current }, counted);
+    expect(writes).toEqual([b]);
   });
 });
 
