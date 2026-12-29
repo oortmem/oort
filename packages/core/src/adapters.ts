@@ -442,10 +442,14 @@ export interface MemoryStore {
    * read as (see `GuardedWriteResult`). True when `ms` was written; false, with nothing written,
    * when one record does not match, is gone or is outside `grant.write`. `ms` can hold memories
    * that are new. The check and the writes are one transaction, so no write of another process
-   * comes between them.
-   * Optional; `observe` uses it, so a save never undoes a forget or another save. Without it, and
-   * for one memory without `upsertManyIfUnchanged`, the records are compared just before
-   * `upsertMany`, and a write that lands between the two is undone.
+   * comes between them. The conformance suite cannot prove that part: it calls the store from one
+   * place, and nothing it does lands between a check and a write.
+   * It sees only a write that changes `updatedAt` or `tier`. An access record or an expiry
+   * (`expireMany`) does neither, and is overwritten by what `ms` says; a write that changes what a
+   * memory says must change its `updatedAt`.
+   * Optional; `observe` uses it, so a save never undoes a forget or another save, and `recall` to
+   * restore a cold memory. Without it, and for one memory without `upsertManyIfUnchanged`, the
+   * records are compared just before `upsertMany`, and a write that lands between the two is undone.
    */
   upsertAllIfUnchanged?(
     grant: Grant,

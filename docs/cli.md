@@ -2903,8 +2903,12 @@ of its own, even when it says a forgotten value again; `oort forget` that one to
 it. When Oort had already decided that the turn only repeats the forgotten memory, it is not saved
 (see [Facts that change over time](claude-code.md#facts-that-change-over-time-con-34-con-49)).
 
-The other way round is not covered: a turn that finishes saving while `oort forget` itself waits for
-the writer is not checked for the forgotten values.
+A turn you said before the forget but that is saved after it, such as one waiting in the hooks'
+queue, is saved in the same way: a forget removes what is stored, not what is still to be saved.
+
+One case is not covered. A turn that finishes saving at any moment while `oort forget` runs, also
+when no writer is asked, can leave a memory that was worded from the forgotten one and still holds
+its values. The forget does not check that memory and does not name it.
 
 A judgment is never rewritten, embedded again or ended by a forget: it is the expert's own words,
 and only `oort judge withdraw`, `confirm` and `purge` change it. A supersede link between a
