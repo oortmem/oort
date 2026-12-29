@@ -371,14 +371,16 @@ and the memory methods never see it. It carries an address like a memory (`scope
 - `forgetPrediction(grant, id, expect?)` deletes the record when it is inside `grant.write`, and
   returns whether it did. With `expect: { revision: n }` it deletes only a record whose
   `revision` is still `n`, so an agent never deletes a prediction a person resolved meanwhile.
-- `purgePredictionsCiting(grant, judgmentId, by, at)` replaces every record that cites the
-  judgment with `purgedPrediction(p, by, at)`, at every address, not only the grant's: the caller
-  is withdrawing, purging or forgetting that judgment, and derived copies go with it, as a
-  memory's links do on forget. It returns `{ purged, leftover }`; core fails the withdraw, purge
-  or forget when `leftover` is not empty. Core calls it before it changes the judgment and once
-  more after, for a prediction that judging kept in between, and again when a failed call is
-  repeated. A forget withdraws the judgment before it deletes the row, so there is always a record
-  to repeat it on.
+- `purgePredictionsCiting(grant, judgmentId, by, at)` replaces every record that cites the judgment
+  with `purgedPrediction(p, by, at)`, at every address, not only the grant's: the caller is
+  withdrawing, purging or forgetting that judgment, and derived copies go with it, as a memory's
+  links do on forget. So it rejects with `GrantError`, changing nothing, when the store holds the
+  judgment and it is outside `grant.write` (newer than 0.12.0). For a judgment that is gone it
+  purges what still cites it. It returns `{ purged, leftover }`; core fails the withdraw, purge or
+  forget when `leftover` is not empty. Core calls it before it changes the judgment and once more
+  after, for a prediction that judging kept in between, and again when a failed call is repeated. A
+  forget withdraws the judgment before it deletes the row, so there is always a record to repeat it
+  on.
 - `pruneExpiredPredictions(now, limit)` deletes up to `limit` unresolved records whose
   `expiresAt` is at or before `now`, at every address. Resolved records are never pruned.
   It is not limited to a grant because an expired pending prediction can no longer be resolved by anyone.

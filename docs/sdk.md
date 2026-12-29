@@ -527,7 +527,8 @@ console.log(live.resolved, live.pending); // 1 1
   `notKept: 'pending-cap'`); a failed write is `notKept: 'write-failed'`, and so is an answer that
   cites a judgment withdrawn or forgotten while it was being made.
 - Withdrawing, purging or forgetting a judgment first removes the text of every prediction that
-  cited it; if one could not be purged the call fails (`internal`, `predictions-not-purged`,
+  cited it, whoever kept it. A handle that may not change the judgment is refused (`scope-denied`)
+  before that. If a text could not be purged the call fails (`internal`, `predictions-not-purged`,
   retryable). The judgment is then unchanged or already withdrawn, and the same call again finishes
   the job. `judge.forgetPrediction(id)` deletes one prediction (in the agent role, only a pending
   one: if a person resolves it while the call runs, it stays and the call is refused). It leaves the

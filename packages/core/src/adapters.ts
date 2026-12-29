@@ -276,8 +276,9 @@ export interface MemoryStore {
    * `resolution.judgmentId`), at every address, with `purgedPrediction(p, by, at)`, leaving none
    * of the old text in a log or journal. Not limited to `grant`: the caller is withdrawing,
    * purging or forgetting that judgment under its own grant, and derived copies go with it, as a
-   * memory's links do on forget. Returns the ids purged and those it could not purge
-   * (`leftover`, which callers treat as a failure).
+   * memory's links do on forget. So it rejects with `GrantError`, changing nothing, when the
+   * store holds the judgment and it is outside `grant.write`. Returns the ids purged and those it
+   * could not purge (`leftover`, which callers treat as a failure).
    */
   purgePredictionsCiting?(
     grant: Grant,

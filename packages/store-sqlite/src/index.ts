@@ -1447,7 +1447,7 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       `SELECT 1 AS one FROM memories
        WHERE id = ? AND judgment IS NOT NULL AND json_extract(judgment, '$.withdrawn') IS NULL`,
     ),
-    feedbackMemoryHeld: db.prepare<[string], { one: number }>(
+    memoryHeld: db.prepare<[string], { one: number }>(
       'SELECT 1 AS one FROM memories WHERE id = ?',
     ),
     // Rows about a memory the store no longer holds: an older Oort forgot it without them.
@@ -2798,16 +2798,25 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
   );
   /** `LIKE` text matching `s` literally. */
   const likeLiteral = (s: string): string => s.replace(/[\\%_]/g, (c) => `\\${c}`);
-  const purgeCitingTx = db.transaction((judgmentId: string, by: string, at: Date): string[] => {
-    const out: string[] = [];
-    for (const r of q.predictionCiting.all(`%${likeLiteral(judgmentId)}%`)) {
-      const p = JSON.parse(r.record) as Prediction;
-      if (p.purged !== undefined || !predictionCites(p, judgmentId)) continue;
-      writePrediction(purgedPrediction(p, by, at));
-      out.push(p.id);
-    }
-    return out;
-  });
+  const purgeCitingTx = db.transaction(
+    (grant: Grant, judgmentId: string, by: string, at: Date): string[] => {
+      // Only for a judgment this grant may change (or one already gone: these are orphans).
+      if (
+        q.memoryHeld.get(judgmentId) !== undefined &&
+        scopedRow(grant.writeNodes, judgmentId) === undefined
+      ) {
+        throw new GrantError();
+      }
+      const out: string[] = [];
+      for (const r of q.predictionCiting.all(`%${likeLiteral(judgmentId)}%`)) {
+        const p = JSON.parse(r.record) as Prediction;
+        if (p.purged !== undefined || !predictionCites(p, judgmentId)) continue;
+        writePrediction(purgedPrediction(p, by, at));
+        out.push(p.id);
+      }
+      return out;
+    },
+  );
 
   /** The stored feedback row `id`, whatever the grant (callers check it). */
   const feedbackRow = (id: string): Feedback | undefined => {
@@ -2830,7 +2839,7 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       if (was !== undefined && was.memoryId !== f.memoryId) return 'conflict';
       // A new row only about a memory this store holds, checked in the same transaction as the
       // write, so a forget that lands first leaves no row behind.
-      if (was === undefined && q.feedbackMemoryHeld.get(f.memoryId) === undefined) {
+      if (was === undefined && q.memoryHeld.get(f.memoryId) === undefined) {
         return 'memory-gone';
       }
       const author = authorOf(f).agentId;
@@ -2856,7 +2865,7 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
   const purgeFeedbackTx = db.transaction((grant: Grant, memoryId: string): string[] => {
     // Only for a memory this grant may change (or one already gone: its rows are orphans).
     if (
-      q.feedbackMemoryHeld.get(memoryId) !== undefined &&
+      q.memoryHeld.get(memoryId) !== undefined &&
       scopedRow(grant.writeNodes, memoryId) === undefined
     ) {
       return [];
@@ -2989,7 +2998,7 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
     async purgePredictionsCiting(grant, judgmentId, by, at) {
       open();
       assertGrant(grant);
-      const purged = purgeCitingTx.immediate(judgmentId, by, at);
+      const purged = purgeCitingTx.immediate(grant, judgmentId, by, at);
       if (purged.length > 0) truncateWal();
       return { purged, leftover: [] };
     },

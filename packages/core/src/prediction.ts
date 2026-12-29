@@ -572,6 +572,7 @@ export async function resolvePrediction(
     );
   }
   const iso = now.toISOString();
+  const predicted = p.verdict;
   const judgmentInput: JudgmentInput | undefined = records
     ? {
         subject: p.item.summary,
@@ -581,7 +582,7 @@ export async function resolvePrediction(
         // this one is not.
         verdicts:
           p.verdicts.length > JUDGMENT_LIMITS.verdicts
-            ? p.verdicts.filter((v) => v !== p.verdict)
+            ? p.verdicts.filter((v) => v !== predicted)
             : p.verdicts,
         reason: reason!,
         criteria,

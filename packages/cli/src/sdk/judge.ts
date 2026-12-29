@@ -26,7 +26,7 @@ import { AgentJudgmentCapError, refundAgentJudgment, reserveAgentJudgment } from
 import { storeOf, type Ctx } from './context.js';
 import * as cloud from './cloud.js';
 import { localOnly } from './cloud.js';
-import { findLocal } from './local.js';
+import { findLocal, writable } from './local.js';
 import { OortAmbiguousIdError, OortNotFoundError, OortRefusedError } from './errors.js';
 import type {
   ConfirmOptions,
@@ -312,6 +312,7 @@ export async function withdraw(
   if (m.type !== 'judgment' || m.judgment === undefined) {
     throw new OortNotFoundError('No judgment with that id in this scope.');
   }
+  writable(ctx, m);
   const by = ctx.judge.operator;
   const changed = await withdrawJudgment(storeOf(ctx), ctx.principal.grant, m, by, ctx.now());
   return { id: m.id, withdrawn: true, changed, by: changed ? by : null };

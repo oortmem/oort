@@ -3,7 +3,7 @@ import type { DecisionController, Embedder, JudgeChoice, MemoryStore } from './a
 import { addressed } from './address.js';
 import { INVISIBLE_SOURCE } from './display.js';
 import { isTrustedLabel } from './label-trust.js';
-import { homeAddress, type Grant } from './grant.js';
+import { GrantError, grantWrites, homeAddress, type Grant } from './grant.js';
 import { isCurrent, type Decision, type Memory, type Scope } from './model.js';
 import type { Prediction } from './prediction.js';
 import { informativeTokens } from './relevance.js';
@@ -993,14 +993,30 @@ function judgmentMemory(
 }
 
 /**
+ * The judgment `id` as it is stored, for a call that changes it; null when the grant sees none.
+ * Throws `GrantError` when the grant sees it and may not change it.
+ */
+async function changeableJudgment(
+  store: MemoryStore,
+  grant: Grant,
+  id: string,
+): Promise<(Memory & { judgment: Judgment }) | null> {
+  const m = await store.get(grant, id);
+  if (m === null || m.type !== 'judgment' || m.judgment === undefined) return null;
+  if (!grantWrites(grant, m)) throw new GrantError();
+  return { ...m, judgment: m.judgment };
+}
+
+/**
  * Withdraws a judgment: it is marked withdrawn (by which operator, when), retracted and its
  * validity closed, so judging, recall (every time mode), export and packs stop using it at once,
  * and its tombstone keeps imports from bringing it back. The record stays for
  * `oort judge list --all`; `purgeJudgment` removes its text. Returns false when it was already
  * withdrawn or is not a judgment.
  *
- * Predictions that cite it lose their text. When some could not (`PredictionPurgeError`), the same
- * call again finishes it, also when the judgment is already withdrawn.
+ * Predictions that cite it lose their text, at every address, so `GrantError` comes first when the
+ * grant may not change the judgment as it is stored. When some could not (`PredictionPurgeError`),
+ * the same call again finishes it, also when the judgment is already withdrawn.
  */
 export async function withdrawJudgment(
   store: MemoryStore,
@@ -1009,13 +1025,13 @@ export async function withdrawJudgment(
   by: string,
   now = new Date(),
 ): Promise<boolean> {
-  if (m.type !== 'judgment' || m.judgment === undefined) return false;
+  const full = await changeableJudgment(store, grant, m.id);
+  if (full === null) return false;
   // First: a purge that fails here leaves the judgment as it was.
   await purgePredictionsCiting(store, grant, [m.id], by, now);
-  if (m.judgment.withdrawn !== undefined) return false;
+  const j = full.judgment;
+  if (j.withdrawn !== undefined) return false;
   const iso = now.toISOString();
-  const full = (await store.get(grant, m.id)) ?? m;
-  const j = full.judgment ?? m.judgment;
   await store.upsert(grant, {
     ...full,
     judgment: {
@@ -1078,12 +1094,12 @@ export async function purgeJudgment(
   by: string,
   now = new Date(),
 ): Promise<boolean> {
-  if (m.type !== 'judgment' || m.judgment === undefined) return false;
+  const full = await changeableJudgment(store, grant, m.id);
+  if (full === null) return false;
   await purgePredictionsCiting(store, grant, [m.id], by, now);
-  if (m.judgment.purged !== undefined) return false;
+  const j = full.judgment;
+  if (j.purged !== undefined) return false;
   const iso = now.toISOString();
-  const full = (await store.get(grant, m.id)) ?? m;
-  const j = full.judgment ?? m.judgment;
   const { embedding: _e, ...rest } = full;
   // Who reviewed it goes with the text; how it arrived stays.
   const { reviewer: _r, upstream, ...kept } = j;

@@ -407,6 +407,9 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
     async purgePredictionsCiting(grant, judgmentId, by, at) {
       open();
       assertGrant(grant);
+      // Only for a judgment this grant may change (or one already gone: these are orphans).
+      const cited = main.get(judgmentId) ?? cold.get(judgmentId);
+      if (cited !== undefined && !grantWrites(grant, cited)) throw new GrantError();
       const purged: string[] = [];
       for (const p of [...predictions.values()]) {
         if (p.purged !== undefined || !predictionCites(p, judgmentId)) continue;
