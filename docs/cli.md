@@ -1757,8 +1757,8 @@ ranking.
 turn's UTC offset when its timestamp has one:
 
 - "until Friday" ends it after that Friday, "until December" after that month and "until next week"
-  after its Sunday. "Ends on" and "expires on" do the same. An end already past ("the freeze ran
-  until yesterday") is kept: the fact is stored already ended.
+  after its Sunday. "Ends on" does the same. An end already past ("the freeze ran until yesterday")
+  is kept: the fact is stored already ended.
 - "starting next week" or "starting Monday" starts it at the coming one, "since Monday" or "since
   March" at the past one, and "as of", "effective" or "from" at the closest.
 - "from October 1 until December 1" sets both, and so do "since" and "starting" with "till",

@@ -35,8 +35,11 @@ export function utcOffset(iso: string): number | undefined {
   return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3]));
 }
 
-/** Words right before a date that make it the fact's end ("until Friday") or start ("since"). */
-const UNTIL = /\b(until|till|through|thru|(expires?|expiring|ends?)(\s+on)?)\s*$/;
+/**
+ * Words right before a date that make it the fact's end ("until Friday") or start ("since"). "The
+ * current key expires on" a day tells of the key: what else the memory says holds after it.
+ */
+const UNTIL = /\b(until|till|through|thru|expires?|expiring|ends?(\s+on)?)\s*$/;
 const FROM = /\b(since|from|starting|starts|as\s+of|effective|beginning|begins)\s*$/;
 const SINCE = /\bsince\s*$/;
 /** Start cues that announce something ahead: of two weekdays they take the coming one. */
@@ -201,6 +204,7 @@ function spanOf(
   }
   if (AHEAD.test(lead) && first < today && anyWeek(a)) first = moved(start, a, 1)[0];
   if (b === undefined || !(isDay(b) || a.c.isCertain('day'))) return [first];
+  if (anyWeek(b)) return [first, endOf(b, { today, offset })];
   const end = daysOf(b, offset);
   if (!noYear(a) || !noYear(b)) return [first, end[1]];
   for (const n of [0, -1]) {

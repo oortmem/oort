@@ -442,17 +442,33 @@ describe('factInterval: two dates', () => {
     ).toEqual([]);
   });
 
-  it('temporal.expires-on-is-an-end-like-ends-on', () => {
+  it('temporal.the-day-something-expires-on-does-not-end-what-is-said', () => {
     const end: Bounds = ['-', '2027-01-01'];
     expect(
       wrong([
-        ['The coupon expires on 2026-12-31.', end],
-        ['The coupon expires on December 31.', end],
-        ['A coupon expiring on 2026-12-31 is in the drawer.', end],
-        ['The coupon ends on 2026-12-31.', end],
+        // The key rotates every 90 days after December 15 too.
+        ['The API key rotates every 90 days. The current one expires on 2026-12-15.', NONE],
+        ['The coupon expires on 2026-12-31.', NONE],
+        ['The coupon expires on December 31.', NONE],
+        ['A coupon expiring on 2026-12-31 is in the drawer.', NONE],
+        ['The freeze ends on 2026-12-31.', end],
         ['The coupon expires 2026-12-31.', end],
         // It ended: an event, and what it says holds.
         ['The coupon expired on 2026-10-01.', NONE],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('temporal.a-weekday-that-ends-a-range-is-the-coming-one', () => {
+    const next = '2026-11-11';
+    expect(
+      wrong([
+        ['The site is down until Tuesday.', ['-', next]],
+        ['The site is down from today until Tuesday.', ['2026-11-03', next]],
+        ['The site is down from now until Tuesday.', ['2026-11-03', next]],
+        ['The site is down from 2026-10-20 until Tuesday.', ['2026-10-20', next]],
+        ['The site is down from today until Friday.', ['2026-11-03', '2026-11-07']],
+        ['The site is down from tomorrow until Tuesday.', ['2026-11-04', next]],
       ]),
     ).toEqual([]);
   });
@@ -627,6 +643,13 @@ describe('factInterval: the turn, not the machine', () => {
     const other = 'We use port 443 until 2026-12-01.';
     occurrencesOf(other, new Date(AT));
     expect(read(other)).toEqual(['-', '2026-12-02']);
+    // Also when both are asked for the same time in the same zone.
+    const range = 'The freeze holds from 2026-10-01 until 2026-12-01.';
+    const parts = (asBounds: boolean) =>
+      chronoParse(range, { instant: new Date(AT), timezone: 0 }, asBounds).map((r) => r.text);
+    const [first, bounds] = [parts(false), parts(true)];
+    expect(bounds).not.toEqual(first);
+    expect(parts(false)).toEqual(first);
   });
 
   it('temporal.the-cost-of-a-text-grows-with-its-length-and-then-stops', () => {
