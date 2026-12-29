@@ -159,6 +159,32 @@ describe('oort judge resolve', () => {
     );
   });
 
+  it.each(['withdraw', 'purge'])(
+    'cli.judge-%s-again-finishes-a-purge-that-failed',
+    async (command) => {
+      const h = judging();
+      await seed(h);
+      const w = await h.wire(h.cwd);
+      const listed = await h.run(['judge', 'list', '--json']);
+      const jid = data<{ judgments: { id: string }[] }>(listed.io.stdout).judgments[0]!.id;
+      const purge = h.store.purgePredictionsCiting!.bind(h.store);
+      let calls = 0;
+      h.store.purgePredictionsCiting = async (...args) => {
+        calls++;
+        return calls === 2 ? { purged: [], leftover: ['p1'] } : purge(...args);
+      };
+      const run = () => h.run(['judge', command, jid, '--yes', '--json']);
+      expect((await run()).code).not.toBe(0);
+      // Written past the store's own check, as the text the failed purge left behind.
+      const grant = writeGrant(w);
+      await h.store.putPrediction!(grant, makePrediction({ id: 'p1', precedentIds: [jid] }));
+      const again = await run();
+      expect(again.code).toBe(0);
+      expect(data(again.io.stdout)).toMatchObject({ id: jid, changed: false, by: null });
+      expect((await h.store.getPrediction!(grant, 'p1'))?.purged).toBeDefined();
+    },
+  );
+
   it('cli.judge-eval-live-prints-agreement-and-calibration', async () => {
     const h = judging();
     const w = await h.wire(h.cwd);

@@ -297,6 +297,43 @@ describe('sdk predictions', () => {
   });
 });
 
+describe('sdk predictions: a purge that failed', () => {
+  it('sdk.predictions.the-same-withdraw-finishes-a-purge-that-failed', async () => {
+    const { createMemoryStore, localGrant, recordJudgment } = await import('@oortmem/core');
+    const { makePrediction } = await import('@oortmem/core/store-conformance');
+    const { withdraw } = await import('./judge.js');
+    const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
+    const grant = localGrant({ ...scope, projectIds: [null] });
+    const store = createMemoryStore({ now: () => NOW });
+    const { memory } = await recordJudgment(
+      { subject: 'Post', verdict: 'rejected', reason: 'No source.', domain: 'content', by: 'ada' },
+      { store, grant, scope, now: NOW, via: 'sdk' },
+    );
+    let calls = 0;
+    const failing = {
+      ...store,
+      async purgePredictionsCiting(...args: Parameters<typeof purge>) {
+        calls++;
+        return calls === 2 ? { purged: [], leftover: ['p1'] } : purge(...args);
+      },
+    };
+    const purge = store.purgePredictionsCiting!.bind(store);
+    const ctx = {
+      engine: { mode: 'local', store: failing },
+      principal: { grant },
+      judge: { role: 'expert', operator: 'grace' },
+      now: () => NOW,
+    };
+    await expect(withdraw(ctx as never, memory.id)).rejects.toMatchObject({
+      name: 'PredictionPurgeError',
+    });
+    // Written past the store's own check, as the text the failed purge left behind.
+    await store.putPrediction!(grant, makePrediction({ id: 'p1', precedentIds: [memory.id] }));
+    expect(await withdraw(ctx as never, memory.id)).toMatchObject({ changed: false, by: null });
+    expect((await store.getPrediction!(grant, 'p1'))?.purged?.by).toBe('grace');
+  });
+});
+
 describe('sdk predictions: an agent forget', () => {
   it('sdk.predictions.an-agent-forget-leaves-a-prediction-resolved-meanwhile', async () => {
     const { createMemoryStore, localGrant } = await import('@oortmem/core');

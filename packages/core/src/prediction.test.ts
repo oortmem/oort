@@ -891,6 +891,28 @@ describe('predictions: resolving', () => {
     expect(p.verdicts).toEqual(['publish', 'hold', 'rejected']);
   });
 
+  it('prediction.a-full-set-of-the-callers-verdicts-keeps-every-one-and-the-predicted', async () => {
+    const { store, deps, item } = await setup();
+    const full = Array.from({ length: 12 }, (_, i) => `label-${String(i).padStart(2, '0')}`);
+    const kept = async () => {
+      const r = await judge(item, deps, { verdicts: full });
+      const p = await getPrediction(store, GRANT, r.predictionId!);
+      expect(p.verdicts).toEqual([...full, 'rejected']);
+      return p.id;
+    };
+    const [agreed, last] = [await kept(), await kept()];
+    expect(
+      await resolvePrediction(agreed, { verdict: 'rejected', by: 'ada' }, resolveDeps(store)),
+    ).toMatchObject({ agrees: true, notRecorded: 'agreed' });
+    // The judgment holds the caller's own twelve, which is as many as one can.
+    const r = await resolvePrediction(
+      last,
+      { verdict: 'label-11', by: 'ada', reason: 'The last label fits.' },
+      resolveDeps(store),
+    );
+    expect(r.judgment?.memory.judgment).toMatchObject({ verdict: 'label-11', verdicts: full });
+  });
+
   it('prediction.by-is-scrubbed-on-the-item-and-on-confirm', async () => {
     const { store, deps, item } = await setup();
     const secret = `sk-ant-${'a1B2c3D4e5'.repeat(3)}`;
@@ -1098,6 +1120,37 @@ describe('predictions: forget wins', () => {
       await end(slow, precedents[0]!);
       expect(kept).toBeDefined();
       expect(words(await getPrediction(store, GRANT, kept!))).not.toMatch(/vitamin/);
+    },
+  );
+
+  it.each(ends)(
+    'prediction.the-same-call-finishes-a-purge-that-failed-once-the-judgment-was-%s',
+    async (_how, end) => {
+      const { store, deps, precedents, item } = await setup();
+      // Judging keeps an answer after the first purge, and the second purge cannot reach it.
+      const purge = store.purgePredictionsCiting!.bind(store);
+      let calls = 0;
+      let kept = '';
+      const failing: MemoryStore = {
+        ...store,
+        async purgePredictionsCiting(...args) {
+          calls++;
+          if (calls === 2) return { purged: [], leftover: [kept] };
+          const r = await purge(...args);
+          if (calls === 1) kept = (await judge(item, deps)).predictionId!;
+          return r;
+        },
+      };
+      await expect(end(failing, precedents[0]!)).rejects.toEqual(new PredictionPurgeError([kept]));
+      expect(words(await getPrediction(store, GRANT, kept))).toMatch(/vitamin/);
+
+      const left = await store.get(GRANT, precedents[0]!.id);
+      expect(left?.judgment?.withdrawn).toBeDefined();
+      await end(failing, left!);
+      expect(words(await getPrediction(store, GRANT, kept))).not.toMatch(/vitamin/);
+      await expect(
+        resolvePrediction(kept, { verdict: 'approved', by: 'ada' }, resolveDeps(store)),
+      ).rejects.toMatchObject({ kind: 'purged' });
     },
   );
 

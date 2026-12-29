@@ -7,7 +7,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
-import { purgedPrediction } from '@oortmem/core';
+import {
+  forgetMemory,
+  PredictionPurgeError,
+  purgedPrediction,
+  purgeJudgment,
+  recordJudgment,
+  resolvePrediction,
+  withdrawJudgment,
+  type Memory,
+  type MemoryStore,
+} from '@oortmem/core';
 import {
   CONFORMANCE_DIMENSION,
   makePrediction,
@@ -63,6 +73,51 @@ describe('sqlite predictions', () => {
       expect(wal.includes(w), `${w} in the WAL`).toBe(false);
       expect(main.includes(w), `${w} in the file`).toBe(false);
     }
+    await s.close();
+  });
+
+  const at = new Date('2026-11-16T12:00:00Z');
+  const ends: [string, (s: MemoryStore, m: Memory) => Promise<unknown>][] = [
+    ['withdraw', (s, m) => withdrawJudgment(s, TG, m, 'ada', at)],
+    ['purge', (s, m) => purgeJudgment(s, TG, m, 'ada', at)],
+    ['forget', (s, m) => forgetMemory({ store: s, now: at }, TG, m.id)],
+  ];
+  it.each(ends)('predictions.a-second-%s-finishes-a-purge-that-failed', async (_how, end) => {
+    const dir = fresh();
+    const s = await openSqliteStore(optsIn(dir));
+    const scope = { orgId: 'local', customerId: 'self', agentId: 'claude-code' };
+    const deps = { store: s, grant: TG, scope, now: at, via: 'cli' as const };
+    const { memory } = await recordJudgment(
+      { subject: 'Post', verdict: 'rejected', reason: 'No source.', domain: 'content', by: 'ada' },
+      deps,
+    );
+    const word = 'bandicootkept';
+    const p = makePrediction({ id: 'p1', item: { summary: word }, precedentIds: [memory.id] });
+    let calls = 0;
+    const failing: MemoryStore = {
+      ...s,
+      async purgePredictionsCiting(...args) {
+        calls++;
+        if (calls === 2) return { purged: [], leftover: ['p1'] };
+        const r = await s.purgePredictionsCiting!(...args);
+        // Judging keeps its answer after the first purge, before the judgment changes.
+        if (calls === 1) {
+          expect(await s.putPrediction!(TG, p, { revision: null }, { citedStand: true })).toBe(
+            true,
+          );
+        }
+        return r;
+      },
+    };
+    await expect(end(failing, memory)).rejects.toBeInstanceOf(PredictionPurgeError);
+    const left = await s.get(TG, memory.id);
+    expect(left).not.toBeNull();
+    await end(failing, left!);
+    await expect(
+      resolvePrediction('p1', { verdict: 'approved', by: 'ada' }, deps),
+    ).rejects.toMatchObject({ kind: 'purged' });
+    // The store is still open: neither the WAL nor the file holds the item's text.
+    expect(fileBytes(optsIn(dir).path).includes(word)).toBe(false);
     await s.close();
   });
 
