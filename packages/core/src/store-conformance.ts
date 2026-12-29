@@ -2756,10 +2756,11 @@ export function predictionsConformance(name: string, make: () => Promise<MemoryS
             // Both are on the record, in the order they happened.
             const j = left!.judgment!;
             expect((call === 'purge' ? j.purged : j.withdrawn)?.by).toBe('ada');
-            const ended = Date.parse((call === 'purge' ? j.purged : j.withdrawn)!.at);
-            expect(ended).toBeGreaterThanOrEqual(later.getTime());
-            expect(Date.parse(left!.updatedAt)).toBeGreaterThanOrEqual(ended);
+            const { at } = (call === 'purge' ? j.purged : j.withdrawn)!;
+            expect(Date.parse(at)).toBeGreaterThan(later.getTime());
+            expect(left!.updatedAt).toBe(at);
             expect(left!.expiredAt).toBe(j.withdrawn!.at);
+            expect(left!.validTo).toBe(j.withdrawn!.at);
           },
         );
 

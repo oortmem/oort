@@ -1011,8 +1011,9 @@ async function mayChangeJudgment(store: MemoryStore, grant: Grant, id: string): 
 
 /**
  * Changes judgment `id` as it is now, so a forget, purge, withdraw or confirm that landed since
- * the caller read it stays. `change` gets it and the time of the change (`now`, or the last write
- * when that is later) and returns undefined when there is nothing to do. True when this call
+ * the caller read it stays. `change` gets it and the one time every mark of the change has (`now`,
+ * or just after the last write when that is later), and returns undefined when there is nothing to
+ * do. True when this call
  * changed it; false when there was nothing to do or it is gone. One that kept changing is a
  * `PredictionError` of kind `conflict`: it is as it was, and the same call can be made again.
  */
@@ -1025,8 +1026,7 @@ async function changeJudgment(
 ): Promise<boolean> {
   let changed = false;
   const settled = await changeMemory(store, grant, id, now.toISOString(), (m, updatedAt) => {
-    const when = new Date(Math.max(now.getTime(), Date.parse(m.updatedAt)));
-    const next = isJudgmentMemory(m) ? change(m, when) : undefined;
+    const next = isJudgmentMemory(m) ? change(m, new Date(updatedAt)) : undefined;
     changed = next !== undefined;
     if (next === undefined) return m;
     if (!grantWrites(grant, m)) throw new GrantError();
