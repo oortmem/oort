@@ -282,6 +282,19 @@ export interface FactInterval {
   validTo?: string;
 }
 
+/**
+ * Where a memory that ended at `was` ends once a refine or a correction states `stated`: at the end
+ * that text sets, else still at `was`. Not when the text starts it then or later ("until November
+ * 20", then "from December 1"): it would be over before it begins.
+ */
+export function carriedEnd(stated: FactInterval, was: string | null): string | null {
+  const { validFrom, validTo } = stated;
+  if (validTo !== undefined) return validTo;
+  const isOver =
+    was !== null && validFrom !== undefined && Date.parse(was) <= Date.parse(validFrom);
+  return isOver ? null : was;
+}
+
 /** The decision that records the bounds a write read from its text; none when it read none. */
 export function intervalDecision(b: FactInterval): Decision[] {
   if (b.validFrom === undefined && b.validTo === undefined) return [];
@@ -291,15 +304,21 @@ export function intervalDecision(b: FactInterval): Decision[] {
 
 /**
  * Each bound as the last write that read one from its text recorded it (`intervalDecision`). A
- * write whose text sets none keeps the one an earlier text set.
+ * write whose text sets none keeps the one an earlier text set, as `carriedEnd` does for an end.
  */
 export function carriedInterval(decisions: readonly Decision[]): FactInterval {
   const out: FactInterval = {};
   for (const d of decisions) {
     if (d.stage !== 'temporal' || d.question !== 'interval') continue;
     const [from, to] = d.answer.split(' .. ');
-    if (from !== undefined && from !== 'turn') out.validFrom = from;
-    if (to !== undefined && to !== 'open') out.validTo = to;
+    const stated: FactInterval = {
+      ...(from !== undefined && from !== 'turn' && { validFrom: from }),
+      ...(to !== undefined && to !== 'open' && { validTo: to }),
+    };
+    const end = carriedEnd(stated, out.validTo ?? null);
+    if (stated.validFrom !== undefined) out.validFrom = stated.validFrom;
+    if (end === null) delete out.validTo;
+    else out.validTo = end;
   }
   return out;
 }

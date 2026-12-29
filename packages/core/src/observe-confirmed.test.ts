@@ -60,10 +60,12 @@ function world(texts: string[] = [MEMORY]) {
   return {
     live,
     get: (id: string): Promise<Memory | null> => store.get(TG, id),
+    put: (m: Memory): Promise<void> => store.upsert(TG, m),
     all: (): Promise<Memory[]> => store.list(TG, { validOnly: false }),
     /**
      * One turn that is split into `facts`, or is one fact, `whole`. `meanwhile` runs once, while the
-     * model is asked, and `after` once, right after the turn's first change to a memory.
+     * model is asked, and `after` once, right after the turn's first change to a memory. The answers
+     * are about the first memory found, or about `about`.
      */
     async save(
       facts: Fact[],
@@ -72,6 +74,7 @@ function world(texts: string[] = [MEMORY]) {
         meanwhile?: () => Promise<unknown>;
         after?: () => Promise<unknown>;
         whole?: boolean;
+        about?: string;
       } = {},
     ) {
       await ready;
@@ -114,7 +117,7 @@ function world(texts: string[] = [MEMORY]) {
                 return [{ candidateId: null, action: 'ADD', probability: 0.9, decisions: [] }];
               return candidates.map((c, i) => ({
                 candidateId: c.id,
-                action: i === 0 ? action : 'NOOP',
+                action: (o.about === undefined ? i === 0 : c.id === o.about) ? action : 'NOOP',
                 probability: 0.9,
                 decisions: [
                   { stage: 'reconcile', question: text, answer: action, probability: 0.9 },
@@ -388,6 +391,44 @@ describe('observe: another turn ends the memory while a fact that confirms it wa
       expect(await w.live()).toEqual([gone, TIME].sort());
     },
   );
+
+  describe('right after this turn planned what replaces it', () => {
+    const from = 'From 1 December 2026 CI runs on Node 22 and takes 12 minutes.';
+    const turn: Fact[] = [
+      [TIME, 'REINFORCE'],
+      [from, 'SUPERSEDE'],
+    ];
+    const at = async (w: ReturnType<typeof world>, day: string) =>
+      (await w.all())
+        .filter((m) => isCurrent(m, new Date(`${day}T12:00:00.000Z`)))
+        .map((m) => m.text)
+        .sort();
+
+    it('confirmed.is-kept-when-the-memory-is-given-an-end-before-the-new-one-starts', async () => {
+      const w = world();
+      const until = 'CI runs on Node 20 and takes 12 minutes until 20 November 2026.';
+      await w.save(turn, { after: () => w.save([[until, 'REFINE']], { about: 'm1' }) });
+      expect(await at(w, '2026-11-10')).toEqual([until, TIME].sort());
+      expect(await at(w, '2026-11-25')).toEqual([TIME]);
+      expect(await at(w, '2026-12-05')).toEqual([TIME, from].sort());
+    });
+
+    it('confirmed.is-kept-when-the-memory-is-retracted', async () => {
+      const w = world();
+      // As `retireFeedback` ends a memory that was wrong: its dates stay, and so does its link. A
+      // save that corrects one links it to the correction instead.
+      const retract = async () => {
+        const m = (await w.get('m1'))!;
+        const iso = NOW.toISOString();
+        await w.put({ ...m, expiredAt: iso, endReason: 'corrected', updatedAt: iso });
+      };
+      await w.save(turn, { after: retract });
+      const old = (await w.get('m1'))!;
+      const next = (await w.all()).find((m) => m.text === from)!;
+      expect([old.supersededBy, old.validTo]).toEqual([next.id, next.validFrom]);
+      expect(await at(w, '2026-11-25')).toEqual([TIME]);
+    });
+  });
 
   it('confirmed.a-fact-decided-again-as-a-repeat-is-not-lost-to-the-next-fact', async () => {
     // The first fact had a change to make, another turn made it, and now it only confirms that.

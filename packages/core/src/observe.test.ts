@@ -867,17 +867,24 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
       return {
         store,
         spy,
-        /** Saved on the day it is said, or `saved` days after `WED`. */
+        /** Saved on the day it is said, or `saved` days after `WED`; `split` by the writer. */
         say: (
           text: string,
           day: number,
           action: ReconcileDecision['action'],
           about?: string,
           saved = day,
+          split = false,
         ) => {
           next = [rec(about ?? null, action)];
           const now = later(saved);
-          return observe(obs(text, later(day).toISOString()), localScope(), { ...deps, now });
+          const { write } = deps;
+          const writeMany = async (o: Observation) => [await write.write(o, 'ADD')];
+          return observe(obs(text, later(day).toISOString()), localScope(), {
+            ...deps,
+            now,
+            ...(split && { write: { ...write, writeMany } }),
+          });
         },
         /** The bounds a stored memory's texts stated, first to last. */
         stated: async (id: string) =>
@@ -1412,6 +1419,61 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
         await say('Starting 2026-11-08 Ana works in Oslo.', 1, 'SUPERSEDE', a.memoryId);
         expect(await ends(store, a.memoryId)).toBe('2026-11-08T00:00:00.000Z');
       });
+
+      const LUND = 'The office is in Lund until November 20.';
+      const LUND_ENDS = '2026-11-21T00:00:00.000Z';
+      const CHANGES = (['REFINE', 'CORRECT'] as const).flatMap((action) =>
+        (['whole', 'split'] as const).map((turn) => [action, turn] as const),
+      );
+
+      it.each(CHANGES)(
+        'observe.a-%s-that-starts-after-the-old-end-does-not-end-there (%s)',
+        async (action, turn) => {
+          for (const start of ['December 1', 'November 21']) {
+            const { store, say, found } = calendar();
+            const a = await say(LUND, 0, 'ADD');
+            const text = `From ${start} the office is in Malmö.`;
+            const b = await say(text, 1, action, a.memoryId, 1, turn === 'split');
+            expect([start, await ends(store, b.memoryId)]).toEqual([start, null]);
+            // 5 and 25 November, and 5 December.
+            for (const day of [1.1, 21, 31]) {
+              expect([start, day, await found('office', day)]).toEqual([start, day, [b.memoryId]]);
+            }
+          }
+        },
+      );
+
+      it.each(CHANGES)(
+        'observe.a-%s-that-starts-before-the-old-end-or-states-no-start-ends-there (%s)',
+        async (action, turn) => {
+          for (const text of [
+            'From November 10 the office is in Malmö.',
+            'From November 20 the office is in Malmö.',
+            'The office is in Malmö.',
+          ]) {
+            const { store, say, found } = calendar();
+            const a = await say(LUND, 0, 'ADD');
+            const b = await say(text, 1, action, a.memoryId, 1, turn === 'split');
+            expect([text, await ends(store, b.memoryId)]).toEqual([text, LUND_ENDS]);
+            expect([text, await found('office', 21)]).toEqual([text, []]);
+          }
+        },
+      );
+
+      it.each(['REFINE', 'CORRECT'] as const)(
+        'observe.a-%s-that-starts-after-the-planned-next-one-is-shown-beside-it',
+        async (action) => {
+          const { say, found } = calendar();
+          const a = await say('The office is in Lund.', 0, 'ADD');
+          const oslo = 'From December 1 the office is in Oslo.';
+          const b = await say(oslo, 1, 'SUPERSEDE', a.memoryId);
+          const c = await say('From December 5 the office is in Malmö.', 2, action, a.memoryId);
+          expect(await found('office', 21)).toEqual([c.memoryId]);
+          // What was said last is not hidden by what was said before it.
+          const both = [b.memoryId, c.memoryId].sort();
+          expect((await found('office', 34)).sort()).toEqual(both);
+        },
+      );
 
       it('observe.an-older-turn-slotted-in-keeps-its-own-end', async () => {
         const { store, say } = calendar();
