@@ -2,10 +2,9 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { VERSION } from '@oortmem/core';
-import { tmpdir } from '../test/helpers.js';
+import { tmpdir, trustedTmpdir } from '../test/helpers.js';
 import { fakeAdapters } from '../test/helpers/sdk-fakes.js';
 import { createOortWith } from './sdk/create.js';
 import type { OortOptions } from './sdk/types.js';
@@ -29,16 +28,7 @@ import { wire } from './wire.js';
  * directory: a mounted-secret test is about the directories above the file, so those must not
  * depend on what `/tmp` looks like on the machine running it.
  */
-const sealed = (prefix: string): string => {
-  const root = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    '../../..',
-    '.test-homes',
-  );
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  fs.chmodSync(root, 0o700);
-  return fs.realpathSync(fs.mkdtempSync(path.join(root, prefix)));
-};
+const sealed = trustedTmpdir;
 
 /**
  * The memory protocol on `oort serve` (CON-108 §8.1): HTTP and hook frames on one socket, the
