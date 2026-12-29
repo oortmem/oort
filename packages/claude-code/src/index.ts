@@ -7,7 +7,6 @@ export {
   type HookLogger,
 } from './log.js';
 export {
-  answerLine,
   HARNESS_TAGS,
   OORT_MEMORY_TAG,
   parseTranscript,

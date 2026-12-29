@@ -281,28 +281,34 @@ function askId(b: Block): string | undefined {
   return 'answers' in input || 'annotations' in input ? undefined : str(b['id']);
 }
 
-/**
- * Every quote mark and bracket of any script, and the backslash. Left alone: an apostrophe inside a
- * word, and the plain brackets of code and asides. The letters are listed without `Lm`, which holds
- * `ʼ` itself: of two in a row, one would stay.
- */
-const QUOTE_MARKS =
-  /(?!(?<=[\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{N}])['’ʻʼ׳״][\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{N}])(?:[\p{Quotation_Mark}\p{Pi}\p{Pf}`´′-‷ʹ-ʽˮ˝׳״❛-❠\\]|(?![()[\]{}（）［］｛｝])[\p{Ps}\p{Pe}])/gu;
+/** A letter or digit. Not `ʼ` and `ꞌ`, which are quote marks here: of two in a row, one would stay. */
+const LETTER = String.raw`(?![Ꞌꞌ])[\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{N}]`;
+const EMOJI = String.raw`[\p{Extended_Pictographic}\p{Emoji_Modifier}]`;
+/** An apostrophe inside a word, and a joiner inside a word (Persian, Indic scripts) or an emoji. */
+const IN_A_WORD =
+  String.raw`['’ʻʼ׳״](?<=${LETTER}\p{M}*.)(?=${LETTER})|` +
+  String.raw`[\u200c\u200d](?<=(?:${LETTER}|${EMOJI})\p{M}*.)(?=${LETTER}|\p{M}|${EMOJI})`;
+/** Quote marks and brackets of every script but `()[]{}`, and characters that cannot be seen. */
+const MARKS = new RegExp(
+  String.raw`(?!${IN_A_WORD})(?:[\p{Quotation_Mark}\p{Pi}\p{Pf}´′-‷ʹ-ʽˮ˝Ꞌꞌ׳״〃❛-❠🙶🙷\p{Cc}\p{Cf}]|` +
+    String.raw`(?![()[\]{}（）［］｛｝])[\p{Ps}\p{Pe}])`,
+  'gu',
+);
 
 const oneLine = (s: string): string => s.replace(/[\s\u0085]+/g, ' ').trim();
-
-/** The assistant's words inside the answer line: with no quote mark left, they cannot close it. */
-const unquoted = (s: string): string => oneLine(s.replace(QUOTE_MARKS, ''));
+/** The assistant's words, without what could look like the end of a quote. */
+const unquoted = (s: string): string => oneLine(oneLine(s).replace(MARKS, ''));
 
 /**
- * One answer as it stands in the user's side of a turn. The question is the assistant's text, so it
- * comes last and without quote marks: nothing in it can look like an answer of the user.
+ * One answer as it stands in the user's side of a turn. The answer comes first, as a JSON string.
+ * The question is the assistant's text: it comes last, and loses its quote marks, backslashes and
+ * backticks. It can still say in plain words that the user agreed: rule 4a of the writer is for that.
  */
-export function answerLine(question: string, answer: string, notes = ''): string {
+function answerLine(question: string, answer: string, notes = ''): string {
   const own = (s: string): string => JSON.stringify(oneLine(s));
   return (
     `The user answered ${own(answer)}${notes === '' ? '' : ` and noted ${own(notes)}`} ` +
-    `to the assistant's question "${unquoted(question)}".`
+    `to the assistant's question "${unquoted(question.replace(/[\\`]/g, ''))}".`
   );
 }
 
@@ -328,23 +334,27 @@ function answerOf(row: Row): string | undefined {
   if (reply !== '') return line(asked.map((q) => str(q?.['question']) ?? '').join(' '), reply);
 
   /**
-   * An answer with the labels of the choices in it, which are the assistant's text, unquoted. Without
-   * the list of choices all of it may be a label.
+   * An answer to a question. The labels of the choices are the assistant's text. When one of them is
+   * in it and has marks, all of the answer loses its marks: one label can hold a part of another, or
+   * of two others and the comma between them. Without the choices, all of it may be a label.
    */
   const chosen = (question: string, answer: string): string => {
     const options = asked.find((q) => q?.['question'] === question)?.['options'];
-    if (!Array.isArray(options)) return unquoted(answer);
-    const labels = options.map((o) => str(objectOf(o)?.['label']));
-    return labels.reduce<string>((a, l) => (l ? a.replaceAll(l, () => unquoted(l)) : a), answer);
+    const labels = Array.isArray(options)
+      ? options.map((o) => str(objectOf(o)?.['label'])?.trim() ?? '')
+      : [answer];
+    const marked = labels.some((l) => answer.includes(l) && unquoted(l) !== l);
+    return marked ? unquoted(answer) : answer;
   };
   const lines: string[] = [];
   for (const [question, value] of Object.entries(objectOf(out['answers']) ?? {})) {
     const about = objectOf(objectOf(out['annotations'])?.[question]);
-    const answer = (
+    const given = (
       Array.isArray(value) ? value.filter((v) => str(v)).join(', ') : str(value)
     )?.trim();
-    if (!answer || answer === '[No preference]' || about?.['unanswered'] !== undefined) continue;
-    lines.push(line(question, chosen(question, answer), str(about?.['notes'])?.trim()));
+    if (!given || given === '[No preference]' || about?.['unanswered'] !== undefined) continue;
+    const answer = chosen(question, given);
+    if (answer !== '') lines.push(line(question, answer, str(about?.['notes'])?.trim()));
   }
   return lines.length === 0 ? undefined : lines.join('\n');
 }
@@ -492,16 +502,15 @@ export interface MergedTurns {
 export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
   const turns: DetailedTurn[] = [];
   let cut = -1;
-  /** The questions of the last turn that have no answer yet. */
-  let open = new Set<string>();
+  /** The questions of the last turn, by the id of the call: whether they still have no answer. */
+  let open = new Map<string, boolean>();
   for (const r of rows) {
     const prev = turns.at(-1);
     if (r.role === 'user') {
       if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
-      if (r.answer !== undefined && prev !== undefined && open.delete(r.answer.to)) {
-        const answers = (prev.turn.answers ??= []);
-        // A resumed session can write the call and its result again.
-        if (!answers.includes(r.answer.text)) answers.push(r.answer.text);
+      if (r.answer !== undefined && prev !== undefined && open.get(r.answer.to) === true) {
+        open.set(r.answer.to, false);
+        (prev.turn.answers ??= []).push(r.answer.text);
       }
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
@@ -519,13 +528,14 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
       const t = prev.turn;
       if (r.text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${r.text}` : r.text;
       t.toolSummaries.push(...r.summaries);
-      for (const id of r.asks) open.add(id);
+      // A resumed session can write a call and its result again: the first answer stands.
+      for (const id of r.asks) if (!open.has(id)) open.set(id, true);
       t.uuid = r.uuid;
       t.timestamp = r.timestamp ?? t.timestamp;
       prev.rowUuids.push(r.uuid);
       continue;
     }
-    open = new Set(r.asks);
+    open = new Map(r.asks.map((id) => [id, true]));
     turns.push({
       turn: {
         uuid: r.uuid,
