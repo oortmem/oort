@@ -44,6 +44,40 @@ describe('serve protocol', () => {
     expect(() => encodeFrame({ s: 'x'.repeat(MAX_FRAME_BYTES) })).toThrow(/too large/);
   });
 
+  it('serve.every-test-home-keeps-its-socket-inside (CON-227)', () => {
+    // Where a home's path is too long, `socketPathFor` moves the socket to /tmp without a word, and
+    // tests would share that folder. The longest place is macOS's temp folder with the folder of a
+    // test run (scripts/test-temp.mjs) in it. Read from the source of each test that names the
+    // daemon or the built program: its prefixes, each with the longest home it spells out.
+    const run = `/private/var/folders/xx/${'x'.repeat(30)}/T/ot123`;
+    const homes = [
+      ["'home'", "'.oort'", '/home/.oort'],
+      ["'oort-home'", "'oort-home'", '/oort-home'],
+      ["'.oort'", "'.oort'", '/.oort'],
+      ["'home'", "'home'", '/home'],
+    ] as const;
+    const files = fs
+      .readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.test.ts'));
+    const prefixes: string[] = [];
+    const tooLong: string[] = [];
+    for (const file of files) {
+      const text = fs.readFileSync(path.join(import.meta.dirname, file), 'utf8');
+      if (!/'main\.js'|serve-(client|daemon|protocol)|'(doctor|serve)'/.test(text)) continue;
+      const home = homes.find(([a, b]) => text.includes(a) && text.includes(b))?.[2] ?? '';
+      for (const [, prefix = ''] of text.matchAll(/\btmpdir\('([^']+)'\)/g)) {
+        prefixes.push(prefix);
+        const dir = `${run}/${prefix}XXXXXX${home}`;
+        if (socketPathFor(dir) !== `${dir}/oort.sock`) {
+          tooLong.push(`${file}: shorten the prefix '${prefix}' (its home is <folder>${home})`);
+        }
+      }
+    }
+    expect(tooLong).toEqual([]);
+    // The search itself still finds them.
+    expect(prefixes).toEqual(expect.arrayContaining(['oort-serve-', 'oort-hookerr-']));
+  });
+
   it('serve.socket-path-beside-the-home-or-a-short-fallback', () => {
     expect(socketPathFor('/Users/a/.oort')).toBe('/Users/a/.oort/oort.sock');
     const long = `/Users/a/${'d'.repeat(120)}/.oort`;
