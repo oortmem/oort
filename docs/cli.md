@@ -1773,6 +1773,10 @@ turn's UTC offset when its timestamp has one:
 - A start and an end are joined only when they are about one fact. "We have used pnpm since April. The
   registry was down from June 1 to June 7." keeps the start and sets no end.
 - Only the first 8,000 characters of a fact are read for dates.
+- A new fact with both a start that lies ahead and an end is current from when it is said until its
+  end: "on vacation from December 20 until January 5" is found in November. One with only a start
+  ("starting 1 April") is not found until then, and one that supersedes another waits too: the old
+  one holds until its start.
 - A start earlier than the fact it replaces ("since October" for a fact stored in November) still
   makes the new fact current; the old one is closed at its own start.
 

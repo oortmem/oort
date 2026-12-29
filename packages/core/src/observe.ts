@@ -396,7 +396,21 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       ? new Date(Date.parse(to) - DAY_MS).toISOString()
       : from;
   const validTo = bounds.validTo ?? null;
-  const validFrom = startBefore(bounds.validFrom ?? turnAt.toISOString(), validTo);
+  const ahead = bounds.validFrom !== undefined && Date.parse(bounds.validFrom) > turnAt.getTime();
+  // A plan ("on vacation from December 20 until January 5") is known from when it is said; the start
+  // it states stays in the `interval` decision. A start with no end is waited for, and so is a
+  // change: what it changes holds until then, also where this write may not close it (`chosen`).
+  const isPlan = ahead && bounds.validTo !== undefined && chosen.action !== 'SUPERSEDE';
+  const start = isPlan ? undefined : bounds.validFrom;
+  const validFrom = startBefore(start ?? turnAt.toISOString(), validTo);
+  // The start of `m` rewritten or corrected. One that is current stays so: a refine never moves it to
+  // a later day, a correction only to one that has passed ("since June, not since April").
+  const startAfter = (m: Memory): string => {
+    const stated = bounds.validFrom ?? m.validFrom;
+    const isCurrent = Date.parse(m.validFrom) <= turnAt.getTime();
+    const isLater = action === 'CORRECT' ? ahead : Date.parse(stated) > Date.parse(m.validFrom);
+    return isCurrent && isLater ? m.validFrom : stated;
+  };
   // When what it tells of happened, read against the turn's own time, then the turn's
   // day: recall ranks time questions by it. It never bounds validity.
   const occurred = occurredFor(w.text, turnAt, offset);
@@ -417,7 +431,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       embedding: a.embedding,
       tier: prior.tier === 'cold' ? 'warm' : prior.tier,
       salience: Math.max(prior.salience, a.salience),
-      validFrom: startBefore(bounds.validFrom ?? prior.validFrom, to),
+      validFrom: startBefore(startAfter(prior), to),
       validTo: to,
       // Undefined when the reader failed: the earlier text's event time does not carry over.
       occurred,
@@ -503,9 +517,9 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   if (action === 'CORRECT' && prior !== undefined) {
     // The prior was never true: retract it in transaction time and put the correction in its
     // place in valid time. Its valid interval is left alone, so as-of reads skip it by reason.
-    // The correction keeps bounds its own text states, else takes the prior's.
+    // The correction keeps bounds its own text states, else takes the prior's (see `startAfter`).
     const to = bounds.validTo ?? prior.validTo;
-    const from = startBefore(bounds.validFrom ?? prior.validFrom, to);
+    const from = startBefore(startAfter(prior), to);
     await store.upsertMany(grant, [
       withDecisions({ ...base, validFrom: from, validTo: to }),
       {
