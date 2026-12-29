@@ -189,8 +189,36 @@ describe('drexDecider', () => {
     });
 
     it('and nothing when the reply names none that can be shown', async () => {
-      const unusable = [undefined, 7, '', 'jev-1', 'drex-\u001b[2J', `drex-${'x'.repeat(100)}`];
+      const unusable = [
+        undefined,
+        7,
+        ['drex-max-v3'],
+        '',
+        'jev-1',
+        'drex-\u001b[2J',
+        `drex-${'x'.repeat(100)}`,
+      ];
       expect(await told(...unusable)).toEqual([]);
+    });
+
+    it('for the gate only, whose answer the cut-off is applied to', async () => {
+      const names: string[] = [];
+      const { fetchFn, sent } = fakeNace();
+      const drex = drexDecider({ apiKey: KEY, fetch: fetchFn, onModel: (m) => void names.push(m) });
+      await drex.reconcile(obs, []);
+      await drex.sufficient!({ query: 'which port', memories: [], cold: [] });
+      expect([sent.length, names]).toEqual([2, []]);
+      await drex.gate(obs);
+      expect(names).toEqual(['drex-max-v2.5']);
+    });
+
+    it('and keeps the answers when the listener throws', async () => {
+      const { fetchFn, sent } = fakeNace();
+      const onModel = () => {
+        throw new Error('the listener broke');
+      };
+      const g = await drexDecider({ apiKey: KEY, fetch: fetchFn, onModel }).gate(obs);
+      expect([g.shouldStore, sent.length]).toEqual([0.9, 1]);
     });
 
     it('not from a reply that failed', async () => {

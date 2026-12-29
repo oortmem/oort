@@ -41,9 +41,10 @@ export interface DrexDeciderOptions {
    */
   storeAt?: number;
   /**
-   * Called with the model that each reply says answered. Nace.AI answers for a retired model with a
-   * newer one, whose probabilities `storeAt` was not measured on. It does not say when a model
-   * changes under the same name. A reply that names no model is not reported.
+   * Called with the model that says how sure it is that a turn is worth keeping, the answer that
+   * `storeAt` is applied to; no other question's reply is reported. Nace.AI answers for a retired
+   * model with a newer one, which `storeAt` was not measured on. It does not say when a model changes
+   * under the same name. A reply that names no model is not reported. What this throws is ignored.
    */
   onModel?: (model: string) => void;
   /** https, or http on this machine. */
@@ -186,13 +187,21 @@ export function drexDecider(opts: DrexDeciderOptions = {}): DecisionController {
     return { failure: UNREADABLE, waitMs: 0 };
   }
 
-  const read = ({ answers, model }: Reply): Record<string, unknown> => {
-    if (typeof model === 'string' && MODEL_NAME.test(model)) opts.onModel?.(model);
-    return answers;
+  const report = (model: unknown): void => {
+    if (typeof model !== 'string' || !MODEL_NAME.test(model)) return;
+    try {
+      opts.onModel?.(model);
+    } catch {
+      // The reply is good, whatever the listener made of it.
+    }
   };
 
   const ask: Ask = async (state, questions) => {
     const body = JSON.stringify({ state, questions, model });
+    const read = (reply: Reply): Record<string, unknown> => {
+      if ('should_store' in questions) report(reply.model);
+      return reply.answers;
+    };
     const deadline = new AbortController();
     const endsAt = Date.now() + timeoutMs;
     const timer = setTimeout(() => deadline.abort(), timeoutMs);
