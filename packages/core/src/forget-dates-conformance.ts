@@ -433,6 +433,20 @@ export function forgetDatesConformance(
         expect(r.notRewritten).toEqual([{ id: c, reason: 'changed' }]);
       });
 
+      it('forget-dates.a-memory-before-takes-no-forgotten-start-from-one-that-keeps-it', async () => {
+        const s = await story();
+        const a = await s.say('The dev server runs on port 3000.', '2026-10-30T10:00:00.000Z');
+        const plan = 'The dev server runs on port 4000 since 2026-11-25.';
+        const p = await s.say(plan, A, 'SUPERSEDE', a);
+        const c = await s.say('Correction: it is port 4001.', CORRECTED, 'CORRECT', p);
+        const busy = racing(s, c, (n) => ({ updatedAt: `2026-11-17T00:00:0${n % 10}.000Z` }));
+        const r = await s.forget(p, AHEAD, {}, busy);
+        expect(r.notRewritten).toEqual([{ id: c, reason: 'changed' }]);
+        // It took the plan's start, and its own text states none.
+        expect((await s.get(c)).validFrom).toBe('2026-11-25T00:00:00.000Z');
+        expect((await s.get(a)).validTo).toBeNull();
+      });
+
       it('forget-dates.when-a-correction-was-said-does-not-move', async () => {
         const { s, a, c } = await corrected();
         await s.store.upsert(TG, withoutSaidAt(await s.get(c)));
@@ -844,6 +858,12 @@ export function forgetDatesConformance(
             expect(ends.first.validTo).toBe('2026-12-02T00:00:00.000Z');
           },
         );
+
+        it('forget-dates.it-ends-on-the-forgotten-day-when-the-next-one-states-it-too', async () => {
+          const same = 'Correction: it is port 4001 since 2026-11-25.';
+          const r = await planned('The dev server runs on port 3000.', [same]);
+          expect(r.first.validTo).toBe('2026-11-25T00:00:00.000Z');
+        });
 
         it('forget-dates.it-does-not-end-where-a-corrected-plan-would-have-started', async () => {
           const wrong = 'Correction: it is port 4002 since 2026-12-10.';

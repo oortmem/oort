@@ -722,6 +722,11 @@ async function redateAround(
     }
     return null;
   };
+  /** Whether `x` starts where it does by its own text: one that could not be changed can still have
+   *  the start it took from the forgotten one. */
+  const hasOwnStart = (x: Memory): boolean =>
+    ![gone.validFrom, ...statedBounds(gone, 'validFrom')].includes(x.validFrom) ||
+    statedBounds(x, 'validFrom').includes(x.validFrom);
   /**
    * Where the next one after `m` starts, once linked past the forgotten one; null when none does,
    * or when `m` had ended. A corrected one is passed over, and so is one that was still to begin
@@ -734,7 +739,8 @@ async function redateAround(
     for (let n = 0; x !== null && x.supersededBy !== null && n <= MAX_CHAIN; n++) {
       x = await store.get(grant, x.supersededBy);
       if (x === null || x.id === gone.id || x.endReason === 'corrected') continue;
-      if (begun.has(x.id) || Date.parse(x.validFrom) > t) return x.validFrom;
+      const hasStart = begun.has(x.id) || Date.parse(x.validFrom) > t;
+      if (hasStart && hasOwnStart(x)) return x.validFrom;
     }
     return null;
   };
