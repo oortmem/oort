@@ -8,8 +8,8 @@ model may replace another.
 | File                | What it holds                                                                        |
 | ------------------- | ------------------------------------------------------------------------------------ |
 | `rows.jsonl`        | 466 synthetic rows: 64 turns, 394 facts beside 1 to 5 memories, 8 facts on their own |
-| `gate-tuning.jsonl` | 141 more turns, to choose a gate threshold on                                        |
-| `gate-test.jsonl`   | 299 more turns, to judge that threshold on                                           |
+| `gate-tuning.jsonl` | 139 more turns, to choose a gate threshold on                                        |
+| `gate-test.jsonl`   | 296 more turns, to judge that threshold on                                           |
 | `LABELS.md`         | The rule every label follows                                                         |
 | `results/`          | Saved answers of the models that were asked                                          |
 
@@ -30,17 +30,18 @@ file when a question has changed since, or when a row is missing, repeated or un
 A gate threshold has its own commands ([the rule](#choosing-a-gate-threshold)):
 
 ```sh
-pnpm eval decisions run --set gate-tuning --out tuning.jsonl     # 141 rows a run
+pnpm eval decisions run --set gate-tuning --out tuning.jsonl     # 139 rows a run
 pnpm eval decisions thresholds tuning.jsonl                      # the errors at every threshold, and the one to use
-pnpm eval decisions run --set gate-test --out test.jsonl         # 299 rows a run
+pnpm eval decisions run --set gate-test --out test.jsonl         # 296 rows a run
 pnpm eval decisions gate a.jsonl test.jsonl --at 0.5 --at 0.35   # may B at 0.35 replace A at 0.5?
 pnpm eval decisions gate test.jsonl --at 0.35                    # one model's errors, by kind and language
 ```
 
-A run makes one call a row, and each `run` command one more before the first: 424 calls for three
-runs of the tuning set and 898 for three of the test set, plus retries. The saved answers hold the
+A run makes one call a row, and each `run` command one more before the first: 418 calls for three
+runs of the tuning set and 889 for three of the test set, plus retries. The saved answers hold the
 probability as the model gave it, so another threshold needs no new calls. `thresholds` reads only
-answers to the tuning set and `gate` only answers to the test set.
+answers to the tuning set and `gate` only answers to the test set. The model in use is asked the test
+set too, for `a.jsonl`. When B is the same model at another threshold, give the same file twice.
 
 To add a model, give it an entry in `packages/bench/src/deciders.ts`: a `DecisionController` that
 sends its requests through the `fetch` it is given, which is where the eval reads the answering
@@ -175,7 +176,7 @@ instructions, which both commands print.
 20261229: within each kind, label, and English or not, every third row in a drawn order went to the
 tuning set. A third of the rows are not in English: Swedish, German and Spanish, then Japanese, and a
 few each in thirteen other languages. Given the paths of both files, `pnpm eval decisions split` writes
-the same two files again.
+the same two files again, as long as no label has changed.
 
 | Kind           | Label | Tuning | Test | What the turn is                                             |
 | -------------- | ----- | ------ | ---- | ------------------------------------------------------------ |
@@ -190,11 +191,11 @@ the same two files again.
 | `chat`         | skip  | 9      | 19   | small talk and acknowledgements                              |
 | `command`      | skip  | 9      | 19   | something to do once                                         |
 | `progress`     | skip  | 9      | 19   | how far the work at hand has come                            |
-| `general`      | skip  | 9      | 19   | general knowledge                                            |
-| `hypothetical` | skip  | 9      | 18   | an idea nobody decided on                                    |
+| `general`      | skip  | 9      | 18   | general knowledge                                            |
+| `hypothetical` | skip  | 8      | 18   | an idea nobody decided on                                    |
 | `quoted`       | skip  | 9      | 19   | a text to translate, correct or explain, or a made-up sample |
-| `guess`        | skip  | 8      | 18   | the answer is only a guess, and says so                      |
-| `noise`        | skip  | 7      | 16   | a long turn with nothing lasting in it                       |
+| `guess`        | skip  | 8      | 16   | the answer is only a guess, and says so                      |
+| `noise`        | skip  | 6      | 16   | a long turn with nothing lasting in it                       |
 
 A test compares every two turns, in and across the sets and with `rows.jsonl`, by the runs of four
 characters they share. It fails above 0.3 of all runs in either. The most alike, "Yes please." and
@@ -212,7 +213,7 @@ direction, are the fewest that fall below p = 0.05 (two-sided exact sign test: 5
 | 141 that must change one                 | 4.3 points                           | 5.6 points                  |
 | 24, the keep rows this set started from  | 25 points                            | 31 points                   |
 | 152 turns to store, in the gate test set | 3.9 points                           | 5.2 points                  |
-| 147 turns to skip, in the gate test set  | 4.1 points                           | 5.3 points                  |
+| 144 turns to skip, in the gate test set  | 4.2 points                           | 5.5 points                  |
 
 The verdict is stricter than that. Against Jev's baseline, a model that ends, loses or overwrites 4
 more true memories and saves none is already refused. A model that is exactly as good but goes wrong
@@ -241,9 +242,9 @@ of the time when they differ on 6 turns. With 152 it may miss 3 more, and 4 more
 | 18                                            | 24%                         | 59%      |
 
 These rates assume that both models also miss the same 5% of the turns. On the turns to skip, the
-candidate may store 14 more. The tuning set has 72 and 69 turns, so one turn is 1.4 points: it shows
-where a threshold is far off, and neighbouring stretches often differ by a turn or two. How good the
-threshold is, only the test set says.
+candidate may store 14 more. The tuning set has 72 and 67 turns, so one turn is about 1.5 points: it
+shows where a threshold is far off, and neighbouring stretches often differ by a turn or two. How
+good the threshold is, only the test set says.
 
 A model that makes no such mistake on 277 rows may still make one in up to 1.4% of cases like these
 (95% interval).
@@ -263,12 +264,16 @@ show that the rule is right, and no person has checked every label.
 The rows of the two gate sets were written on 2026-12-29 by one language model, which had not seen any
 model's answers to the 64 turns or to these. It labelled them, and later labelled all 448 again from
 the rule alone, in another order and without the first labels. No label came out different. It was the
-same model in the same session, so that is weak evidence. It called 8 rows arguable, and they are
-left out: three where the user picks between drafts of a picture, which could pass for a decision, two
-remarks the user makes about themselves in passing, two guesses beside a small fact, and a what-if
-answered with a claim about the software. Those 8 were all labelled skip. Nobody else has labelled
-these rows yet. Only `store` is labelled in them, not `type` and `volatile`, which play no part in the
-threshold.
+same model in the same session, so that is weak evidence, and nobody else has labelled these rows
+yet. 12 turns were arguable and are left out, all of them labelled skip:
+
+- four where the user picks one of several drafts, which could pass for a decision;
+- two remarks the user makes about themselves in passing;
+- four guesses beside a small fact, such as what a file does not say;
+- two what-ifs answered with a claim about the software.
+
+One more is left out because it named a real person. Only `store` is labelled in these rows, not
+`type` and `volatile`, which play no part in the threshold.
 
 Whether a fact says everything a memory says (`same`) was labelled later, after both Jev versions
 had answered, on the 78 memories whose labels allow `REINFORCE`. The author, who knew the answers,
