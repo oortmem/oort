@@ -1106,33 +1106,126 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
         expect(await found('vacation', 68)).toEqual([b.memoryId]);
       });
 
-      it('observe.a-plan-takes-the-place-of-a-fact-that-still-waits', async () => {
+      it('observe.a-moved-change-that-still-waits-never-holds', async () => {
         const { store, spy, say, found } = calendar();
-        const a = await say('Starting 2026-12-01 deploys need approval.', 0, 'ADD');
-        const text = 'Deploys need approval only from 2026-12-10 until 2026-12-20.';
-        const b = await say(text, 1, 'SUPERSEDE', a.memoryId);
-        expect(order(b)).toBe('in-order');
-        expect(await store.get(TG, b.memoryId!)).toMatchObject({
-          validFrom: later(1).toISOString(),
+        const a = await say('Deploys are open.', 0, 'ADD');
+        const first = 'Deploys need approval from 2026-12-01 until 2026-12-10.';
+        const b = await say(first, 1, 'SUPERSEDE', a.memoryId);
+        const moved = 'Deploys need approval from 2026-12-10 until 2026-12-20.';
+        const c = await say(moved, 2, 'SUPERSEDE', b.memoryId);
+        expect(order(c)).toBe('in-order');
+        expect(await store.get(TG, c.memoryId!)).toMatchObject({
+          validFrom: later(2).toISOString(),
           validTo: '2026-12-21T00:00:00.000Z',
           expiredAt: null,
-          supersedes: a.memoryId,
+          supersedes: b.memoryId,
         });
         // It never began: it holds at no time, and ended when that was said.
-        expect(await store.get(TG, a.memoryId!)).toMatchObject({
+        expect(await store.get(TG, b.memoryId!)).toMatchObject({
+          validFrom: '2026-12-01T00:00:00.000Z',
           validTo: '2026-12-01T00:00:00.000Z',
-          expiredAt: later(1).toISOString(),
+          expiredAt: later(2).toISOString(),
           endReason: 'superseded',
-          supersededBy: b.memoryId,
+          supersededBy: c.memoryId,
         });
-        for (const day of [2, 30, 40]) expect(await found('deploys', day)).toEqual([b.memoryId]);
-        expect(await found('deploys', 60)).toEqual([]);
-        // The next turn is compared with the new one only.
+        for (const day of [30, 40]) expect(await found('deploys', day)).toEqual([c.memoryId]);
+        // The next turn is not compared with the one that never began.
         await say('Deploys need approval from Ana.', 3, 'NOOP');
-        expect(spy.reconcile.at(-1)?.map((m) => m.id)).toEqual([b.memoryId]);
+        expect(spy.reconcile.at(-1)?.map((m) => m.id)).not.toContain(b.memoryId);
       });
 
-      it('observe.a-plan-takes-the-place-of-a-waiting-fact-with-no-record-of-its-start', async () => {
+      it.each([
+        ['for-a-while', 'Ana is in Tokyo from 2027-01-04 until 2027-01-15.'],
+        ['for-good', 'Starting 2027-01-04 Ana works in Tokyo.'],
+      ])('observe.a-change-%s-of-an-open-fact-that-still-waits-waits-too', async (_how, text) => {
+        const { store, say, found } = calendar();
+        const oslo = await say('Ana works in Oslo.', 0, 'ADD');
+        const rome = await say(
+          'Starting 2026-12-01 Ana works in Rome.',
+          1,
+          'SUPERSEDE',
+          oslo.memoryId,
+        );
+        const tokyo = await say(text, 2, 'SUPERSEDE', rome.memoryId);
+        // Rome is where she works from December, and no plan with an end.
+        expect(await store.get(TG, rome.memoryId!)).toMatchObject({
+          validFrom: '2026-12-01T00:00:00.000Z',
+          validTo: '2027-01-04T00:00:00.000Z',
+          expiredAt: null,
+          supersededBy: tokyo.memoryId,
+        });
+        expect(await found('Ana', 3)).toEqual([oslo.memoryId]);
+        expect(await found('Ana', 30)).toEqual([rome.memoryId]);
+        expect(await found('Ana', 62)).toEqual([tokyo.memoryId]);
+      });
+
+      it('observe.an-open-fact-that-waits-and-is-given-an-end-is-no-plan', async () => {
+        const { store, say, found } = calendar();
+        const a = await say('Starting 2026-12-01 Ana works in Rome.', 0, 'ADD');
+        await say('Ana works in Rome until 2027-06-30.', 1, 'REFINE', a.memoryId);
+        const text = 'Ana is in Tokyo from 2027-01-04 until 2027-01-15.';
+        const b = await say(text, 2, 'SUPERSEDE', a.memoryId);
+        expect((await store.get(TG, b.memoryId!))?.validFrom).toBe('2027-01-04T00:00:00.000Z');
+        expect(await found('Ana', 30)).toEqual([a.memoryId]);
+      });
+
+      it('observe.a-change-from-the-same-day-takes-the-place-of-what-waits', async () => {
+        const { store, say, found } = calendar();
+        const oslo = await say('Ana works in Oslo.', 0, 'ADD');
+        const rome = 'Starting 2026-12-01 Ana works in Rome.';
+        const a = await say(rome, 1, 'SUPERSEDE', oslo.memoryId);
+        const b = await say('Starting 2026-12-01 Ana works in Milan.', 2, 'SUPERSEDE', a.memoryId);
+        expect((await store.get(TG, a.memoryId!))?.expiredAt).toBe(later(2).toISOString());
+        expect(await found('Ana', 3)).toEqual([oslo.memoryId]);
+        expect(await found('Ana', 30)).toEqual([b.memoryId]);
+      });
+
+      it.each(['REFINE', 'CORRECT'] as const)(
+        'observe.an-end-and-a-start-from-two-texts-of-a-%s-make-no-plan',
+        async (action) => {
+          const { store, say, found } = calendar();
+          const a = await say('The price is $20 until 2026-12-31.', 0, 'ADD');
+          const text = 'Starting 2026-12-01 the price is $20 with tax.';
+          const b = await say(text, 1, action, a.memoryId);
+          const next = 'The price is $25 from 2027-01-01 until 2027-03-01.';
+          const c = await say(next, 2, 'SUPERSEDE', b.memoryId);
+          // It holds today, and until its own end.
+          expect((await store.get(TG, b.memoryId!))?.validTo).toBe('2027-01-01T00:00:00.000Z');
+          expect(await found('price', 3)).toEqual([b.memoryId]);
+          expect(await found('price', 60)).toEqual([c.memoryId]);
+        },
+      );
+
+      it('observe.a-range-that-has-begun-is-no-plan-when-a-later-text-starts-ahead', async () => {
+        const { store, say, found } = calendar();
+        const a = await say('The freeze holds from 2026-10-01 until 2026-12-31.', 0, 'ADD');
+        await say('Starting 2026-12-10 the freeze blocks hotfixes too.', 1, 'REFINE', a.memoryId);
+        const next = 'The freeze holds from 2027-01-10 until 2027-01-20.';
+        const b = await say(next, 2, 'SUPERSEDE', a.memoryId);
+        expect((await store.get(TG, b.memoryId!))?.validFrom).toBe('2027-01-10T00:00:00.000Z');
+        expect(await found('freeze', 3)).toEqual([a.memoryId]);
+      });
+
+      it('observe.a-plan-put-off-past-its-first-start-can-still-be-moved', async () => {
+        const { say, found } = calendar();
+        const a = await say('My vacation is from 2026-12-01 until 2026-12-31.', 0, 'ADD');
+        const text = 'Correction: the vacation is starting 2026-12-10.';
+        const b = await say(text, 1, 'CORRECT', a.memoryId);
+        // On December 5: past the first start, and before the one that counts.
+        const c = await say(MOVED, 31, 'SUPERSEDE', b.memoryId);
+        expect(await found('vacation', 32)).toEqual([c.memoryId]);
+      });
+
+      it('observe.what-replaced-a-plan-is-no-plan-itself', async () => {
+        const { store, say, found } = calendar();
+        const a = await say(VACATION, 0, 'ADD');
+        const b = await say('The vacation is cancelled.', 2, 'SUPERSEDE', a.memoryId);
+        const c = await say(MOVED, 5, 'SUPERSEDE', b.memoryId);
+        expect((await store.get(TG, c.memoryId!))?.validFrom).toBe('2027-01-10T00:00:00.000Z');
+        expect(await found('vacation', 6)).toEqual([b.memoryId]);
+      });
+
+      it('observe.a-waiting-fact-with-no-record-of-its-dates-is-no-plan', async () => {
         // As an import leaves one whose decisions it could not read.
         const { store, say, found } = calendar();
         const validFrom = '2026-12-01T00:00:00.000Z';
@@ -1140,8 +1233,8 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
         await store.upsert(TG, { ...a, embedding: vec(100, 0, 0, 0) });
         const text = 'Deploys need approval only from 2026-12-10 until 2026-12-20.';
         const b = await say(text, 20, 'SUPERSEDE', 'A');
-        expect(await found('deploys', 21)).toEqual([b.memoryId]);
-        expect((await store.get(TG, 'A'))?.endReason).toBe('superseded');
+        expect(await found('deploys', 30)).toEqual(['A']);
+        expect(await found('deploys', 40)).toEqual([b.memoryId]);
       });
 
       it.each(['REFINE', 'CORRECT'] as const)(
