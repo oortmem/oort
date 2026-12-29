@@ -177,7 +177,8 @@ describe('sqlite: another process writes while a save is about to (CON-231)', ()
       expect(r.outcome).toBe('added');
       const left = await store.list(TG, { validOnly: false });
       expect(left.map((m) => m.text)).toEqual(['noted: auth on port 4000']);
-      expect(JSON.stringify(left)).not.toContain('3000');
+      // With the word: a random id can hold the number.
+      expect(JSON.stringify(left)).not.toContain('port 3000');
       await other.close();
       await store.close();
     },

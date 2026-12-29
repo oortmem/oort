@@ -42,6 +42,13 @@ type Kind = (typeof STORES)[number];
 const unseen = (kind: Kind, method: string, together = false) =>
   kind !== 'all' && (method === 'upsertMany' || (method === 'get' && together));
 
+/**
+ * What `ms` hold, as a person or an export could read it, without the ids: a random one can hold
+ * any short number, such as a port.
+ */
+const readableOf = (ms: Memory | Memory[]): string =>
+  JSON.stringify(ms).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, 'id');
+
 /** 1 March 2026 plus `n` days, at 10:00 UTC. */
 const day = (n: number): string => new Date(Date.UTC(2026, 2, 1 + n, 10)).toISOString();
 
@@ -76,6 +83,8 @@ interface Turn {
   facts: string | string[];
   at: string;
   action?: Action | 'REINFORCE';
+  /** What the decision model answers when it is asked again: for the first memory it is shown. */
+  then?: 'REINFORCE' | 'NOOP';
   path?: Path;
   /** Runs once, while the model that is asked last before the write is answering. */
   meanwhile?: () => Promise<unknown>;
@@ -122,9 +131,11 @@ function world(kind: Kind = 'all') {
       await t.atCall.run();
     });
     const wait = async () => void (await waits.shift()?.());
+    const asked = calls.reconcile;
     const decide = async (text: string, candidates: Memory[]): Promise<ReconcileDecision[]> => {
-      const c = candidates.find((m) => subject(m.text) === subject(text));
-      const action = c === undefined ? 'ADD' : (t.action ?? 'REFINE');
+      const then = calls.reconcile > asked + 1 ? t.then : undefined;
+      const c = candidates.find((m) => then !== undefined || subject(m.text) === subject(text));
+      const action = c === undefined ? 'ADD' : (then ?? t.action ?? 'REFINE');
       const decisions = [{ stage: 'reconcile', question: 'c', answer: action, probability: 0.9 }];
       return [{ candidateId: c?.id ?? null, action, probability: 0.9, decisions }];
     };
@@ -203,8 +214,8 @@ function world(kind: Kind = 'all') {
         .filter((m) => m.expiredAt === null && m.supersededBy === null)
         .map((m) => m.text)
         .sort(),
-    /** Everything the store holds, as a person or an export could read it. */
-    readable: async () => JSON.stringify(await all()),
+    /** Everything the store holds. */
+    readable: async () => readableOf(await all()),
     get: (id: string) => full.get(TG, id),
   };
 }
@@ -388,7 +399,7 @@ describe('observe: a newer turn saved while an older one waits (CON-231)', () =>
         const ms = await store.list(TG, { validOnly: false });
         const live = ms.filter((m) => m.expiredAt === null && m.supersededBy === null);
         expect([action, live.map((m) => m.text)]).toEqual([action, ['auth on port 5000']]);
-        expect([action, JSON.stringify(ms).includes('4000')]).toEqual([action, true]);
+        expect([action, readableOf(ms).includes('4000')]).toEqual([action, true]);
       }
     });
   });
@@ -617,7 +628,7 @@ describe('observe: what happens to the turn itself (CON-231)', () => {
         answer: 'add-instead',
         probability: 1,
       });
-      expect(JSON.stringify(own)).not.toMatch(/3000|700/);
+      expect(readableOf(own)).not.toMatch(/3000|700/);
       // It ends: at most three tries, of which the last asks for no decision.
       const others = n;
       expect(w.calls.reconcile - before.reconcile - others).toBe(2);
@@ -654,53 +665,61 @@ describe('observe: what happens to the turn itself (CON-231)', () => {
 });
 
 describe('observe: a fact decided again (CON-231)', () => {
-  it('meanwhile.is-never-about-what-this-turn-wrote', async () => {
-    // Asked again, this decision model takes whatever memory it is shown first.
-    const store = createMemoryStore();
-    const say = (facts: string[], at: string, meanwhile?: () => Promise<unknown>) => {
-      let asked = 0;
-      const w = (text: string): WrittenMemory => ({
-        text,
-        stub: text,
-        entities: [],
-        type: 'semantic',
-      });
-      const pick = (text: string, cs: Memory[]): ReconcileDecision[] => {
-        const c = cs.find((m) => m.text.split(' ')[0] === text.split(' ')[0]) ?? cs[0];
-        const action = c === undefined || asked === 0 ? 'ADD' : 'SUPERSEDE';
-        const candidateId = action === 'ADD' ? null : c!.id;
-        return [{ candidateId, action, probability: 0.9, decisions: [] }];
-      };
-      return observe(
-        { userText: facts.join('. '), assistantText: '', toolSummaries: [], at },
-        localScope(),
-        {
-          store,
-          config,
-          embed: { dimension: 4, embed: async (ts) => ts.map(() => vec(1, 2, 3, 4)) },
-          decide: {
-            gate: async () => ({ shouldStore: 1, salience: 0.5, types: {}, decisions: [] }),
-            reconcile: async (o, cs) => (asked++, pick(o.userText, cs)),
-            reconcileMany: async (items) => {
-              if (meanwhile !== undefined) asked++;
-              const r = items.map((i) => pick(i.obs.userText, i.candidates));
-              await meanwhile?.();
-              return r;
-            },
-          },
-          write: { write: async () => w(facts[0]!), writeMany: async () => facts.map(w) },
-        },
-      );
-    };
-    await say(['auth on port 3000'], day(0));
-    const db = await say(['db on host alpha'], day(0));
-    const r = await say(['auth on port 4000', 'db on host beta'], day(5), () =>
-      store.forget(TG, db.memoryId!),
-    );
+  it.each(STORES)('meanwhile.is-never-about-what-this-turn-wrote (%s)', async (kind) => {
+    const w = world(kind);
+    // The history of auth leads to its current memory, which this turn writes.
+    await w.save({ facts: 'auth on port 3000', at: day(0) });
+    await w.save({ facts: 'auth on port 3500', at: day(1), action: 'SUPERSEDE', path: 'split' });
+    const db = await w.save({ facts: 'db on host alpha', at: day(2) });
+    const r = await w.save({
+      facts: ['auth on port 4000', 'db on host beta'],
+      at: day(5),
+      action: 'SUPERSEDE',
+      then: 'REINFORCE',
+      path: 'split',
+      meanwhile: () => w.forget(db.memoryId!),
+    });
+    // Shown the first fact's memory, the model would call the second a repeat of it, and lose it.
     expect(r.memories.map((m) => m.outcome)).toEqual(['superseded', 'added']);
-    const live = (await store.list(TG, { validOnly: false })).filter((m) => m.expiredAt === null);
-    expect(live.map((m) => m.text).sort()).toEqual(['auth on port 4000', 'db on host beta']);
+    expect(await w.live()).toEqual(['auth on port 4000', 'db on host beta']);
   });
+
+  it.each(STORES)(
+    'meanwhile.a-turn-that-only-repeated-a-memory-is-not-kept-beside-what-replaced-it (%s)',
+    async (kind) => {
+      const w = world(kind);
+      await w.save({ facts: 'auth on port 3000', at: day(0) });
+      const r = await w.save({
+        facts: 'auth on port 3000',
+        at: day(3),
+        action: 'REINFORCE',
+        then: 'NOOP',
+        meanwhile: () => w.save({ facts: 'auth on port 4000', at: day(5), action: 'CORRECT' }),
+      });
+      // As when it is saved after that change: nothing new in it, and nothing it is about.
+      expect(r.outcome).toBe('skipped');
+      expect(await w.live()).toEqual(['auth on port 4000, not auth on port 3000']);
+    },
+  );
+
+  it.each(cases(ACTIONS, PATHS, STORES))(
+    'meanwhile.a-turn-that-had-something-to-say-is-kept-when-nothing-is-about-it-any-more (%s, %s, %s)',
+    async (action, path, kind) => {
+      const w = world(kind);
+      await w.save({ facts: 'db on host alpha', at: day(0) });
+      const { memoryId } = await w.save({ facts: 'auth on port 3000', at: day(0) });
+      const r = await w.save({
+        facts: 'auth on port 4000',
+        at: day(5),
+        action,
+        then: 'NOOP',
+        path,
+        meanwhile: () => w.forget(memoryId!),
+      });
+      expect(r.outcome).toBe('added');
+      expect(await w.live()).toEqual(['auth on port 4000', 'db on host alpha']);
+    },
+  );
 
   it.each(STORES)(
     'meanwhile.a-later-forget-still-finds-what-was-worded-from-the-memory (%s)',
@@ -777,7 +796,7 @@ describe('observe: saves and forgets in any order, inside each other (CON-231)',
       `  ${m.id.slice(0, 4)} "${m.text}" ${m.validFrom} to ${m.validTo ?? 'now'}` +
       (m.supersededBy === null ? '' : `, ${m.endReason} by ${m.supersededBy.slice(0, 4)}`) +
       (m.expiredAt === null ? ', current' : '');
-    /** The ports whose words the store holds. Not their digits: an id can have those. */
+    /** The ports whose words the store holds. */
     const held = async () => {
       const text = await w.readable();
       const now = new Set([...said.keys()].filter((p) => text.includes(`port ${p}`)));

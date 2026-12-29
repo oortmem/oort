@@ -104,6 +104,36 @@ describe('recall', () => {
     expect(live?.embedding).toBeDefined();
   });
 
+  it('recall.a-cold-memory-forgotten-while-it-is-restored-stays-forgotten (CON-231)', async () => {
+    for (const guarded of [true, false]) {
+      const full = await setup([]);
+      await seedCold(
+        full,
+        makeMemory({ id: 'c', text: 'quokka migration notes', stub: 'quokka migration' }),
+      );
+      const store: MemoryStore = {
+        ...full,
+        // Read, and forgotten before the memory is written back.
+        coldGet: async (grant, id) => {
+          const blob = await full.coldGet(grant, id);
+          await full.forget(TG, id);
+          return blob === null ? null : { ...blob, embedding: vec(1, 2, 3, 4) };
+        },
+      };
+      if (!guarded) {
+        delete store.upsertAllIfUnchanged;
+        delete store.upsertManyIfUnchanged;
+      }
+      const r = await recall({ text: 'quokka', scope: SCOPE }, { store, config });
+      expect(await full.get(TG, 'c')).toBeNull();
+      // Read before the forget, so this answer still has it, as it was stored.
+      expect(r.memories.map((m) => [m.id, m.tier, m.explanation.hydrated])).toEqual([
+        ['c', 'cold', false],
+      ]);
+      expect(r.degraded ?? []).not.toContain('hydrate-failed');
+    }
+  });
+
   it('recall.lost-cold-embedding-stays-cold-lexical-only', async () => {
     // Pins what spec §8 says about a lost cold blob: nothing re-derives the embedding yet.
     const store = await setup([]);
