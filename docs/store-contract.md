@@ -739,6 +739,12 @@ grant filtering of `linksOf`, and `neighbours`: its kinds and weights, hubs, the
 `hive` rules, blocks, ended memories, the place filter, the budget, the caps, and that rows outside
 a reader's grant change nothing for that reader.
 
+A store with `upsertManyIfUnchanged` can also run `forgetDatesConformance(name, make, options)`: a
+whole forget over fixed cases and random chains of dated memories, after which no day that only the
+forgotten text stated may be left. `options.chains` is the number of chains (600 when not set).
+`options.raw(store)` returns all your store keeps as text, with its times as ISO dates, so that a
+date in a table of its own is found too.
+
 `@oortmem/core/store-conformance` exports `storeConformance(name, make)`. It runs the contract
 tests and the isolation suite:
 
