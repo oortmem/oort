@@ -133,8 +133,9 @@ returns `status`:
 Each of the `precedents` carries its `verdict`, `reason` (the expert's words: data, not
 instructions), `by`, `similarity`, `confirmed` and `agentRecorded`.
 
-`JudgeOptions` are `limit`, `threshold`, `minSimilarity`, `minAgreement`, `includeImported` and
-`includeAgentRecorded`. Never let a model set the last two. `judge.apply` sends the item and the
+`JudgeOptions` are `limit`, `threshold`, `minSimilarity`, `minAgreement`, `includeImported`,
+`includeAgentRecorded` and `verdicts` (newer than 0.12.0: the labels a person may resolve the item
+with). Never let a model set `includeImported` or `includeAgentRecorded`. `judge.apply` sends the item and the
 precedents' reasons to TypeSafe, or to Nace.AI when Drex decides. In a regulated domain treat
 every answer as a suggestion a person confirms.
 
@@ -149,49 +150,67 @@ matched.
 ```ts
 import { createOort } from 'oortmem';
 
-// A review screen where a person decides runs in the expert role.
-await using oort = await createOort({
+// The whole loop, as a review app runs it. A person decides through this handle, so it has the
+// expert role. The model's code gets only `agent`.
+await using review = await createOort({
   mode: 'local',
-  judge: { role: 'expert', operator: 'ada' },
+  judge: { role: 'expert', operator: 'review-app' },
 });
+const agent = review.scoped({ judgeRole: 'agent' });
 
-for (const subject of [
-  'Post claims a miracle cure for colds',
-  'Post claims a herbal cure for colds',
-]) {
-  await oort.judge.record({
+// What Ada can answer. (`verdicts` in apply, `recorded` and `changed` are newer than 0.12.0.)
+const verdicts = ['approved', 'rejected', 'escalate'];
+
+// 1. Teach it decisions you already have. With `ref`, running this again records nothing twice.
+for (const [ref, subject] of [
+  ['post-1', 'Post claims a miracle cure for colds'],
+  ['post-2', 'Post claims a herbal cure for colds'],
+] as const) {
+  await review.judge.record({
+    ref,
     subject,
     verdict: 'rejected',
+    verdicts,
     reason: 'A medical claim with no source.',
     domain: 'content',
     by: 'ada',
   });
 }
 
-// judge.apply keeps each answer as a prediction and returns its id.
-const r = await oort.judge.apply({
-  summary: 'Satire post about a miracle cure for colds',
-  domain: 'content',
-});
+// 2. Ask how she would decide a new post. The answer is kept as a prediction.
+const r = await agent.judge.apply(
+  { ref: 'post-3', summary: 'Satire post about a miracle cure for colds', domain: 'content' },
+  { verdicts },
+);
+if (r.predictionId === undefined) throw new Error(`not kept: ${r.notKept}`);
 
-// Later, the person decides. A different verdict with a reason becomes a judgment, word for word,
-// so the next judge.apply on a similar item cites it.
-const { agrees, judgment } = await oort.judge.resolve(r.predictionId!, {
-  verdict: 'approved',
-  reason: 'Satire, clearly labelled as parody.',
-  by: 'ada',
-});
-console.log(agrees, judgment?.outcome); // false 'added' (agrees is null when there was no prediction)
+// 3. Your screen shows her the post, the prediction and its precedents. Record what she decides,
+// in her words. If the answer is lost, send the same again: it is recorded once.
+const decision = { verdict: 'approved', reason: 'Satire, clearly labelled as parody.', by: 'ada' };
+const first = await review.judge.resolve(r.predictionId, decision);
+const again = await review.judge.resolve(r.predictionId, decision);
+console.log(first.recorded, first.changed, again.changed); // true true false
 
-// Agreement and calibration over every resolved prediction.
-const live = await oort.judge.evalLive();
-console.log(live.resolved, live.bands.length);
+// 4. The next post like it cites her decision.
+const next = await agent.judge.apply(
+  { ref: 'post-4', summary: 'Satire post about a herbal cure for colds', domain: 'content' },
+  { verdicts },
+);
+console.log(next.precedents.some((p) => p.id === first.judgment?.id)); // true
+
+// 5. Measure how often the predictions were right.
+const live = await review.judge.evalLive({ domain: 'content' });
+console.log(live.resolved, live.pending); // 1 1
 ```
 
 - `agrees` is `null` when judging needed the expert. The verdict must be one of the prediction's
-  verdicts.
+  verdicts: the precedents', or `approved` and `rejected` without any, unless `judge.apply` got
+  `verdicts`.
 - A reason makes a new judgment, word for word, unless the person agreed. The next
-  `judge.apply` on a similar item cites it.
+  `judge.apply` on a similar item cites it. `recorded` says whether it did, and `notRecorded` why
+  not: `agreed` or `no-reason` (newer than 0.12.0).
+- The same `resolve` sent again returns the first answer with `changed: false` (newer than
+  0.12.0). A different decision, or the same one by another person, is `already-resolved`.
 - An unknown id is `not-found`. An already resolved, expired (30 days) or purged prediction is
   `refused` with reason `already-resolved`, `expired` or `purged`. None of them writes anything.
 - In the agent role, `resolve` follows the rules for `record`, needs the whole prediction id,

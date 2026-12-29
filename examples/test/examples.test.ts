@@ -205,15 +205,15 @@ describe('SDK examples (run)', () => {
     await oort.close();
   });
 
-  it('predictions: applies, resolves with a different verdict, reports agreement', async () => {
+  it('predictions: the whole loop, a decision sent twice is recorded once and then cited', async () => {
     const { out } = await runExample('predictions.ts');
-    const [agrees, outcome] = out[0]!.split(' ');
-    expect(['false', 'null']).toContain(agrees);
-    expect(outcome).toBe('added');
-    expect(out[1]).toBe('1 6');
+    expect(out).toEqual(['true true false', 'true', '1 1']);
     const oort = await open({ mode: 'local' });
     const { judgments } = await oort.judge.list();
-    expect(judgments.map((j) => j.reason)).toContain('Satire, clearly labelled as parody.');
+    // Resolved twice, recorded once, under the item's own ref.
+    expect(
+      judgments.filter((j) => j.reason === 'Satire, clearly labelled as parody.'),
+    ).toMatchObject([{ verdict: 'approved', subject: { ref: 'post-3' } }]);
     await oort.close();
   });
 

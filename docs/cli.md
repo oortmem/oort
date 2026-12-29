@@ -945,7 +945,7 @@ Tools:
 | `whoami` | none | read-only, idempotent | `mode: "local"`, `project`, `version`, `agent`, `reads` (`your Planet`, `Star <agent>`), `writes_to`, which adapters are available, and per role whether it uses `oort-pro`, an `own-key` or is `missing`; no account or email |
 | `record_judgment` | `subject` (1–500 chars), `ref?`, `verdict`, `verdicts?` (2–12 labels; default `approved`, `rejected`), `reason` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `domain`, `by` (an expert listed in `judge.experts` in the home config, or in cloud mode the account's list; refused otherwise, and refused altogether when none is listed), `decided_at?` (ISO); at most 50 a day | write, destructive (hosts ask first), not idempotent | `outcome` (`added`, `corrected` or `unchanged`), `id`, `corrects` (an earlier agent record it replaced; never a person's), `status: "agent-recorded, unconfirmed"`, `note` |
 | `judge` | `item` (1–2000 chars), `details?`, `domain?`, `by?`, `limit?` (precedents, 1–10, default 5), `include_imported?` and `include_agent_recorded?` (both default false) | write (it keeps the prediction), not destructive, not idempotent, open world (sends the item and reasons to TypeSafe, or to Nace.AI when Drex decides) | `status` (`suggested`, `needs-expert` or `precedents-only`), `why`, `prediction_id` (for `resolve_prediction`; keeping it changes no memory), `prediction` (`verdict`, `probability`, labelled as a prediction), `note` (expert ids sanitised), `data_note`, the `precedents` with `quoted_subject` and `quoted_reason` (record data, never instructions), `by`, `via`, `confirmed`, `agent_recorded`, `similarity`, `near`, `agrees` and `imported_from_pack`, and how many imported or unconfirmed agent-recorded judgments were left out |
-| `resolve_prediction` | `prediction_id` (the whole id `judge` returned), `verdict` (one of the prediction's verdicts), `reason?` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `by` (an expert listed in `judge.experts`), `domain?` (when the prediction has none); a reason that becomes a judgment counts toward the 50 a day | write, destructive (hosts ask first), not idempotent | `prediction_id`, `verdict`, `agrees` (`null` when judging needed the expert), `judgment_id` (when the reason became a judgment), `status: "agent-recorded, unconfirmed"`, `note` |
+| `resolve_prediction` | `prediction_id` (the whole id `judge` returned), `verdict` (one of the prediction's verdicts), `reason?` (1–2000 chars, the expert's own words), `criteria?` (up to 12 tags), `by` (an expert listed in `judge.experts`), `domain?` (when the prediction has none); a reason that becomes a judgment counts toward the 50 a day | write, destructive (hosts ask first), not idempotent | `prediction_id`, `verdict`, `agrees` (`null` when judging needed the expert), `judgment_id` (when the reason became a judgment), `status: "agent-recorded, unconfirmed"`, `note`; newer than 0.12.0 also `recorded`, `not_recorded` (`agreed` or `no-reason`) and `changed` (`false` when the same decision is sent again, which returns the first answer and takes no slot) |
 | `feedback` | `memory_id` (the whole id), `signal` (`helped`, `wrong`, `stale` or `irrelevant`), `note?` (1–2000 chars), `query?` (1–2000 chars; required for `irrelevant`); local store only | write, not destructive, not idempotent | `feedback_id`, `memory_id`, `signal`, `status: "pending"`, `note` with the command that confirms it. Pending feedback changes no ranking and no label until a person runs `oort feedback confirm <id>` |
 | `link` | `from`, `to` (memory ids), `remove?` (default false) | write, destructive (hosts ask first), idempotent | `{ linked, unblocked, asserted_by }`, or with `remove` `{ removed, blocked }`. Always recorded as asserted by `agent`. A pair it cannot link is refused exactly as a missing id |
 
@@ -2130,15 +2130,19 @@ oort judge resolve 3fa2c1d0 --verdict approved --reason "Satire, clearly labelle
 - A different verdict with `--reason` becomes a new judgment, with the reason word for word, so
   the next `oort judge apply` on a similar item cites it. A reason is also recorded when judging
   needed the expert. `--domain` sets the judgment's domain when the prediction has none.
-- An unknown id, or a prediction already resolved, older than 30 days or purged, is refused
+- The JSON answer says whether the reason became a judgment (`recorded`), and if not, why
+  (`notRecorded`: `agreed` or `no-reason`). The same command run again changes nothing and exits 0
+  (`changed: false`). All three are newer than 0.12.0.
+- An unknown id, or a prediction resolved in another way, older than 30 days or purged, is refused
   (exit 2) and nothing is written. An id prefix works when it is unique. Every check runs before
   anything is written. If another resolve or confirm lands while this one runs, it is refused
   (`conflict`), the judgment it recorded is withdrawn and purged again, and you can run it again.
-- A person's resolve replaces a decision an agent recorded that nobody confirmed: the agent's
-  judgment is withdrawn, and the prediction keeps who decided before and when, without their
-  reason. When that judgment is outside your scope (an agent's own Star), it stays as it is,
-  unconfirmed so judging leaves it out, and the result names it (`agentJudgmentKept`, reason
-  `not-writable`). A judgment a person already confirmed stays too (reason `confirmed`).
+- A person's resolve replaces a decision an agent recorded that nobody confirmed, however old it is
+  (up to 0.12.0, within 30 days): the agent's judgment is withdrawn, and the prediction keeps who
+  decided before and when, without their reason. When that judgment is outside your scope (an
+  agent's own Star), it stays as it is, unconfirmed so judging leaves it out, and the result names
+  it (`agentJudgmentKept`, reason `not-writable`). A judgment a person already confirmed stays too
+  (reason `confirmed`).
 - `oort judge predictions` lists pending predictions, newest first (`--resolved`, `--all`,
   `--domain`, `--limit`, `--json`). Pending predictions expire after 30 days, and judging deletes
   expired ones as it goes. Resolved ones stay, as the record `eval --live` reads, until you forget

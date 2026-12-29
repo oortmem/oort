@@ -686,7 +686,11 @@ now (see [In Oort Cloud](sdk.md#in-oort-cloud)).
 
 `judge.apply` keeps each answer as a prediction (`r.prediction_id`). `judge.resolve` records what
 the expert then decided, and `judge.eval_live` reports agreement and calibration, as in
-[TypeScript](sdk.md#predictions-and-what-the-expert-decided).
+[TypeScript](sdk.md#predictions-and-what-the-expert-decided), where the whole loop is shown.
+Newer than 0.12.0: `judge.apply` takes `verdicts`, the labels a person may choose from;
+`ResolveResult` has `recorded`, `not_recorded` (`agreed` or `no-reason`) and `changed`; and the
+same `judge.resolve` sent again returns the first answer with `changed` false. With an older
+`oort` on the machine those three are `None`, and `verdicts` is refused (`OortUsageError`).
 
 <!-- example: examples/python/judgments.py -->
 

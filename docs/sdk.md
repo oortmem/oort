@@ -127,7 +127,7 @@ Keys given in code stay in memory. They are kept out of every enumerable field, 
 | `judge.confirm(id, { reviewer? })`             | `{ id, changed }`                          | expert role only | `refused` (`expert-only`: the dashboard) |
 | `judge.withdraw(id)`                           | `{ id, withdrawn, changed, by }`           | expert role only | `refused` (`expert-only`: the dashboard) |
 | `judge.experts.get()` / `judge.experts.set(experts)` | `{ experts }`                        | `get` (`set`: `experts-in-config`) | `get`; `set`: `refused` (`expert-only`: the dashboard) |
-| `judge.resolve(predictionId, { verdict, reason?, criteria?, by, domain?, reviewer? })` | `ResolveView` (`agrees`, `prediction`, `judgment?`) | yes | `refused` |
+| `judge.resolve(predictionId, { verdict, reason?, criteria?, by, domain?, reviewer? })` | `ResolveView` (`agrees`, `changed`, `recorded`, `prediction`, `judgment?`) | yes | `refused` |
 | `judge.listPredictions({ status?, limit?, domain? })` | `{ predictions }`                   | yes   | `refused`                 |
 | `judge.getPrediction(id)` / `judge.forgetPrediction(id)` | `PredictionView` / `{ id, forgotten }` | yes | `refused`               |
 | `judge.evalLive({ domain?, includeAgentResolved? })` | `LiveEvalView`                       | yes   | `refused`                 |
@@ -424,57 +424,83 @@ try {
 
 `judge.apply` keeps each answer as a prediction: the item, the predicted verdict, its probability
 and the precedents it cited. `JudgeResult.predictionId` is its id. When the person decides,
-`judge.resolve` records it.
+`judge.resolve` records it. This is the whole loop:
 
 <!-- example: examples/src/predictions.ts -->
 
 ```ts
 import { createOort } from 'oortmem';
 
-// A review screen where a person decides runs in the expert role.
-await using oort = await createOort({
+// The whole loop, as a review app runs it. A person decides through this handle, so it has the
+// expert role. The model's code gets only `agent`.
+await using review = await createOort({
   mode: 'local',
-  judge: { role: 'expert', operator: 'ada' },
+  judge: { role: 'expert', operator: 'review-app' },
 });
+const agent = review.scoped({ judgeRole: 'agent' });
 
-for (const subject of [
-  'Post claims a miracle cure for colds',
-  'Post claims a herbal cure for colds',
-]) {
-  await oort.judge.record({
+// What Ada can answer. (`verdicts` in apply, `recorded` and `changed` are newer than 0.12.0.)
+const verdicts = ['approved', 'rejected', 'escalate'];
+
+// 1. Teach it decisions you already have. With `ref`, running this again records nothing twice.
+for (const [ref, subject] of [
+  ['post-1', 'Post claims a miracle cure for colds'],
+  ['post-2', 'Post claims a herbal cure for colds'],
+] as const) {
+  await review.judge.record({
+    ref,
     subject,
     verdict: 'rejected',
+    verdicts,
     reason: 'A medical claim with no source.',
     domain: 'content',
     by: 'ada',
   });
 }
 
-// judge.apply keeps each answer as a prediction and returns its id.
-const r = await oort.judge.apply({
-  summary: 'Satire post about a miracle cure for colds',
-  domain: 'content',
-});
+// 2. Ask how she would decide a new post. The answer is kept as a prediction.
+const r = await agent.judge.apply(
+  { ref: 'post-3', summary: 'Satire post about a miracle cure for colds', domain: 'content' },
+  { verdicts },
+);
+if (r.predictionId === undefined) throw new Error(`not kept: ${r.notKept}`);
 
-// Later, the person decides. A different verdict with a reason becomes a judgment, word for word,
-// so the next judge.apply on a similar item cites it.
-const { agrees, judgment } = await oort.judge.resolve(r.predictionId!, {
-  verdict: 'approved',
-  reason: 'Satire, clearly labelled as parody.',
-  by: 'ada',
-});
-console.log(agrees, judgment?.outcome); // false 'added' (agrees is null when there was no prediction)
+// 3. Your screen shows her the post, the prediction and its precedents. Record what she decides,
+// in her words. If the answer is lost, send the same again: it is recorded once.
+const decision = { verdict: 'approved', reason: 'Satire, clearly labelled as parody.', by: 'ada' };
+const first = await review.judge.resolve(r.predictionId, decision);
+const again = await review.judge.resolve(r.predictionId, decision);
+console.log(first.recorded, first.changed, again.changed); // true true false
 
-// Agreement and calibration over every resolved prediction.
-const live = await oort.judge.evalLive();
-console.log(live.resolved, live.bands.length);
+// 4. The next post like it cites her decision.
+const next = await agent.judge.apply(
+  { ref: 'post-4', summary: 'Satire post about a herbal cure for colds', domain: 'content' },
+  { verdicts },
+);
+console.log(next.precedents.some((p) => p.id === first.judgment?.id)); // true
+
+// 5. Measure how often the predictions were right.
+const live = await review.judge.evalLive({ domain: 'content' });
+console.log(live.resolved, live.pending); // 1 1
 ```
 
 - `agrees` is `true` or `false` when there was a prediction, and `null` when judging needed the
   expert. The verdict must be one of the prediction's verdicts.
+- Those are the verdicts of the precedents it cited or, with none, `approved` and `rejected`. If
+  your people use others, pass them as `verdicts` in `judge.apply`'s options (newer than 0.12.0),
+  or the first item of a domain cannot be resolved with them. They do not change what is
+  predicted. A predicted verdict they lack is added, so a person can agree with it.
 - A reason makes a new judgment, unless the person agreed. It is stored word for word and needs a
   domain: the one you pass, else the prediction's.
-- An unknown id is `not-found`. A prediction that is already resolved, older than 30 days or
+- `recorded` (newer than 0.12.0) says whether a judgment holds the decision. When it is `false`,
+  `notRecorded` says why: `agreed` (with a reason or without, there is nothing new to learn) or
+  `no-reason`. A disagreement without a reason changes no later answer, so ask for one.
+- `resolve` can be sent again (newer than 0.12.0). The same decision by the same person returns
+  the first answer with `changed: false`, and nothing is written. The same means the verdict, the
+  reason, the criteria (in any order), `by`, `reviewer`, the judgment's domain, and the handle's
+  role and `operator`. Anything else is `already-resolved`. That includes a second person who
+  decides the same thing: the first person's decision stays the one on record.
+- An unknown id is `not-found`. A prediction resolved in another way, older than 30 days or
   purged is `refused` with reason `already-resolved`, `expired` or `purged`. None of them writes
   anything. Another resolve or confirm landing meanwhile is `refused`, `conflict` (retryable):
   the judgment this call recorded is withdrawn and purged again.
@@ -484,8 +510,8 @@ console.log(live.resolved, live.bands.length);
   `judge.confirm(predictionId)`, and an expert role's own `resolve` replaces it (the agent's
   judgment is withdrawn, or kept and named in `agentJudgmentKept`: with
   `agentJudgmentKeptReason: 'not-writable'` outside the handle's scope, or `'confirmed'` when a
-  person already confirmed it). A prefix that matches both a judgment and a prediction is
-  `ambiguous-id`. `evalLive` leaves unconfirmed decisions out unless `includeAgentResolved` is
+  person already confirmed it), however old the prediction is (newer than 0.12.0). A prefix that
+  matches both a judgment and a prediction is `ambiguous-id`. `evalLive` leaves unconfirmed decisions out unless `includeAgentResolved` is
   set.
 - `evalLive` reports `overall` agreement, agreement on `suggested` items and their `coverage`,
   calibration per probability band (`bands`: `from`, `to`, `predicted`, `agreed`, `agreement`,
@@ -496,7 +522,8 @@ console.log(live.resolved, live.bands.length);
   another project does not list or resolve it; predictions kept before this were unbound.
   Above 5,000 pending from one author at its home (any project), or 50,000 from all authors there,
   `judge.apply` answers without keeping one (`kept: false`,
-  `notKept: 'pending-cap'`); a failed write is `notKept: 'write-failed'`.
+  `notKept: 'pending-cap'`); a failed write is `notKept: 'write-failed'`, and so is an answer that
+  cites a judgment withdrawn or forgotten while it was being made.
 - Withdrawing, purging or forgetting a judgment first removes the text of every prediction that
   cited it; if one could not be purged the call fails (`internal`, `predictions-not-purged`,
   retryable) and the judgment is unchanged. `judge.forgetPrediction(id)` deletes one prediction
