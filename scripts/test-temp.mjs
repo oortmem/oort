@@ -67,7 +67,12 @@ function abandoned(dir) {
   }
 }
 
-const mark = (dir) => fs.writeFileSync(path.join(dir, MARK), JSON.stringify({ pid: process.pid }));
+function mark(dir) {
+  const file = path.join(dir, MARK);
+  // Removed first, and `wx`: a link that a test left under this name is not written through.
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+}
 
 /**
  * Removes a run folder and what is in it. A link inside is removed, never followed. What is left,
@@ -115,9 +120,10 @@ function startedIn(pid, dir) {
  * waiting for its workers, and a worker in the middle of a test writes the removed folder again.
  * So does an `oort serve` that a hook of a test started: the hook has ended, so only the folder in
  * the daemon's environment shows whose it is. Only this checkout's daemons are asked.
+ * Returns the command lines of what it stopped.
  */
 function stopProcesses(dir) {
-  const stopped = new Set();
+  const stopped = new Map();
   for (let i = 0; i < 20; i++) {
     const all = processes();
     const tree = new Set([process.pid]);
@@ -133,12 +139,11 @@ function stopProcesses(dir) {
           stopped.has(p.pid) ||
           (p.command.endsWith(`${SERVE} serve`) && startedIn(p.pid, dir)),
       )
-      .map((p) => p.pid)
       // Drops the `ps` above, which has ended by now.
-      .filter(running);
-    if (left.length === 0) return;
-    for (const pid of left) {
-      stopped.add(pid);
+      .filter((p) => running(p.pid));
+    if (left.length === 0) break;
+    for (const { pid, command } of left) {
+      stopped.set(pid, command);
       try {
         process.kill(pid, 'SIGKILL');
       } catch {
@@ -146,6 +151,7 @@ function stopProcesses(dir) {
       }
     }
   }
+  return [...stopped.values()];
 }
 
 export default function setup() {
@@ -159,8 +165,11 @@ export default function setup() {
   if (!keep) mark(dir);
   process.env.TMPDIR = process.env.TEMP = process.env.TMP = dir;
   // `exit`, not a teardown: Vitest runs no teardown after a signal, and before its workers stop.
-  process.once('exit', () => {
-    stopProcesses(dir);
+  process.once('exit', (code) => {
+    const stopped = stopProcesses(dir);
+    // After a signal (128 and up) the workers are expected here. Otherwise a test forgot something.
+    if (code < 128)
+      for (const c of stopped) console.error(`test-temp: left running, stopped: ${c}`);
     if (keep) console.error(`test-temp: kept ${dir}`);
     else remove(dir);
   });

@@ -237,37 +237,53 @@ describe('the folder of a test run', () => {
     expect(fs.existsSync(path.join(outside, 'ot007', MARK))).toBe(true);
   });
 
-  it('temp.a-daemon-that-lost-its-parent-stops-with-its-own-run-only', async () => {
-    // `oort hook` starts `oort serve` and ends, so nothing links the daemon to the run but the
-    // folder in its environment. A stand-in with the same command line, started the same way.
-    const tmp = folder('tmp');
-    const orphan = (file: string, where: string): string => `
+  it.each([
+    ['an-interrupted', 143],
+    ['a-passing', 0],
+  ] as const)(
+    'temp.a-daemon-that-lost-its-parent-stops-with-%s-run-of-its-own',
+    async (_, code) => {
+      // `oort hook` starts `oort serve` and ends, so nothing links the daemon to the run but the
+      // folder in its environment. A stand-in with the same command line, started the same way.
+      const tmp = folder('tmp');
+      const orphan = (file: string, where: string): string => `
   await new Promise((r) => spawn(process.execPath, ['-e', \`
     const c = require('node:child_process').spawn(process.execPath,
       ['-e', 'setTimeout(() => {}, 60000)', ${JSON.stringify(SERVE)}, 'serve'],
       { detached: true, stdio: 'ignore', env: { OORT_HOME: \${JSON.stringify(${where})} } });
     require('node:fs').writeFileSync(${JSON.stringify(file)}, String(c.pid)); c.unref();
   \`]).once('exit', r));`;
-    const [mine, other] = [path.join(tmp, '..', 'mine.pid'), path.join(tmp, '..', 'other.pid')];
-    const w = workspace({
-      body: `${orphan(mine, "path.join(dir, 'home')")}${orphan(other, "'/elsewhere/ot000/home'")}
-  await new Promise((r) => setTimeout(r, 30000));`,
-    });
-    const run = start(w.dir, tmp);
-    await until(() => fs.existsSync(other) && fs.readFileSync(other, 'utf8') !== '');
-    const [m, o] = [mine, other].map((f) => Number(fs.readFileSync(f, 'utf8'))) as [number, number];
-    try {
-      expect([gone(m), gone(o)]).toEqual([false, false]);
-      run.child.kill('SIGTERM');
-      const r = await run.done;
-      expect(r.code, r.out).toBe(143);
-      await until(() => gone(m), 5_000);
-      expect(gone(o)).toBe(false);
-      expect(fs.readdirSync(tmp)).toEqual([]);
-    } finally {
-      for (const pid of [m, o]) if (!gone(pid)) process.kill(pid, 'SIGKILL');
-    }
-  });
+      const pids = folder('pids');
+      const [mine, other] = [path.join(pids, 'mine'), path.join(pids, 'other')];
+      // Written when both starters have ended: until then the daemons are still in the run's tree.
+      const ready = path.join(pids, 'ready');
+      const w = workspace({
+        body: `${orphan(mine, "path.join(dir, 'home')")}${orphan(other, "'/elsewhere/ot000/home'")}
+  fs.writeFileSync(${JSON.stringify(ready)}, '');
+  await new Promise((r) => setTimeout(r, ${code === 0 ? 1000 : 30000}));`,
+      });
+      const run = start(w.dir, tmp);
+      await until(() => fs.existsSync(ready));
+      const [m, o] = [mine, other].map((f) => Number(fs.readFileSync(f, 'utf8'))) as [
+        number,
+        number,
+      ];
+      try {
+        expect([gone(m), gone(o)]).toEqual([false, false]);
+        if (code !== 0) run.child.kill('SIGTERM');
+        const r = await run.done;
+        expect(r.code, r.out).toBe(code);
+        // A test that leaves a daemon behind has a fault, so the run names it.
+        const named = r.out.split('\n').filter((l) => l.startsWith('test-temp: left running'));
+        expect(named).toEqual(code === 0 ? [expect.stringContaining(`${SERVE} serve`)] : []);
+        await until(() => gone(m), 5_000);
+        expect(gone(o)).toBe(false);
+        expect(fs.readdirSync(tmp)).toEqual([]);
+      } finally {
+        for (const pid of [m, o]) if (!gone(pid)) process.kill(pid, 'SIGKILL');
+      }
+    },
+  );
 
   // Root may remove anything, so nothing can be left there.
   it.skipIf(process.getuid?.() === 0)(
