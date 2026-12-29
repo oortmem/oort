@@ -741,6 +741,29 @@ export function forgetDatesConformance(
         expect(validity(await s.get(b))).toEqual([A, said]);
       });
 
+      it('forget-dates.a-turn-saved-before-a-corrected-change-that-waits-ends-the-one-before', async () => {
+        const s = await story();
+        const first = 'The dev server runs on port 3000 from 2026-11-25 until 2027-02-10.';
+        const text =
+          'The dev server, still since 2026-11-25 and until 2027-02-10, runs on port 4000.';
+        const next = 'The dev server runs on port 4000.';
+        const change = 'Since 2027-03-20 the dev server runs on port 5000.';
+        const a = await s.say(first, A);
+        const b = await s.say(text, '2026-11-26T10:00:00.000Z', 'SUPERSEDE', a);
+        const c = await s.say(change, '2026-11-27T10:00:00.000Z', 'SUPERSEDE', b);
+        const d = await s.say('It is port 5001.', '2026-11-28T10:00:00.000Z', 'CORRECT', c);
+        const said = '2026-12-01T10:00:00.000Z';
+        const e = await s.say('The dev server runs on port 6000.', said, 'SUPERSEDE', d);
+        // Closed when it was saved, and b did not end: a fault of saving, not of the forget. With no
+        // correction in between, b ends there at once, and neither is current from then on.
+        expect(await current(s, [b, c, d, e], NOW)).toEqual([b]);
+        expect(validity(await s.get(b))[1]).toBe('2027-02-11T00:00:00.000Z');
+        await s.forget(a, NOW, { [text]: next });
+        // Only the forgotten end kept b past e.
+        expect(validity(await s.get(b))[1]).toBe(said);
+        expect(await current(s, [b, c, d, e], NOW)).toEqual([]);
+      });
+
       it('forget-dates.a-start-that-a-refine-kept-from-the-old-text-goes-too', async () => {
         const s = await story();
         const refined = 'The release is live since 2026-10-15 in Lyon.';
