@@ -13,6 +13,7 @@ import { resolveConfig } from './config.js';
 import { consolidateGrant } from './consolidate.js';
 import { forgetMemory } from './forget.js';
 import { isVisible } from './fusion.js';
+import { seededRng } from './isolation.js';
 import { textSaidAt } from './late.js';
 import { createMemoryStore } from './memory-store.js';
 import { isCurrent, type Memory } from './model.js';
@@ -422,6 +423,26 @@ describe('forget: the memories around a changed one', () => {
     expect(validity(await s.get(b))).toEqual([SAID, null]);
   });
 
+  it('forget-dates.with-no-date-stated-only-the-links-of-its-neighbours-change', async () => {
+    const s = story();
+    const later = 'The dev server port changed from 3000 to 8080.';
+    const p = await s.say('The dev server runs on port 2000.', '2026-09-01T10:00:00.000Z');
+    const a = await s.say('The dev server runs on port 3000.', A, 'SUPERSEDE', p);
+    const b = await s.say(later, SAID, 'SUPERSEDE', a);
+    const was = [await s.get(p), await s.get(b)].map(validity);
+    const writes: string[][] = [];
+    const counted: MemoryStore = {
+      ...s.store,
+      upsertManyIfUnchanged: async (g, ws) => {
+        writes.push(ws.map((w) => w.was.id).sort());
+        return s.store.upsertManyIfUnchanged!(g, ws);
+      },
+    };
+    await s.forget(a, NOW, { [later]: 'The dev server port is 8080.' }, counted);
+    expect([await s.get(p), await s.get(b)].map(validity)).toEqual(was);
+    expect(writes).toEqual([[p, b].sort()]);
+  });
+
   it('forget-dates.an-end-its-own-text-states-stays', async () => {
     const s = story();
     const p = await s.say('The freeze runs until 2026-11-30.', A);
@@ -444,5 +465,150 @@ describe('forget: the memories around a changed one', () => {
     expect(validity(await s.get(b))).toEqual([A, null]);
     // Its cold copy held them too.
     expect(await s.store.coldGet(TG, b)).toBeNull();
+  });
+});
+
+describe('forget: any chain of restatements', () => {
+  const DAY = 24 * 60 * MINUTE;
+  /** Dates only the forgotten text states at first: past, between, and still ahead. */
+  const FORGOTTEN = ['2026-09-14', '2026-10-05', '2026-10-24', '2026-11-25', '2027-02-10'];
+  /** Dates the others state themselves: never within three days of one of those. */
+  const OWN = ['2026-08-20', '2026-09-28', '2026-10-14', '2026-11-12', '2026-12-08', '2027-03-20'];
+  const around = (date: string): string[] =>
+    [-1, 0, 1].map((n) => new Date(Date.parse(date) + n * DAY).toISOString().slice(0, 10));
+  const near = (t: number): boolean => FORGOTTEN.some((d) => Math.abs(t - Date.parse(d)) < 3 * DAY);
+  /** Chains a run of 60,000 found, each of a shape the first 600 do not have. */
+  const RARE = [769, 1028, 1736, 1819, 2008, 2495, 17091, 26939];
+  /** What a rewrite leaves out: the part of a text that restates an earlier one. */
+  const RESTATED = /, (?:still|before) [^,]*,/g;
+
+  /**
+   * One chain. The first turns say something of their own, one says the dates that will be
+   * forgotten, and those after it can restate them or its value as long as the memory they are
+   * about does. Some are saved late, some memories expire or go cold on the way.
+   */
+  async function run(seed: number) {
+    const rng = seededRng(seed);
+    const s = story();
+    const steps: string[] = [];
+    let t = Date.UTC(2026, 7, 25, 9, 17, 23);
+    let saved = t;
+    const next = () => {
+      do t += (1 + rng.int(14)) * DAY + rng.int(300) * MINUTE;
+      while (near(t));
+    };
+    const lead = (dates: string[]): string => {
+      const [from, to] = [...dates].sort();
+      if (to !== undefined)
+        return rng.pick([`since ${from} and until ${to}`, `from ${from} to ${to}`]);
+      return `${rng.pick(['since', 'until', 'starting', 'on'])} ${from}`;
+    };
+    // Each date once: one two texts state is not only the forgotten one's.
+    const dates = [...OWN];
+    const own = () =>
+      dates.length > 0 && rng.int(3) === 0
+        ? ` ${lead(dates.splice(rng.int(dates.length), 1))}`
+        : '';
+    const forgotten = Array.from({ length: 1 + rng.int(2) }, () => rng.pick(FORGOTTEN)).filter(
+      (d, i, all) => all.indexOf(d) === i,
+    );
+
+    let head: string | null = null;
+    let target = '';
+    const chosen = rng.int(3);
+    for (let k = 0; k < chosen + 2 + rng.int(4); k++) {
+      next();
+      const live: Memory | null = head === null ? null : await s.store.get(TG, head);
+      saved = Math.max(saved + MINUTE, t + (rng.int(4) === 0 ? 2 * DAY : MINUTE));
+      while (near(saved)) saved += DAY;
+      const ended = live !== null && Date.parse(live.validTo ?? '9999') <= saved;
+      if (ended || (live !== null && live.expiredAt !== null)) {
+        if (target !== '') break;
+        head = null;
+      }
+      const about = head === null ? undefined : live!.text;
+      const late = about !== undefined && target !== '' && rng.int(6) === 0;
+      const action: Action =
+        about === undefined ? 'ADD' : rng.pick(['SUPERSEDE', 'SUPERSEDE', 'CORRECT', 'REFINE']);
+      const build = `The release uses build ${7100 + k}`;
+      const said = late ? t - (15 + rng.int(20)) * DAY : t;
+      if (late && near(said)) continue;
+      let text = `${build}${own()}.`;
+      if (k === chosen) {
+        text = `${build} ${lead(forgotten)}.`;
+      } else if (about !== undefined && !late) {
+        // Written from the memory it is about, so it can restate what that says.
+        const restated = forgotten.filter((d) => about.includes(d));
+        const values = /build 71\d\d/.exec(about)!;
+        const part =
+          restated.length > 0 && rng.int(3) > 0
+            ? `, still ${lead(restated)},`
+            : target !== '' && rng.int(3) === 0
+              ? `, before ${values[0]},`
+              : '';
+        text = `The release${part} uses build ${7100 + k}${own()}.`;
+      }
+      steps.push(
+        `${action} ${new Date(said).toISOString()} saved ${new Date(saved).toISOString()}: ${text}`,
+      );
+      const id = await s.say(
+        text,
+        new Date(said).toISOString(),
+        action,
+        head,
+        new Date(saved).toISOString(),
+      );
+      if (k === chosen) target = id;
+      if (!late) head = id;
+    }
+
+    let at = saved + rng.pick([MINUTE, 40 * DAY, 200 * DAY]);
+    while (near(at)) at += DAY;
+    const forgetAt = new Date(at).toISOString();
+    if (rng.int(3) === 0) {
+      await consolidateGrant(TG, { store: s.store, config, now: new Date(forgetAt) });
+      steps.push('consolidated');
+    }
+    const all = () => s.store.list(TG, { validOnly: false });
+    for (const m of await all()) {
+      if (m.tier === 'cold' || m.id === target || rng.int(5) > 0) continue;
+      await s.store.coldPut(TG, { ...m, embedding: vec(1, 2, 3, 4) });
+      steps.push(`cold: ${m.text}`);
+    }
+    const was = new Map((await all()).map((m) => [m.id, m]));
+    const answers = Object.fromEntries(
+      // Always another text: one left as it was is reported, not rewritten.
+      [...was.values()].map((m) => [m.text, m.text.replace(RESTATED, '').replace(/\.$/, '')]),
+    );
+    steps.push(`forget at ${forgetAt}: ${was.get(target)!.text}`);
+    const r = await s.forget(target, forgetAt, answers);
+    return { s, r, was, forgotten, forgetAt: new Date(forgetAt), steps, after: await all() };
+  }
+
+  it('forget-dates.no-forgotten-date-is-left-and-nothing-comes-back', async () => {
+    let [rewritten, redated, ended] = [0, 0, 0];
+    for (const seed of [...Array(600).keys(), ...RARE]) {
+      const { s, r, was, forgotten, forgetAt, steps, after } = await run(seed);
+      const told = (m: Memory) =>
+        `seed ${seed}\n${steps.join('\n')}\n${m.text}\n${JSON.stringify(validity(was.get(m.id)!))} -> ${JSON.stringify(validity(m))}`;
+      expect(r.notRewritten, `seed ${seed}\n${steps.join('\n')}`).toEqual([]);
+      rewritten += r.rewritten.length;
+      for (const m of after) {
+        const old = was.get(m.id)!;
+        const cold = await s.store.coldGet(TG, m.id);
+        const held = JSON.stringify([m, cold]);
+        const left = forgotten.flatMap(around).filter((d) => held.includes(d));
+        expect(left, told(m)).toEqual([]);
+        // Not current before: not after either. Current before: still, unless its text ends it.
+        const [then, now] = [isCurrent(old, forgetAt), isCurrent(m, forgetAt)];
+        if (!then) expect(now, told(m)).toBe(false);
+        else if (!OWN.some((d) => m.text.includes(d))) expect(now, told(m)).toBe(true);
+        expect(textSaidAt(m), told(m)).toBe(textSaidAt(old));
+        if (validity(m).join() !== validity(old).join()) redated++;
+        if (!then && m.text !== old.text) ended++;
+      }
+    }
+    // The chains do reach the cases this is about.
+    expect(Math.min(rewritten, redated, ended)).toBeGreaterThan(50);
   });
 });
