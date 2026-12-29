@@ -4,8 +4,9 @@ import { addressed } from './address.js';
 import { INVISIBLE_SOURCE } from './display.js';
 import { isTrustedLabel } from './label-trust.js';
 import { GrantError, grantWrites, homeAddress, type Grant } from './grant.js';
+import { changeMemory } from './guarded.js';
 import { isCurrent, type Decision, type Memory, type Scope } from './model.js';
-import type { Prediction } from './prediction.js';
+import { PredictionError, type Prediction } from './prediction.js';
 import { informativeTokens } from './relevance.js';
 import { scrub } from './scrub.js';
 
@@ -992,19 +993,53 @@ function judgmentMemory(
   };
 }
 
+type JudgmentMemory = Memory & { judgment: Judgment };
+
+const isJudgmentMemory = (m: Memory | null): m is JudgmentMemory =>
+  m !== null && m.type === 'judgment' && m.judgment !== undefined;
+
 /**
- * The judgment `id` as it is stored, for a call that changes it; null when the grant sees none.
- * Throws `GrantError` when the grant sees it and may not change it.
+ * True when the grant sees a judgment `id` and may change it, as it is stored; false when it sees
+ * none. Throws `GrantError` when it sees one it may not change.
  */
-async function changeableJudgment(
+async function mayChangeJudgment(store: MemoryStore, grant: Grant, id: string): Promise<boolean> {
+  const m = await store.get(grant, id);
+  if (!isJudgmentMemory(m)) return false;
+  if (!grantWrites(grant, m)) throw new GrantError();
+  return true;
+}
+
+/**
+ * Changes judgment `id` as it is now, so a forget, purge, withdraw or confirm that landed since
+ * the caller read it stays. `change` gets it and the time of the change (`now`, or the last write
+ * when that is later) and returns undefined when there is nothing to do. True when this call
+ * changed it; false when there was nothing to do or it is gone. One that kept changing is a
+ * `PredictionError` of kind `conflict`: it is as it was, and the same call can be made again.
+ */
+async function changeJudgment(
   store: MemoryStore,
   grant: Grant,
   id: string,
-): Promise<(Memory & { judgment: Judgment }) | null> {
-  const m = await store.get(grant, id);
-  if (m === null || m.type !== 'judgment' || m.judgment === undefined) return null;
-  if (!grantWrites(grant, m)) throw new GrantError();
-  return { ...m, judgment: m.judgment };
+  now: Date,
+  change: (m: JudgmentMemory, when: Date) => Memory | undefined,
+): Promise<boolean> {
+  let changed = false;
+  const settled = await changeMemory(store, grant, id, now.toISOString(), (m, updatedAt) => {
+    const when = new Date(Math.max(now.getTime(), Date.parse(m.updatedAt)));
+    const next = isJudgmentMemory(m) ? change(m, when) : undefined;
+    changed = next !== undefined;
+    if (next === undefined) return m;
+    if (!grantWrites(grant, m)) throw new GrantError();
+    return { ...next, updatedAt };
+  });
+  if (!settled) {
+    throw new PredictionError(
+      'conflict',
+      'That judgment kept changing while this ran, so it was left as it is. Try again.',
+    );
+  }
+  // A change refused because the judgment was forgotten meanwhile was not made.
+  return changed && (await store.get(grant, id)) !== null;
 }
 
 /**
@@ -1012,7 +1047,8 @@ async function changeableJudgment(
  * validity closed, so judging, recall (every time mode), export and packs stop using it at once,
  * and its tombstone keeps imports from bringing it back. The record stays for
  * `oort judge list --all`; `purgeJudgment` removes its text. Returns false when it was already
- * withdrawn or is not a judgment.
+ * withdrawn, is gone or is not a judgment; one that kept changing is a `conflict`
+ * (`changeJudgment`).
  *
  * Predictions that cite it lose their text, at every address, so `GrantError` comes first when the
  * grant may not change the judgment as it is stored. When some could not (`PredictionPurgeError`),
@@ -1025,25 +1061,22 @@ export async function withdrawJudgment(
   by: string,
   now = new Date(),
 ): Promise<boolean> {
-  const full = await changeableJudgment(store, grant, m.id);
-  if (full === null) return false;
+  if (!(await mayChangeJudgment(store, grant, m.id))) return false;
   // First: a purge that fails here leaves the judgment as it was.
   await purgePredictionsCiting(store, grant, [m.id], by, now);
-  const j = full.judgment;
-  if (j.withdrawn !== undefined) return false;
-  const iso = now.toISOString();
-  await store.upsert(grant, {
-    ...full,
-    judgment: {
-      ...j,
-      withdrawn: { at: iso, by },
-      tombstone: j.tombstone ?? tombstoneKey(j),
-    },
-    expiredAt: full.expiredAt ?? iso,
-    endReason: full.endReason ?? 'expired',
-    validTo: closeAt(full, now),
-    updatedAt: iso,
+  const changed = await changeJudgment(store, grant, m.id, now, (full, when) => {
+    const j = full.judgment;
+    if (j.withdrawn !== undefined) return undefined;
+    const at = when.toISOString();
+    return {
+      ...full,
+      judgment: { ...j, withdrawn: { at, by }, tombstone: j.tombstone ?? tombstoneKey(j) },
+      expiredAt: full.expiredAt ?? at,
+      endReason: full.endReason ?? 'expired',
+      validTo: closeAt(full, when),
+    };
   });
+  if (!changed) return false;
   // Again, for one that judging kept in between; from here on the store refuses them.
   await purgePredictionsCiting(store, grant, [m.id], by, now);
   return true;
@@ -1052,7 +1085,8 @@ export async function withdrawJudgment(
 /**
  * Confirms an agent-recorded (`mcp`) judgment: a person (`by`, the operator) vouches that the
  * expert really decided it, and judging uses it from then on. Only for a current, unconfirmed
- * agent-recorded judgment; returns false otherwise. Never offered over MCP. `label` is how the
+ * agent-recorded judgment, as it is stored; returns false otherwise, and fails as
+ * `withdrawJudgment` does when it kept changing. Never offered over MCP. `label` is how the
  * confirm arrived (`integration` when absent): the judgment's origin from then on, with the
  * agent's kept as `proposedOrigin` (`confirmedLabel`).
  */
@@ -1066,15 +1100,15 @@ export async function confirmJudgment(
 ): Promise<boolean> {
   // Checked first, so a malformed label is refused whether or not there is anything to confirm.
   labelOf(label, false);
-  if (!isActiveJudgment(m, now) || !isUnconfirmedAgentJudgment(m.judgment)) return false;
-  const iso = now.toISOString();
-  const full = (await store.get(grant, m.id)) ?? m;
-  const j = {
-    ...confirmedLabel(full.judgment ?? m.judgment, label),
-    confirmed: { at: iso, by },
-  };
-  await store.upsert(grant, { ...full, judgment: j, text: judgmentText(j), updatedAt: iso });
-  return true;
+  return changeJudgment(store, grant, m.id, now, (full, when) => {
+    if (!isActiveJudgment(full, now) || !isUnconfirmedAgentJudgment(full.judgment))
+      return undefined;
+    const j = {
+      ...confirmedLabel(full.judgment, label),
+      confirmed: { at: when.toISOString(), by },
+    };
+    return { ...full, judgment: j, text: judgmentText(j) };
+  });
 }
 
 /** The text a purged judgment keeps. */
@@ -1084,8 +1118,8 @@ const PURGED = '[purged]';
  * Purges a judgment's text: withdraws it if it is not already, keeps its tombstone, and blanks
  * the subject, ref, reason, criteria, memory text and embedding. What is left is an audit stub:
  * the expert, domain, verdict, times, who withdrew and purged it, and the tombstone. Returns false
- * when it was already purged or is not a judgment. Predictions that cite it are handled as in
- * `withdrawJudgment`.
+ * when it was already purged, is gone or is not a judgment. Predictions that cite it, and one that
+ * kept changing, are handled as in `withdrawJudgment`.
  */
 export async function purgeJudgment(
   store: MemoryStore,
@@ -1094,36 +1128,37 @@ export async function purgeJudgment(
   by: string,
   now = new Date(),
 ): Promise<boolean> {
-  const full = await changeableJudgment(store, grant, m.id);
-  if (full === null) return false;
+  if (!(await mayChangeJudgment(store, grant, m.id))) return false;
   await purgePredictionsCiting(store, grant, [m.id], by, now);
-  const j = full.judgment;
-  if (j.purged !== undefined) return false;
-  const iso = now.toISOString();
-  const { embedding: _e, ...rest } = full;
-  // Who reviewed it goes with the text; how it arrived stays.
-  const { reviewer: _r, upstream, ...kept } = j;
-  const stub: Judgment = {
-    ...kept,
-    ...(upstream !== undefined && { upstream: { system: upstream.system, actor: PURGED } }),
-    subject: { summary: PURGED },
-    reason: PURGED,
-    criteria: [],
-    withdrawn: j.withdrawn ?? { at: iso, by },
-    purged: { at: iso, by },
-    tombstone: j.tombstone ?? tombstoneKey(j),
-  };
-  await store.upsert(grant, {
-    ...rest,
-    judgment: stub,
-    text: `Purged judgment by ${j.by} (${j.domain}).`,
-    stub: PURGED,
-    entities: [j.domain],
-    expiredAt: full.expiredAt ?? iso,
-    endReason: full.endReason ?? 'expired',
-    validTo: closeAt(full, now),
-    updatedAt: iso,
+  const changed = await changeJudgment(store, grant, m.id, now, (full, when) => {
+    const j = full.judgment;
+    if (j.purged !== undefined) return undefined;
+    const at = when.toISOString();
+    const { embedding: _e, ...rest } = full;
+    // Who reviewed it goes with the text; how it arrived stays.
+    const { reviewer: _r, upstream, ...kept } = j;
+    const stub: Judgment = {
+      ...kept,
+      ...(upstream !== undefined && { upstream: { system: upstream.system, actor: PURGED } }),
+      subject: { summary: PURGED },
+      reason: PURGED,
+      criteria: [],
+      withdrawn: j.withdrawn ?? { at, by },
+      purged: { at, by },
+      tombstone: j.tombstone ?? tombstoneKey(j),
+    };
+    return {
+      ...rest,
+      judgment: stub,
+      text: `Purged judgment by ${j.by} (${j.domain}).`,
+      stub: PURGED,
+      entities: [j.domain],
+      expiredAt: full.expiredAt ?? at,
+      endReason: full.endReason ?? 'expired',
+      validTo: closeAt(full, when),
+    };
   });
+  if (!changed) return false;
   // Again, as `withdrawJudgment` does.
   await purgePredictionsCiting(store, grant, [m.id], by, now);
   return true;

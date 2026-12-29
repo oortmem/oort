@@ -204,10 +204,12 @@ rejects it, and every store rejects it at run time with a `TypeError`.
 - Copies of the file the store made before a migration (`oort.sqlite.pre-v*`), the cold blob files
   the filesystem has freed, and any backup you took are out of its reach: `oort doctor` lists the
   migration copies.
-- **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still
-  has the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the
-  others (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a
-  rewrite never overwrites a change made while the writer answered.
+- **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still has
+  the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the others
+  (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a rewrite
+  never overwrites a change made while the writer answered. Withdrawing, purging and confirming a
+  judgment use it too (newer than 0.12.0), so none of them brings back a judgment forgotten
+  meanwhile, or its text.
 
 ## Links
 

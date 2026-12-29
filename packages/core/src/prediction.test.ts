@@ -1220,6 +1220,19 @@ describe('predictions: forget wins', () => {
       );
     }
 
+    it('prediction.a-refused-confirm-leaves-an-agent-judgment-unconfirmed', async () => {
+      const { store } = await setup();
+      const input = { subject: 'Post', verdict: 'rejected', reason: 'No source.', by: 'ada' };
+      const { memory } = await recordJudgment(
+        { ...input, domain: 'content' },
+        { store, grant: GRANT, scope: SCOPE, now: NOW, via: 'mcp' },
+      );
+      await expect(confirmJudgment(store, reader, memory, 'mallory', NOW)).rejects.toBeInstanceOf(
+        GrantError,
+      );
+      expect((await store.get(GRANT, memory.id))?.judgment?.confirmed).toBeUndefined();
+    });
+
     it.each(['withdraw', 'purge'] as const)(
       'prediction.a-%s-goes-by-the-stored-judgment-not-the-copy-passed-in',
       async (how) => {

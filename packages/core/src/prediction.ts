@@ -219,7 +219,8 @@ export function selectPredictions(
  * - `not-resolved`: confirming, but nobody resolved it yet;
  * - `ambiguous`: an id prefix that matches more than one prediction;
  * - `conflict`: it changed while this call ran (another resolve or confirm landed first); any
- *   judgment this call recorded was withdrawn and purged again, so try again;
+ *   judgment this call recorded was withdrawn and purged again, so try again. Also a judgment
+ *   that kept changing while it was withdrawn, purged or confirmed;
  * - `unsupported`: the store keeps no predictions.
  */
 export type PredictionErrorKind =

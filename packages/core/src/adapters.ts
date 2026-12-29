@@ -445,8 +445,8 @@ export interface MemoryStore {
    * `upsert` for each `next`, applied only while the record still matches `was` (the snapshot it
    * was computed from: same `updatedAt` and `tier`, see `GuardedWriteResult`); one that does
    * not, or is gone, is skipped and listed. The writes that apply land in one transaction.
-   * Optional; `forgetMemory` and a turn saved late use it, so neither overwrites a change made
-   * meanwhile.
+   * Optional; `forgetMemory`, a turn saved late, and withdrawing, purging or confirming a
+   * judgment use it, so none of them overwrites a change made meanwhile.
    */
   upsertManyIfUnchanged?(
     grant: Grant,
