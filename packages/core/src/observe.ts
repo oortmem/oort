@@ -353,8 +353,10 @@ interface ApplyArgs {
   embedding: Int8Array;
   /** Authors the memory once the action and prior are known. */
   author: (action: 'ADD' | 'UPDATE' | 'SUPERSEDE', prior?: Memory) => Promise<WrittenMemory>;
-  /** What earlier memories of this turn wrote, ended, rewrote or confirmed (the multi path). */
+  /** What earlier facts of this turn wrote, ended or rewrote (the multi path). */
   claimed?: Set<string>;
+  /** What earlier facts of this turn only confirmed: a later one never ends or rewrites it. */
+  confirmed?: Set<string>;
   /** All candidates NOOP means a new fact, not a skip (the multi path: the writer kept it). */
   noopMeansNew?: boolean;
 }
@@ -447,21 +449,24 @@ async function attempt(
         clock.saw(m);
         return undefined;
       }
-      // An earlier fact of this turn ended or rewrote the memory. What this one says is then stored
-      // nowhere, unless the new text says it too. A turn with several facts has them worded already.
-      const rewritten = !same && m.supersededBy === null && isLive(m, now);
-      if (same || (rewritten && says(m, (await a.author('ADD')).text))) {
+      // An earlier fact of this turn rewrote the memory, or ended it and wrote another in its place.
+      // What this one says is then stored nowhere, unless the new text says it too and is current
+      // for as long. A turn with several facts has them worded already.
+      const by = m.supersededBy;
+      const next = same || by === null ? m : a.claimed?.has(by) ? await store.get(grant, by) : null;
+      const stays = next !== null && isLive(next, now) && next.validTo === target.validTo;
+      if (next !== null && (same || (stays && says(next, (await a.author('ADD')).text)))) {
         // Confirming writes the memory: only where this agent may write (a Star agent reinforces a
         // Planet memory's activation but never edits it).
-        if (grantWrites(grant, m)) {
-          const confirmed = { ...m, lastConfirmedAt: now.toISOString() };
-          if (!(await writeAllUnchanged(store, grant, [confirmed], [m]))) {
-            return (await store.get(grant, m.id)) === null ? gone : undefined;
+        if (grantWrites(grant, next)) {
+          const confirmed = { ...next, lastConfirmedAt: now.toISOString() };
+          if (!(await writeAllUnchanged(store, grant, [confirmed], [next]))) {
+            return (await store.get(grant, next.id)) === null ? gone : undefined;
           }
         }
-        await store.recordAccess(grant, [m.id], now);
-        a.claimed?.add(m.id);
-        return { outcome: 'reinforced', memoryId: m.id };
+        await store.recordAccess(grant, [next.id], now);
+        a.confirmed?.add(next.id);
+        return { outcome: 'reinforced', memoryId: next.id };
       }
       why = { stage: 'write', question: 'prior-claimed' };
     }
@@ -503,8 +508,8 @@ async function attempt(
     });
     prior = undefined;
   }
-  if (prior !== undefined && a.claimed?.has(prior.id) === true) {
-    // An earlier memory of this turn has this prior already: this one stands on its own.
+  if (prior !== undefined && (a.claimed?.has(prior.id) || a.confirmed?.has(prior.id))) {
+    // An earlier fact of this turn has this prior already: this one stands on its own.
     decisions.push({
       stage: 'write',
       question: 'prior-claimed',
@@ -1049,7 +1054,7 @@ async function observeMany(
   // What only confirms a memory is applied last, when it is known which memories the turn changes.
   const confirms = (i: number) => (answerToApply(rss[i]!)?.action === 'REINFORCE' ? 1 : 0);
   const order = [...facts.keys()].sort((x, y) => confirms(x) - confirms(y));
-  const claimed = new Set<string>();
+  const [claimed, confirmed] = [new Set<string>(), new Set<string>()];
   const done: { memory: MemoryOutcome; decisions: Decision[] }[] = [];
   // The gate's volatile answer is about the whole turn, not each fact of it: until there is a
   // per-fact question, facts split from a turn carry none (so none is ever marked stale).
@@ -1072,6 +1077,7 @@ async function observeMany(
       embedding: f.v,
       author: async () => f.m,
       claimed,
+      confirmed,
       noopMeansNew: true,
     };
     // Looked up again, this fact is still never compared with the others of its turn.
