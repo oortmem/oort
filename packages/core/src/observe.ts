@@ -175,12 +175,13 @@ const claimOf = (m: Memory): string =>
 
 /**
  * Whether what `m` says had begun at `at` (epoch ms). A plan, with a start and an end, is current
- * from when it was said, so the start its text states decides. A correction that states none took
- * both over. With no end it is a value that holds, whatever start a later text gave it.
+ * from when it was said, so the start its text states decides. A correction took over the bound
+ * its own text does not state. With no end it is a value that holds, whatever start a later text
+ * gave it.
  */
 async function hasBegun(store: MemoryStore, grant: Grant, m: Memory, at: number): Promise<boolean> {
   let said = carriedInterval(m.source.decisions);
-  if (said.validFrom === undefined && m.supersedes !== null) {
+  if ((said.validFrom === undefined || said.validTo === undefined) && m.supersedes !== null) {
     const was = await store.get(grant, m.supersedes);
     if (was?.endReason === 'corrected') {
       said = { ...carriedInterval(was.source.decisions), ...said };
