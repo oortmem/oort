@@ -838,7 +838,7 @@ export function forgetDatesConformance(
           expect(r.before).toEqual([r.ids[0]]);
           expect(validity(r.first)).toEqual(['2026-09-02T10:00:00.000Z', began]);
           expect(await current(r.s, r.ids, at)).toEqual([]);
-          // Saved with no plan in between, it is the same (CON-249).
+          // Saved with no plan in between, it is the same (CON-264).
           const s = await story();
           const a = await s.say('The dev server runs on port 3000.', '2026-09-02T10:00:00.000Z');
           const b = await s.say(`Now ${past}`, '2026-11-02T18:30:00.000Z', 'SUPERSEDE', a);
@@ -1454,7 +1454,7 @@ export function forgetDatesConformance(
         if (following(m, after).some((x) => isClosedAtSave(x) && x.validFrom === m.validTo)) {
           return 'a turn that replaced a waiting change was closed when it was saved';
         }
-        // It ends where that one starts, as a save closes it, and does not come back (CON-249).
+        // It ends where that one starts, as a save closes it, and does not come back (CON-264).
         const next = following(m, after).find((x) => x.validFrom === m.validTo);
         if (next !== undefined && next.validTo !== null && new Date(next.validFrom) <= forgetAt) {
           const { validTo } = carriedInterval(next.source.decisions);
