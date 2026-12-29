@@ -732,6 +732,12 @@ describe('deciders', () => {
     ]);
   });
 
+  it('decisions.a-drex-model-without-a-cut-off-can-be-measured', async () => {
+    const fetch = async () => new Response('{}', { status: 400 });
+    const open = deciderNamed('drex').open({ apiKey: 'n', model: 'drex-next', fetch });
+    await expect(open).resolves.toHaveProperty('gate');
+  });
+
   it('decisions.key-from-the-environment-then-the-keychain', async () => {
     const asked: string[][] = [];
     const exec = async (file: string, args: string[]) => {

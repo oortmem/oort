@@ -17,11 +17,27 @@ const DEFAULT_RETRY_MS = 500;
 /** A vendor that asks for a longer wait than this is not worth waiting for inside one call. */
 const MAX_RETRY_MS = 5_000;
 
+/**
+ * How sure each model must be that a turn is worth keeping before it is stored
+ * (`GateDecision.storeAt`). At 0.5 this one skipped 39 of the 192 test turns worth keeping, at 0.07
+ * it skipped 1 (packages/bench/baselines/2026-12-29-gate-threshold-drex.md). A number holds for one
+ * model asked in one wording: `nace.test.ts` fails when either changes.
+ */
+const STORE_AT: Readonly<Record<string, number>> = { 'drex-max-v2.5': 0.07 };
+
 export interface DrexDeciderOptions {
   /** Defaults to `process.env.NACE_API_KEY`. */
   apiKey?: string;
-  /** Defaults to the version Oort was checked with; the vendor's `drex-latest` moves on its own. */
+  /**
+   * Defaults to the version Oort was checked with; the vendor's `drex-latest` moves on its own.
+   * Another one needs `storeAt`.
+   */
   model?: string;
+  /**
+   * A turn is stored when the model is at least this sure that it is worth keeping: above 0, at
+   * most 1. Oort knows it for its default model only, and refuses another without it.
+   */
+  storeAt?: number;
   /** https, or http on this machine. */
   baseURL?: string;
   fetch?: typeof fetch;
@@ -110,6 +126,12 @@ export function drexDecider(opts: DrexDeciderOptions = {}): DecisionController {
   }
   const url = endpoint(opts.baseURL ?? DREX.transport.baseUrl);
   const model = opts.model ?? DREX.transport.model;
+  const storeAt = opts.storeAt ?? STORE_AT[model];
+  if (storeAt === undefined || !(storeAt > 0 && storeAt <= 1)) {
+    throw new Error(
+      `Give \`storeAt\`, above 0 and at most 1: how sure "${model}" must be that a turn is worth keeping before Oort stores it. Oort has measured it for ${Object.keys(STORE_AT).join(', ')} only.`,
+    );
+  }
   const timeoutMs = opts.timeoutMs ?? DREX.transport.timeoutMs;
   const doFetch = opts.fetch ?? fetch;
 
@@ -170,5 +192,5 @@ export function drexDecider(opts: DrexDeciderOptions = {}): DecisionController {
     }
   };
 
-  return systemOneController(DREX, ask);
+  return systemOneController(DREX, ask, storeAt);
 }

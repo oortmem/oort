@@ -231,8 +231,15 @@ const choice = (instructions: string, criteria: Readonly<Record<string, string>>
   criteria,
 });
 
-/** Oort's decisions over any vendor that speaks System One: one `send` per stage. */
-export function systemOneController(vendor: DecideVendor, send: Ask): DecisionController {
+/**
+ * Oort's decisions over any vendor that speaks System One: one `send` per stage. `storeAt` is the
+ * model's own cut-off for `should_store`; without it core uses 0.5.
+ */
+export function systemOneController(
+  vendor: DecideVendor,
+  send: Ask,
+  storeAt?: number,
+): DecisionController {
   const ask = async (state: unknown, questions: Record<string, unknown>): Promise<Answers> => ({
     vendor,
     byId: await send(state, questions),
@@ -249,16 +256,19 @@ export function systemOneController(vendor: DecideVendor, send: Ask): DecisionCo
 
       const answers = await ask(obsState(obs), questions);
       const decisions: Decision[] = [];
-      const yesNo = (question: string, p: number) =>
+      // The other questions, `sufficient` below included, are recorded as yes from 0.5 with every
+      // model: only `should_store` was measured at another value.
+      const yesNo = (question: string, p: number, yesAt = 0.5) =>
         decisions.push({
           stage: 'gate',
           question,
-          answer: p >= 0.5 ? 'yes' : 'no',
+          answer: p >= yesAt ? 'yes' : 'no',
           probability: p,
         });
 
       const shouldStore = noulOf(answers, 'should_store');
-      yesNo('should_store', shouldStore);
+      yesNo('should_store', shouldStore, storeAt);
+      const store = { shouldStore, ...(storeAt !== undefined && { storeAt }) };
 
       const sal = scoreOf(answers, 'salience');
       const s = clamp(sal.score, 0, 3);
@@ -281,11 +291,11 @@ export function systemOneController(vendor: DecideVendor, send: Ask): DecisionCo
       // Recorded on the memory: recall marks a volatile fact that has not been confirmed lately.
       // A hint, not a requirement: an answer without it (an older relay) still gates.
       if (answers.byId['volatile'] === undefined) {
-        return { shouldStore, salience: 0.1 + 0.3 * s, types, decisions };
+        return { ...store, salience: 0.1 + 0.3 * s, types, decisions };
       }
       const volatile = noulOf(answers, 'volatile');
       yesNo('volatile', volatile);
-      return { shouldStore, salience: 0.1 + 0.3 * s, types, volatile, decisions };
+      return { ...store, salience: 0.1 + 0.3 * s, types, volatile, decisions };
     },
 
     async reconcile(obs: Observation, candidates: Memory[]): Promise<ReconcileDecision[]> {

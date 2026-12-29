@@ -20,6 +20,6 @@ import { drexDecider } from '@oortmem/decide-jev';
 const decide = drexDecider({ apiKey: process.env.NACE_API_KEY });
 ```
 
-Both ask the same questions. `drexDecider` sends them to `https://console.nace.ai` and pins the model to `drex-max-v2.5`. When a call fails it throws `DecideError`, with a `kind` (such as `no-credit`) and no text from the response.
+Both ask the same questions. `drexDecider` sends them to `https://console.nace.ai` and pins the model to `drex-max-v2.5`. It keeps a turn from a probability of 0.07 (`storeAt`), which was measured for that model; Jev's is 0.5. With another `model` you must give `storeAt` yourself, because a cut-off measured for one model says nothing about the next. When a call fails it throws `DecideError`, with a `kind` (such as `no-credit`) and no text from the response.
 
 Part of [Oort](https://github.com/oortmem/oort), open-source memory for AI agents. See the [main README](https://github.com/oortmem/oort#readme) for how the pieces fit. Apache-2.0.
