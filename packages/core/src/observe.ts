@@ -492,7 +492,7 @@ async function attempt(
         isLive(next, now) &&
         next.validTo === target.validTo &&
         (Date.parse(next.validFrom) <= now.getTime() ||
-          (next !== m && isLive(m, now) && m.validTo === next.validFrom));
+          (isLive(m, now) && m.validTo === next.validFrom));
       if (next !== null && (same || (stays && says(next, (await a.author('ADD')).text)))) {
         // Confirming writes the memory: only where this agent may write (a Star agent reinforces a
         // Planet memory's activation but never edits it).
