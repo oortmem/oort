@@ -305,16 +305,26 @@ async function currentOf(
   return [...found];
 }
 
-/** The highest-probability decision that is not NOOP, or undefined. */
-function bestOf(
-  rs: ReconcileDecision[],
-): (ReconcileDecision & { action: Exclude<ReconcileAction, 'NOOP'> }) | undefined {
-  let best: (ReconcileDecision & { action: Exclude<ReconcileAction, 'NOOP'> }) | undefined;
-  for (const r of rs) {
-    if (r.action === 'NOOP') continue;
-    if (best === undefined || r.probability > best.probability) best = { ...r, action: r.action };
-  }
-  return best;
+/** How sure an answer that acts on a memory must be to be applied before a more probable ADD. */
+export const ACT_THRESHOLD = 0.8;
+
+/**
+ * The one answer `observe` applies, or undefined when they are all NOOP. Each answer is about one
+ * memory: an ADD says the fact is something other than that memory, which does not contradict an
+ * answer that confirms, rewrites or ends another. So the most probable of those is applied first,
+ * from `ACT_THRESHOLD` up. Below it the most probable answer that is not NOOP is: a memory
+ * replaced by mistake is hidden, while one missed is still there beside the new fact.
+ */
+export function answerToApply<T extends { action: ReconcileAction; probability: number }>(
+  answers: readonly T[],
+): (T & { action: Exclude<ReconcileAction, 'NOOP'> }) | undefined {
+  type Other = T & { action: Exclude<ReconcileAction, 'NOOP'> };
+  const others = answers.filter((a): a is Other => a.action !== 'NOOP');
+  const sure = others.filter((a) => a.action !== 'ADD' && a.probability >= ACT_THRESHOLD);
+  return (sure.length > 0 ? sure : others).reduce<Other | undefined>(
+    (best, a) => (best === undefined || a.probability > best.probability ? a : best),
+    undefined,
+  );
 }
 
 /** The memories a fact was compared with, and what the decision model answered about each. */
@@ -367,7 +377,7 @@ async function apply(
   const before = a.decisions.length;
   // A turn that had something to write still has it when no memory is about it any more. One that
   // only repeated a memory does not.
-  const wrote = bestOf(first.rs)?.action !== 'REINFORCE';
+  const wrote = answerToApply(first.rs)?.action !== 'REINFORCE';
   const retry: ApplyArgs = { ...a, noopMeansNew: a.noopMeansNew === true || wrote };
   const tries: [changed: string | undefined, decide: () => Decided | Promise<Decided>][] = [
     [undefined, () => first],
@@ -406,7 +416,7 @@ async function attempt(
       probability: 1,
     });
   }
-  let best = bestOf(rs);
+  let best = answerToApply(rs);
   if (best === undefined && a.noopMeansNew === true && rs.length > 0) {
     // Every candidate is unrelated. The writer already said this is a fact worth keeping,
     // so it is new, not noise: a store almost always has *some* nearest neighbour.
@@ -1037,7 +1047,7 @@ async function observeMany(
     throw new Error('reconcileMany returned the wrong number of answers');
 
   // What only confirms a memory is applied last, when it is known which memories the turn changes.
-  const confirms = (i: number) => (bestOf(rss[i]!)?.action === 'REINFORCE' ? 1 : 0);
+  const confirms = (i: number) => (answerToApply(rss[i]!)?.action === 'REINFORCE' ? 1 : 0);
   const order = [...facts.keys()].sort((x, y) => confirms(x) - confirms(y));
   const claimed = new Set<string>();
   const done: { memory: MemoryOutcome; decisions: Decision[] }[] = [];
