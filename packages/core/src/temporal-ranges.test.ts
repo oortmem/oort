@@ -561,6 +561,12 @@ describe('factInterval: the turn, not the machine', () => {
       'The site is down from now until 5pm.',
       'The office is closed through next week.',
       'The rate is valid until December.',
+      // chrono reckons these from another date than the turn's.
+      'Support ends two weeks after 2026-11-10.',
+      'Support ends 2 days before next Friday.',
+      'The coupon expires two weeks after today.',
+      'The freeze holds 2026-11-10 through Friday.',
+      'The site is down until 23:00 PST on 2026-12-01.',
     ];
     const turns = [
       '2026-11-06T00:30:00.000Z',
@@ -579,6 +585,8 @@ describe('factInterval: the turn, not the machine', () => {
       'Europe/Stockholm',
       'Asia/Kolkata',
       'Pacific/Auckland',
+      'Pacific/Honolulu',
+      'Pacific/Kiritimati',
     ];
     const was = process.env.TZ;
     const seen = new Map<string, string>();
