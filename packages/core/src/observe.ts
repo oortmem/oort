@@ -29,7 +29,15 @@ import { textSaidAt, touched, withLateText, withSaidAt } from './late.js';
 import { isJudgment, type Decision, type Memory, type Scope } from './model.js';
 import { checkPlace, frameOf, placeDistance, type Place } from './place.js';
 import { scrubObservation } from './scrub.js';
-import { checkWriterDate, factInterval, utcOffset } from './temporal.js';
+import {
+  checkWriterDate,
+  endBy,
+  factInterval,
+  intervalDecision,
+  startBefore,
+  statedStart,
+  utcOffset,
+} from './temporal.js';
 import { checkOccurrences, occurrencesOf, type Occurrence } from './event-time.js';
 import { tokenizeLexical } from './tokenize.js';
 
@@ -165,6 +173,19 @@ const claimOf = (m: Memory): string =>
     textSaidAt(m),
   ]);
 
+/**
+ * Whether what `m` says had begun at `at` (epoch ms). A plan is current from when it was said, so
+ * the start its text states decides. A correction that states none took it over with the rest.
+ */
+async function hasBegun(store: MemoryStore, grant: Grant, m: Memory, at: number): Promise<boolean> {
+  let start = statedStart(m.source.decisions);
+  if (start === undefined && m.supersedes !== null) {
+    const was = await store.get(grant, m.supersedes);
+    if (was?.endReason === 'corrected') start = statedStart(was.source.decisions);
+  }
+  return Math.max(Date.parse(m.validFrom), start ?? -Infinity) <= at;
+}
+
 /** The time of a save that began at `now` and waits for models, during which others write too. */
 interface Clock {
   /** What time it is, in epoch ms: a time after this is still to come. */
@@ -199,7 +220,6 @@ function clockFrom(now: Date): Clock {
   };
 }
 
-const DAY_MS = 86_400_000;
 /** For a controller that names no cut-off of its own (`GateDecision.storeAt`). */
 const GATE_THRESHOLD = 0.5;
 const HOT_SALIENCE = 0.8;
@@ -455,6 +475,8 @@ async function attempt(
       ? 'REFINE'
       : (chosen.action as Exclude<typeof chosen.action, 'REINFORCE'>);
   let prior = action === 'ADD' ? undefined : candidates.find((c) => c.id === chosen.candidateId);
+  /** What this turn changes, also where it may not end that itself (below). */
+  const changes = action === 'SUPERSEDE' ? prior : undefined;
   if (prior !== undefined && nodeKey(nodeOf(addressOf(prior))) !== nodeKey(grant.home)) {
     // The prior lives in another node (the Planet, for an agent writing to its Star, or the
     // reverse). A write never edits a memory outside its home node: the observation becomes a
@@ -551,18 +573,18 @@ async function attempt(
   const authored = await (behind ? a.author('ADD') : a.author(WRITER_ACTION[action], prior));
 
   // Read again (CON-231): the snapshot is from before the models were asked, and from before this
-  // turn wrote anything. What goes behind the prior rests on none of its words, only on it being
-  // the newer one.
+  // turn wrote anything. What goes behind a newer prior rests on none of its words, only on it
+  // being the newer one.
   if (prior !== undefined) {
     const m = await store.get(grant, prior.id);
     if (m === null) return undefined;
     if (m.updatedAt !== prior.updatedAt) clock.saw(m);
-    const stands = behind ? isLive(m, now) && !isInOrder(m) : claimOf(m) === claimOf(prior);
+    const stands =
+      claimOf(m) === claimOf(prior) || (behind && isLate(m) && isLive(m, now) && !isInOrder(m));
     if (!stands) return undefined;
     prior = m;
   }
   const late = prior !== undefined && isLate(prior);
-  const inOrder = prior === undefined || isInOrder(prior);
   const iso = prior === undefined ? now.toISOString() : clock.at(prior);
 
   const w = dated(obs, authored, turnAt, offset, decisions);
@@ -588,27 +610,25 @@ async function attempt(
 
   // The fact's own bounds ("until Friday", "starting next week"), resolved in code.
   const bounds = factInterval(w.text, turnAt, offset);
-  if (bounds.validFrom !== undefined || bounds.validTo !== undefined) {
-    decisions.push({
-      stage: 'temporal',
-      question: 'interval',
-      answer: `${bounds.validFrom ?? 'turn'} .. ${bounds.validTo ?? 'open'}`,
-      probability: 1,
-    });
-  }
-  // A start, moved back a day before an end it would pass: an end already in the past ("the
-  // freeze ran until yesterday") is kept, and the fact is stored already ended.
-  const startBefore = (from: string, to: string | null): string =>
-    to !== null && Date.parse(to) <= Date.parse(from)
-      ? new Date(Date.parse(to) - DAY_MS).toISOString()
-      : from;
+  decisions.push(...intervalDecision(bounds));
   const validTo = bounds.validTo ?? null;
   const ahead = bounds.validFrom !== undefined && Date.parse(bounds.validFrom) > turnAt.getTime();
   // A plan ("on vacation from December 20 until January 5") is known from when it is said; the start
   // it states stays in the `interval` decision. A start with no end is waited for, and so is a
-  // change: what it changes holds until then or its own end, also where this write may not close
-  // it (`chosen`).
-  const isPlan = ahead && bounds.validTo !== undefined && chosen.action !== 'SUPERSEDE';
+  // change of what holds, which does until then or its own end. A change of what had not begun, a
+  // plan that is moved, is a plan itself.
+  let isPlan = ahead && bounds.validTo !== undefined;
+  if (isPlan && changes !== undefined) {
+    // A late turn changes what was there when it was said, not what it was matched with.
+    const wasThere = (m: Memory): boolean => Date.parse(m.validFrom) <= turnAt.getTime();
+    let m: Memory | null = changes;
+    for (let n = 0; late && m !== null && !wasThere(m) && n < CHAIN_READS; n++) {
+      m = m.supersedes === null ? null : await store.get(grant, m.supersedes);
+    }
+    isPlan = m === null || !(await hasBegun(store, grant, m, turnAt.getTime()));
+  }
+  // A plan takes the place of a prior that still waits; anything else goes in before that one.
+  const inOrder = prior === undefined || isInOrder(prior) || (isPlan && !late);
   const from = (isPlan ? undefined : bounds.validFrom) ?? turnAt.toISOString();
   const validFrom = startBefore(from, validTo);
   // The start of `m` rewritten or corrected. One that is current stays so: a refine never moves it to
@@ -758,10 +778,6 @@ async function attempt(
   }
   const memory = withDecisions(base);
 
-  // What a memory's own end says stays: another fact only ever ends it sooner.
-  const endBy = (m: Memory, at: string): string =>
-    m.validTo !== null && Date.parse(m.validTo) < Date.parse(at) ? m.validTo : at;
-
   // A supersede or out-of-order insert changes several records; they land
   // together in one atomic write so a crash cannot leave a half-linked chain.
   if (prior === undefined) {
@@ -773,7 +789,7 @@ async function attempt(
     // Close the prior where the new fact starts, not where we observed it (but never before the
     // prior's own start, nor after its own end). A fact starting in the future leaves the prior
     // current until then (`expiredAt` stays null; consolidation expires it once `validTo` has
-    // passed).
+    // passed). One that had not begun never does.
     const closeAt = endBy(
       prior,
       Date.parse(validFrom) > Date.parse(prior.validFrom) ? validFrom : prior.validFrom,
@@ -783,7 +799,8 @@ async function attempt(
       {
         ...touched(prior, clock.after(prior)),
         validTo: closeAt,
-        expiredAt: Date.parse(closeAt) <= now.getTime() ? iso : null,
+        expiredAt:
+          Date.parse(closeAt) <= Math.max(now.getTime(), Date.parse(prior.validFrom)) ? iso : null,
         endReason: 'superseded',
         supersededBy: id,
       },

@@ -527,6 +527,35 @@ describe('observe: another write right before each store call of a save (CON-231
   );
 });
 
+describe('observe: a fact that still waits, changed while a plan takes its place', () => {
+  it.each(cases(PATHS, STORES, [0]))(
+    'meanwhile.a-waiting-fact-that-changed-is-decided-about-again (%s, %s)',
+    async (path, kind) => {
+      const w = world(kind);
+      const waits = 'deploys starting 2026-12-01 need approval';
+      const { memoryId } = await w.save({ facts: waits, at: day(0) });
+      const ana = { facts: `${waits} from Ana`, at: day(3), action: 'REFINE' } as const;
+      const plan = 'deploys from 2026-12-10 until 2026-12-20 need approval';
+      const r = await w.save({
+        facts: plan,
+        at: day(5),
+        action: 'SUPERSEDE',
+        path,
+        each: [() => w.save(ana)],
+      });
+      expect(r.decisions).toContainEqual(
+        expect.objectContaining({ question: 'changed-meanwhile', answer: 'decided-again' }),
+      );
+      expect((await w.live()).map((t) => t.split(', not ')[0])).toEqual([plan]);
+      expect(await w.get(memoryId!)).toMatchObject({
+        endReason: 'superseded',
+        text: expect.stringContaining('from Ana'),
+      });
+      await expectWhole(w, [path, kind]);
+    },
+  );
+});
+
 describe('observe: what happens to the turn itself (CON-231)', () => {
   it.each(cases(ACTIONS, PATHS, STORES))(
     'meanwhile.the-turn-s-own-words-are-kept-even-when-they-repeat-it (%s, %s, %s)',

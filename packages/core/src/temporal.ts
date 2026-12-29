@@ -1,5 +1,6 @@
 import type * as chrono from 'chrono-node';
 import { chronoParse, MAX_TIME_TEXT, namesDay, queryRange, type TimeRange } from './event-time.js';
+import type { Decision } from './model.js';
 import { informativeTokens } from './relevance.js';
 
 /**
@@ -240,11 +241,42 @@ function sameFact(text: string, a: Phrase, b: Phrase): boolean {
   return GOES_ON.test(between) || !CLAUSE.test(opens ? between.replace(/^\s*,/, '') : between);
 }
 
+/**
+ * A fact's start, moved back a day before an end it would pass, as the write path stores it: an
+ * end already in the past ("the freeze ran until yesterday") is kept, and the fact is stored
+ * already ended.
+ */
+export function startBefore(from: string, to: string | null): string {
+  return to !== null && Date.parse(to) <= Date.parse(from)
+    ? new Date(Date.parse(to) - DAY_MS).toISOString()
+    : from;
+}
+
+/** Where a fact that another ends at `at` stops: there, or at its own end when that comes first. */
+export function endBy(m: { validTo: string | null }, at: string): string {
+  return m.validTo !== null && Date.parse(m.validTo) < Date.parse(at) ? m.validTo : at;
+}
+
 export interface FactInterval {
   /** ISO start of the fact's validity, when the text bounds it ("since", "starting"). */
   validFrom?: string;
   /** ISO end (exclusive) of the fact's validity, when the text bounds it ("until Friday"). */
   validTo?: string;
+}
+
+/** The decision that records the bounds a write read from its text; none when it read none. */
+export function intervalDecision(b: FactInterval): Decision[] {
+  if (b.validFrom === undefined && b.validTo === undefined) return [];
+  const answer = `${b.validFrom ?? 'turn'} .. ${b.validTo ?? 'open'}`;
+  return [{ stage: 'temporal', question: 'interval', answer, probability: 1 }];
+}
+
+/** The start the texts of a memory stated, where the last one that stated one recorded it. */
+export function statedStart(decisions: readonly Decision[]): number | undefined {
+  return decisions
+    .filter((d) => d.stage === 'temporal' && d.question === 'interval')
+    .map((d) => Date.parse(d.answer.split(' .. ')[0] ?? ''))
+    .findLast((t) => !Number.isNaN(t));
 }
 
 /**
