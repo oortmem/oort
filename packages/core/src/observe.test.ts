@@ -871,6 +871,11 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
           const now = later(day);
           return observe(obs(text, now.toISOString()), localScope(), { ...deps, now });
         },
+        /** The bounds a stored memory's texts stated, first to last. */
+        stated: async (id: string) =>
+          (await store.get(TG, id))?.source.decisions
+            .filter((d) => d.question === 'interval')
+            .map((d) => d.answer),
         found: async (text: string, day: number, more: Partial<RecallQuery> = {}) => {
           const q = { text, scope: FILTER, ...more };
           return (await recall(q, { store, config, now: later(day) })).memories.map((m) => m.id);
@@ -879,14 +884,11 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
     };
 
     it('observe.a-plan-is-recalled-from-when-it-was-said-until-it-is-over', async () => {
-      const { store, say, found } = calendar();
-      const { memoryId, decisions } = await say(VACATION, 0, 'ADD');
+      const { store, stated, say, found } = calendar();
+      const { memoryId } = await say(VACATION, 0, 'ADD');
       expect(await store.get(TG, memoryId!)).toMatchObject({ validFrom: WED, validTo: END });
       // The start it states is kept in its decisions.
-      const interval = `2026-12-20T00:00:00.000Z .. ${END}`;
-      expect(decisions).toContainEqual(
-        expect.objectContaining({ question: 'interval', answer: interval }),
-      );
+      expect(await stated(memoryId!)).toEqual([`2026-12-20T00:00:00.000Z .. ${END}`]);
       expect(await found('vacation', 1)).toEqual([memoryId]);
       expect(await found('vacation', 50)).toEqual([memoryId]);
       expect(await found('vacation', 63)).toEqual([]);
@@ -931,11 +933,14 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
     it.each(['REFINE', 'CORRECT'] as const)(
       'observe.a-plan-told-again-by-a-%s-is-still-recalled',
       async (action) => {
-        const { store, say, found } = calendar();
+        const { store, stated, say, found } = calendar();
         const a = await say(VACATION, 0, 'ADD');
-        const again = 'I am on vacation in Rome from December 22 until January 5.';
+        const again = 'I am on vacation in Rome from December 22 until January 8.';
         const b = await say(again, 2, action, a.memoryId);
-        expect(await store.get(TG, b.memoryId!)).toMatchObject({ validFrom: WED, validTo: END });
+        // The end is the new one, and the start is still the day it was first told.
+        const end = '2027-01-09T00:00:00.000Z';
+        expect(await store.get(TG, b.memoryId!)).toMatchObject({ validFrom: WED, validTo: end });
+        expect((await stated(b.memoryId!))?.at(-1)).toBe(`2026-12-22T00:00:00.000Z .. ${end}`);
         expect(await found('vacation Rome', 3)).toEqual([b.memoryId]);
       },
     );
