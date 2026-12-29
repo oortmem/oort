@@ -1,5 +1,5 @@
 import type * as chrono from 'chrono-node';
-import { chronoParse, queryRange, type TimeRange } from './event-time.js';
+import { chronoParse, namesDay, queryRange, type TimeRange } from './event-time.js';
 import { informativeTokens } from './relevance.js';
 
 /**
@@ -16,18 +16,10 @@ const ref = (at: Date, offset = 0) => ({ instant: at, timezone: offset });
 
 /**
  * chrono's parse, loading chrono only for a text with a date cue (CON-82): a text without one
- * is a text chrono reads nothing the functions below act on. Shared with `occurrencesOf`, so the
- * write path parses a turn once.
+ * is a text chrono reads nothing the functions below act on.
  */
 const parse = chronoParse;
 
-/** Midnight of `d`'s day in the given offset, as an instant. */
-const startOfDay = (d: Date, offset = 0): Date => {
-  const local = new Date(d.getTime() + offset * MIN_MS);
-  return new Date(
-    Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offset * MIN_MS,
-  );
-};
 /** `d`'s calendar day in the given offset. */
 const ymd = (d: Date, offset = 0): string =>
   new Date(d.getTime() + offset * MIN_MS).toISOString().slice(0, 10);
@@ -46,17 +38,75 @@ export function utcOffset(iso: string): number | undefined {
 /** Words right before a date that make it the fact's end ("until Friday") or start ("since"). */
 const UNTIL = /\b(until|till|through|thru|expires?|expiring|ends?(\s+on)?)\s*$/;
 const FROM = /\b(since|from|starting|starts|as\s+of|effective|beginning|begins)\s*$/;
-/** Start cues that announce something ahead: they take the coming reading. */
+const SINCE = /\bsince\s*$/;
+/** Start cues that announce something ahead: of two weekdays they take the coming one. */
 const AHEAD = /\b(starting|starts|beginning|begins)\s*$/;
-const CUE_PREFIX =
-  /^(.*?\b(?:until|till|through|thru|expires?|expiring|ends?|since|from|starting|starts|as\s+of|effective|beginning|begins))\b/;
+/** Words between the two dates of a range that make the second its end, also without "from". */
+const JOINED_BY_UNTIL = /\s(until|till|through)\s/i;
+/** "The 1st of October 2026, to": all that stands between a start and an end chrono left apart. */
+const TO = /^[\s,]*to(\s+the)?\s*$/i;
 
-/** The lead-in of a chrono result: the text just before it plus its own leading words. */
+/**
+ * The words before a chrono result: with the "from" it takes in itself ("from 9am on Friday"), and
+ * without the article of "until the end of the month" and "since the 1st of May". "Until the next
+ * day" keeps it: that is the day after something else.
+ */
 function leadIn(text: string, r: chrono.ParsedResult): string {
-  const before = text.slice(Math.max(0, r.index - 32), r.index);
-  // chrono sometimes swallows the cue ("lasts until 2026-11-20"): keep the result's own cue words.
-  const own = CUE_PREFIX.exec(r.text.toLowerCase())?.[1] ?? '';
-  return `${before} ${own}`.toLowerCase().trimEnd();
+  const before = text.slice(Math.max(0, r.index - 32), r.index).toLowerCase();
+  if (/^from\b/i.test(r.text)) return `${before} from`;
+  return /^(end\b|\d)/i.test(r.text) ? before.replace(/\s+(at\s+)?the\s*$/, '') : before;
+}
+
+type Components = chrono.ParsedComponents;
+type Range = chrono.ParsedResult & { end: Components };
+const isRange = (r: chrono.ParsedResult): r is Range => r.end !== null && r.end !== undefined;
+const weekdayOnly = (c: Components): boolean => c.isCertain('weekday') && !c.isCertain('day');
+const monthOnly = (c: Components): boolean => c.isCertain('month') && !c.isCertain('day');
+/** A date without its year ("March 1", "March"): chrono takes the closest one. */
+const noYear = (c: Components): boolean => c.isCertain('month') && !c.isCertain('year');
+/** "Monday to Friday", with no "next" or "last" that would make them the days of one week. */
+const isSchedule = (r: chrono.ParsedResult): boolean =>
+  isRange(r) &&
+  weekdayOnly(r.start) &&
+  weekdayOnly(r.end) &&
+  !/\b(last|past|this|next)\s/i.test(r.text);
+/** Whether `c`, a bound of `r`, is a day: a time of day alone is not, but "this evening" is. */
+const isDay = (c: Components, r: chrono.ParsedResult): boolean =>
+  namesDay(c) || /\bthis\s+(morning|afternoon|evening)\b/i.test(r.text);
+/** Whether `r` ends on "1.12.2026": the day first or the month first, so not a safe end. */
+const isAmbiguous = (r: chrono.ParsedResult): boolean => {
+  const m = /(\d{1,2})\.(\d{1,2})\.\d{2,4}$/.exec(r.text);
+  return m !== null && m[1] !== m[2] && Number(m[1]) <= 12 && Number(m[2]) <= 12;
+};
+
+/** The start of the day after `c`, or of the day itself; for a month, of the month. */
+function edge(c: Components, offset: number, after: 0 | 1): number {
+  const d = new Date(c.date().getTime() + offset * MIN_MS);
+  const [y, m] = [d.getUTCFullYear(), d.getUTCMonth()];
+  const day = monthOnly(c) ? Date.UTC(y, m + after, 1) : Date.UTC(y, m, d.getUTCDate() + after);
+  return day - offset * MIN_MS;
+}
+
+/** `t` moved by whole years of its calendar day in `offset`. */
+function addYears(t: number, n: number, offset: number): number {
+  const d = new Date(t + offset * MIN_MS);
+  d.setUTCFullYear(d.getUTCFullYear() + n);
+  return d.getTime() - offset * MIN_MS;
+}
+
+/** The first day of a date or range, and the day after its last when it is a range with an end. */
+function spanOf(r: chrono.ParsedResult, now: number, offset: number): [number, number?] {
+  const first = edge(r.start, offset, 0);
+  // "From now until 5pm": the time of day is on the day the range starts.
+  if (!isRange(r) || !(isDay(r.end, r) || r.start.isCertain('day'))) return [first];
+  if (isAmbiguous(r)) return [first];
+  const last = edge(r.end, offset, 1);
+  if (!noYear(r.start) || !noYear(r.end)) return [first, last];
+  const years = [0, -1, 1].find(
+    (n) => addYears(first, n, offset) <= now && now < addYears(last, n, offset),
+  );
+  if (years !== undefined) return [addYears(first, years, offset), addYears(last, years, offset)];
+  return last <= now ? [first] : [first, last];
 }
 
 export interface FactInterval {
@@ -68,59 +118,63 @@ export interface FactInterval {
 
 /**
  * The validity bounds a written memory states about itself, resolved against `at` (the turn's
- * time) in `offset` minutes east of UTC. "Until Friday" ends the fact after that Friday, and an
- * end in the past is kept (the fact is stored already ended). "Starting next week" looks ahead,
- * "since last Monday" looks back, and "as of", "effective" or "from" take the closer reading
- * within a week, else the past one. "From Monday to Friday" is a schedule, not a start. A plain
- * date ("on 2026-11-03 we chose pnpm") dates an event and sets no bound. An end at or before a
- * stated start contradicts it and is dropped.
+ * time) in `offset` minutes east of UTC. "Until Friday" ends the fact after that Friday, "until
+ * December" after that month, and an end in the past is kept (the fact is stored already ended).
+ * "Starting Monday" looks ahead, "since last Monday" looks back, and "as of", "effective" or
+ * "from" take the closer reading within a week, else the closest. A plain date ("on 2026-11-03 we
+ * chose pnpm") dates an event and sets no bound.
+ *
+ * "From October 1 until December 1" sets both, read as one range: the one that holds at `at` when
+ * no year is stated. A time of day alone ("from 9am until 5pm") sets nothing, nor does a range of
+ * weekdays, which is a schedule. In doubt there is no end, since a memory that stays can be
+ * corrected and one that ended is no longer seen: a range without a year that is already over, and
+ * an end at or before the stated start, end nothing.
  */
 export function factInterval(text: string, at: Date, offset = 0): FactInterval {
-  const out: FactInterval = {};
-  const forward = parse(text, ref(at, offset), { forwardDate: true });
-  const backward = parse(text, ref(at, offset), { forwardDate: false });
-  const day = (d: Date) => startOfDay(d, offset);
-  for (const r of forward) {
+  const now = at.getTime();
+  const read = (forwardDate: boolean) =>
+    parse(text, ref(at, offset), { forwardDate, datesFirst: true });
+  const backward = read(false);
+  let from: number | undefined;
+  let to: number | undefined;
+  /** Where the date that set `from` ends in the text, while its end may still follow. */
+  let open: number | undefined;
+  for (const r of read(true)) {
     const lead = leadIn(text, r);
-    if (out.validTo === undefined && UNTIL.test(lead)) {
-      const d = (r.end ?? r.start).date();
-      out.validTo = new Date(day(d).getTime() + DAY_MS).toISOString();
-    } else if (out.validFrom === undefined && FROM.test(lead)) {
-      const weekdayOnly = (c: chrono.ParsedComponents) =>
-        c.isCertain('weekday') && !c.isCertain('day');
-      if (r.end !== null && r.end !== undefined && weekdayOnly(r.start) && weekdayOnly(r.end)) {
-        continue; // "from Monday to Friday": a recurring schedule
-      }
-      const back = backward.find((x) => x.index === r.index) ?? r;
-      let pick: chrono.ParsedResult;
-      if (/\bsince\s*$/.test(lead)) pick = back;
-      else if (AHEAD.test(lead) || /\bnext\b/i.test(r.text)) pick = r;
-      else {
-        // "As of Monday" on a Wednesday is two days ago: the closer reading within a week.
-        const dist = (x: chrono.ParsedResult) => Math.abs(x.start.date().getTime() - at.getTime());
-        const near = dist(r) <= dist(back) ? r : back;
-        pick = dist(near) <= 7 * DAY_MS ? near : back;
-      }
-      out.validFrom = day(pick.start.date()).toISOString();
-      if (
-        r.end !== null &&
-        r.end !== undefined &&
-        out.validTo === undefined &&
-        /\bfrom\s*$/.test(lead)
-      ) {
-        // "From 2026-11-01 to 2026-11-20": both bounds.
-        out.validTo = new Date(day(r.end.date()).getTime() + DAY_MS).toISOString();
-      }
+    const follows = open !== undefined && TO.test(text.slice(open, r.index));
+    open = undefined;
+    if (isSchedule(r)) continue;
+    if (UNTIL.test(lead) || follows) {
+      const end = r.end ?? r.start;
+      if (to === undefined && isDay(end, r) && !isAmbiguous(r)) to = edge(end, offset, 1);
+      continue;
     }
+    const starts = FROM.test(lead);
+    if (!starts && !(isRange(r) && JOINED_BY_UNTIL.test(r.text))) continue;
+    const back = backward.find((x) => x.index === r.index) ?? r;
+    // "As of Monday" on a Wednesday is two days ago: the closer reading within a week.
+    const away = (x: chrono.ParsedResult) => Math.abs(x.start.date().getTime() - now);
+    const ahead = AHEAD.test(lead)
+      ? weekdayOnly(r.start)
+      : !SINCE.test(lead) && away(r) <= Math.min(away(back), 7 * DAY_MS);
+    const pick = ahead ? r : back;
+    let [first, last] = spanOf(pick, now, offset);
+    // "Since March", said in November, is not next March.
+    if (SINCE.test(lead) && first > now) {
+      if (noYear(pick.start)) first = addYears(first, -1, offset);
+      else if (weekdayOnly(pick.start)) first -= 7 * DAY_MS;
+    }
+    if (starts && from === undefined && isDay(pick.start, pick)) {
+      from = first;
+      open = r.index + r.text.length;
+    }
+    to ??= last;
   }
-  if (
-    out.validFrom !== undefined &&
-    out.validTo !== undefined &&
-    Date.parse(out.validTo) <= Date.parse(out.validFrom)
-  ) {
-    delete out.validTo;
-  }
-  return out;
+  if (from !== undefined && to !== undefined && to <= from) to = undefined;
+  return {
+    ...(from !== undefined && { validFrom: new Date(from).toISOString() }),
+    ...(to !== undefined && { validTo: new Date(to).toISOString() }),
+  };
 }
 
 const RELATIVE =
