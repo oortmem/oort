@@ -20,6 +20,7 @@ import { sweepFile } from './gate-sweep.js';
 import { linkModesFor } from './links.js';
 import { outputPaths, writeQuestionsJsonl } from './per-question.js';
 import { publicMain } from './public-main.js';
+import { whoSpokeMain } from './who-spoke.js';
 import { fakeEmbedder } from './fake-embed.js';
 import { demoMemories } from './fixture.js';
 import {
@@ -57,8 +58,11 @@ const USAGE = `usage: pnpm eval <file.jsonl> [--store <path>] [--cold-dir <dir>]
        pnpm eval sweep-gate <run.questions.jsonl> [--run <run>] [--step 0.05]
                  [--margins 0.02,0.05,0.1,0.2] [--resamples 10000] [--seed 1] [--json]
                  replays the relevance gate at many thresholds from a --no-gate run (eval/format.md)
-       pnpm eval decisions run|report|compare    how a decision model stores, rewrites and ends
-                 memories, on labelled rows (eval/decisions/README.md; --help for its options)
+       pnpm eval decisions run|report|compare|thresholds|gate    how a decision model stores,
+                 rewrites and ends memories, on labelled rows, and choosing a gate threshold
+                 (eval/decisions/README.md; --help for its options)
+       pnpm eval who-spoke [--yes] [--runs 3] [--writer <folder>]    whether the writer takes the
+                 assistant's or a tool's words for the user's; prints the cost, --yes runs it
 
 Runs recall for each row against a temp copy of the store (the live store is never written).`;
 
@@ -68,6 +72,7 @@ const fromUser = (p: string): string => path.resolve(process.env['INIT_CWD'] ?? 
 async function main(): Promise<number> {
   const args = process.argv.slice(2).filter((a) => a !== '--');
   if (args[0] === 'decisions') return decisionsMain(args.slice(1));
+  if (args[0] === 'who-spoke') return whoSpokeMain(args.slice(1));
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,

@@ -19,6 +19,7 @@ import {
   writeTranscript,
   type TempHome,
 } from '../test/helpers.js';
+import { fileOf, rowsOf } from '../test/rows.js';
 import { handleStop } from './hooks.js';
 import { importTranscripts, type TranscriptImportProgress } from './import.js';
 import { parseTranscript, turnsToObservations } from './transcript.js';
@@ -62,7 +63,7 @@ function expectedTokens(t: TempHome): number {
         s.obs.userText.length +
         s.obs.assistantText.length +
         s.obs.toolSummaries.reduce((n, x) => n + x.length, 0);
-      sum += chars / 4 + 400;
+      sum += chars / 4 + 1150;
     }
   }
   return Math.ceil(sum * 0.25);
@@ -171,6 +172,42 @@ describe('importTranscripts', () => {
     // Importing again finds nothing new.
     const again = await importTranscripts({ projectsDir: dir, estimateOnly: false }, deps);
     expect(again).toMatchObject({ sessions: 0, observations: 0, estimatedTokens: 0 });
+  });
+
+  it("import.takes-the-reply-to-a-subagent's-report-as-a-turn-of-its-own (CON-236)", async () => {
+    const t = tempHome();
+    fs.mkdirSync(path.join(t.cwd, '.git'), { recursive: true });
+    const dir = path.join(t.root, 'claude-projects');
+    const r = rowsOf(t.cwd);
+    writeTranscript(
+      path.join(dir, '-p'),
+      t.cwd,
+      SESSION,
+      fileOf(
+        r.typed('u1', 'Write the changelog.'),
+        r.reply('a1', 'Written.'),
+        r.report('p2', 'done'),
+        r.reply('a2', 'Report 2 is in.'),
+        r.report('p3', 'done'),
+        r.reply('a3', 'Report 3 is in.'),
+      ),
+    );
+    const said = [
+      ['Write the changelog.', 'Written.'],
+      ['', 'Report 2 is in.'],
+      ['', 'Report 3 is in.'],
+    ];
+    const opts = { projectsDir: dir, estimateOnly: false };
+    const calls = newCalls();
+    await importTranscripts(opts, makeDeps(t, { calls }));
+    expect(calls.written.map((o) => [o.userText, o.assistantText])).toEqual(said);
+
+    // What 0.12.0 saved up to a cursor in the middle, as part of a longer turn, is not saved again.
+    const later = newCalls();
+    const deps = makeDeps(t, { calls: later });
+    await deps.store.setCursor(localGrant(scopeOf(t)), `claude-code:${SESSION}`, 'a2');
+    await importTranscripts(opts, deps);
+    expect(later.written.map((o) => [o.userText, o.assistantText])).toEqual(said.slice(2));
   });
 
   /** One session whose transcript grows: `pairs(from, n)` are its next turns, `a<from>` and on. */

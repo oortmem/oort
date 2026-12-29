@@ -18,15 +18,21 @@ export type Reply = (
   request: { body: string; signal: AbortSignal },
 ) => Response | Promise<Response>;
 
-/** Answers as Nace.AI documents them. `choose` picks a choice's label; every "keep it?" is a yes. */
+/**
+ * Answers as Nace.AI documents them. `choose` picks a choice's label, and `shouldStore` is how sure
+ * it is that a turn is worth keeping.
+ */
 export const answering =
-  (choose: (id: string, labels: string[]) => string): Reply =>
+  (choose: (id: string, labels: string[]) => string, shouldStore = 0.95): Reply =>
   (questions) =>
     Response.json({
       model: 'drex-max-v2.5',
       answers: Object.fromEntries(
         Object.entries(questions).map(([id, q]) => {
-          if (q.type === 'noul') return [id, { type: 'noul', noul: 0.95, confidence: 0.9 }];
+          if (q.type === 'noul') {
+            const noul = id === 'should_store' ? shouldStore : 0.95;
+            return [id, { type: 'noul', noul, confidence: 0.9 }];
+          }
           const labels = Object.keys(q.criteria ?? {});
           const pick = q.type === 'score' ? labels.at(-1)! : choose(id, labels);
           const probabilities = Object.fromEntries(

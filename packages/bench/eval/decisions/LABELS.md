@@ -2,8 +2,11 @@
 
 `rows.jsonl` holds synthetic questions for the decision model: turns for the gate, and new facts
 beside memories already in the store for reconcile. Every row is invented. This page is the rule the
-labels follow. A label may change only because it breaks this rule, never because a model disagreed
-with it, and every such change is listed at the end of `README.md`.
+labels follow. `gate-tuning.jsonl` and `gate-test.jsonl` hold more turns for the gate, labelled by
+the same rule for `store` only. A label may change only because it breaks this rule, never because a
+model disagreed with it, and every such change is listed at the end of `README.md`. The two gate files
+are frozen from the first question on: a label there that breaks this rule is listed in the same place
+and stays as it is.
 
 All rows are asked at 2026-11-05T10:00:00Z.
 

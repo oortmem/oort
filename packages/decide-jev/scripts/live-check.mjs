@@ -18,7 +18,8 @@ const model = process.argv[2];
 /** What the last response said about itself; never its text. */
 let seen = {};
 const decide = drexDecider({
-  ...(model !== undefined && { model }),
+  // Nothing is stored here, so the cut-off does not matter; another model has none of its own.
+  ...(model !== undefined && { model, storeAt: 0.5 }),
   fetch: async (url, init) => {
     const res = await fetch(url, init);
     seen = { status: res.status, attempts: (seen.attempts ?? 0) + 1 };
