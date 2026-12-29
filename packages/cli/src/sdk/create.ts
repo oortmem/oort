@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { closeCloudPool } from '../cloud-http.js';
+import { VENDORS, type KeychainReader } from '../keychain.js';
 import { HOST_RABITQ_BUILD_BATCHES, wireEngine, type Engine } from '../wire.js';
 import * as cloud from './cloud.js';
 import { Aborted, abortable, type Ctx } from './context.js';
@@ -122,7 +123,7 @@ function checkMode(o: OortOptions, mode: 'local' | 'cloud'): void {
   if (o.judge?.role === 'expert') throw cloud.cloudExpertOnly();
   if (o.judge?.operator !== undefined) throw local.notInMode('judge.operator', mode);
   if (o.mode === 'cloud' && set('home')) throw local.notInMode('home', mode);
-  for (const k of ['voyage', 'typesafe', 'anthropic'] as const) {
+  for (const k of VENDORS) {
     if (o.keys?.[k] !== undefined) throw local.notInMode(`keys.${k}`, mode);
   }
 }
@@ -461,9 +462,7 @@ class OortHandle implements Oort {
 export interface Internals {
   adapters?: { embed?: unknown; rerank?: unknown; decide?: unknown; write?: unknown };
   now?: () => Date;
-  keychain?: (
-    provider: 'voyage' | 'typesafe' | 'anthropic' | 'oort',
-  ) => Promise<string | undefined>;
+  keychain?: KeychainReader;
 }
 
 /**

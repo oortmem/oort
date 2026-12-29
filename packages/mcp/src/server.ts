@@ -5,6 +5,7 @@ import {
   PLANET_ONLY,
   TOOLS,
   inputSchemasFor,
+  judgeDescription,
   type ToolInput,
   type ToolName,
   type ToolSpaces,
@@ -242,6 +243,8 @@ export interface CreateMcpServerOptions {
    * copy to. Default: the Planet alone, and no `share` tool.
    */
   spaces?: ToolSpaces;
+  /** The company `judge` sends its text to, named in the tool's description. Default TypeSafe. */
+  decisionCompany?: string;
 }
 
 /**
@@ -339,7 +342,10 @@ export function createMcpServer(opts: CreateMcpServerOptions): McpServer {
       t.name,
       {
         title: t.title,
-        description: t.description,
+        description:
+          t.name === 'judge' && opts.decisionCompany !== undefined
+            ? judgeDescription(opts.decisionCompany)
+            : t.description,
         inputSchema: schemas[t.name],
         annotations: t.annotations,
       },

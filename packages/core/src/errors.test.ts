@@ -10,4 +10,10 @@ describe('errors', () => {
     );
     expect(e.configKey).toBe('embed.apiKey');
   });
+
+  it('missing-credential.names-the-nace-key', () => {
+    expect(new MissingCredentialError('NACE_API_KEY', 'decide.apiKey').message).toBe(
+      'Missing NACE_API_KEY. Set it with: oort keys set nace (or set NACE_API_KEY in the environment your agent starts with)',
+    );
+  });
 });

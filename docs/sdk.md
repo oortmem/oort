@@ -75,7 +75,7 @@ ignored.
 | `agent`         | `string`                                             | all                         | `OORT_AGENT`, else anonymous (the Planet only)                                                       |
 | `user`          | `string`                                             | local, cloud                | unset: the person (`self`). Setting it requires `org`; in cloud mode a server key ([Per-user memory in Oort Cloud](#per-user-memory-in-oort-cloud)) |
 | `org`           | `string`                                             | local, cloud                | `'local'`. Required, and not `'local'`, whenever `user` is set. Cloud mode: your name for the key's account, not sent |
-| `keys`          | `{ voyage?, typesafe?, anthropic?, oort? }`          | local; cloud (`oort` only)  | none                                                                                                 |
+| `keys`          | `{ voyage?, typesafe?, nace?, anthropic?, oort? }`   | local; cloud (`oort` only)  | none                                                                                                 |
 | `keySources`    | `('explicit' \| 'env' \| 'keychain')[]`              | all                         | all three; `keychain` is skipped with `OORT_NO_KEYCHAIN=1`                                           |
 | `config`        | a deep partial of the home config                    | local                       | none. Laid over the resolved config; `serve` cannot be set                                           |
 | `url`           | `string`                                             | cloud                       | `OORT_CLOUD_URL`, else `https://api.oortcloud.dev`                                                   |
@@ -88,10 +88,17 @@ ignored.
 **Keys.** Each model role (embed, rerank, decide, write) uses the first key found: `keys.<vendor>`,
 then `VOYAGE_API_KEY`, `TYPESAFE_API_KEY` or `ANTHROPIC_API_KEY`, then the Keychain (or
 `credentials.json` where there is no Keychain), then the Oort key through the Oort Pro relay
-(metered). With none, recall degrades to keyword search (warning `lexical-only`) and a write
-throws `OortNeedsKeyError`. A local model (`oort models pull`, or `config: { embed: { provider:
+(metered). With none, recall degrades
+to keyword search (warning `lexical-only`) and a write throws `OortNeedsKeyError`. A local model (`oort models pull`, or `config: { embed: { provider:
 'local' } }`) is a config choice, never a fallback. Cloud mode needs only the Oort key; without
 one it throws `OortNeedsLoginError`.
+
+**Jev or Drex** (newer than 0.12.0). TypeSafe's Jev decides what is saved unless you choose
+Nace.AI's Drex, which receives that text instead ([who decides](cli.md#who-decides-jev-or-drex)).
+`keys.nace` without `keys.typesafe` chooses it, and so does `decide.provider: 'drex'` in `config` or
+in the home config. A provider named in `config` outranks `keys.nace`, which outranks the home
+config. Drex uses only the Nace.AI key: `keys.nace`, then `NACE_API_KEY`, then the Keychain. In those
+last two places the key is used once Drex is chosen, and never chooses it.
 
 Passing `keys` with a `keySources` that leaves out `'explicit'` is a usage error, never a silent
 fallback to another source. The Keychain items (`oort.voyage`, `oort.oort`, …) belong to the macOS user, not to an Oort
@@ -740,7 +747,7 @@ own error is reported by its class name only.
 | `OortUsageError`               | `usage`              | `invalid-argument`, `principal-required`, `self-not-derivable`, `user-missing`, `bad-user`, `user-hop`, `user-not-supported`, `closed`, `embedder-mismatch` (fix `oort reembed`), `bad-request`, `too-large` |
 | `OortNotFoundError`            | `not-found`          |                                                                                     |
 | `OortAmbiguousIdError`         | `ambiguous-id`       |                                                                                     |
-| `OortNeedsKeyError`            | `needs-key`          | `missing-key`, with `role` and `envVar` (fix `oort models pull` or `oort keys set <vendor>`) |
+| `OortNeedsKeyError`            | `needs-key`          | `missing-key`, or `key-rejected` when Nace.AI did not accept the key; with `role` and `envVar` (fix `oort models pull` or `oort keys set <vendor>`) |
 | `OortNeedsLoginError`          | `needs-login`        | `no-key`, `key-rejected` (fix `oort login`)                                         |
 | `OortNeedsConfirmationError`   | `needs-confirmation` | `preview-required`, `findings-unacknowledged` (Oort Cloud 409)                      |
 | `OortCloudOnlyError`           | `cloud-only`         | `hive-level`, `end-users` (`endUsers` locally), or `forget({ everywhere })` locally |
@@ -798,7 +805,8 @@ New `reason` strings may appear in any release; branch on `code` first.
 
 No model is called at construction, by `whoami`, or by any read of stored records. "Vendor"
 means your own key (billed by that vendor) or the Oort key through the Oort Pro relay (metered on
-your Oort account); `whoami().routes` says which applies to each role.
+your Oort account); `whoami().routes` says which applies to each role. "TypeSafe" means Nace.AI
+when Drex decides ([who decides](cli.md#who-decides-jev-or-drex)).
 
 | Call | Local, own keys or Oort Pro relay | Local models | Cloud mode |
 | --- | --- | --- | --- |

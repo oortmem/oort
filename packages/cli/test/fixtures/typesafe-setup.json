@@ -1,0 +1,217 @@
+{
+  "printed": {
+    "a TypeSafe key only": {
+      "keys list": {
+        "code": 0,
+        "stdout": "oort keys list\nvoyage     missing   oort keys set voyage\ntypesafe   keychain  oort.typesafe\nanthropic  missing   oort keys set anthropic\noort       missing   oort login (Oort Pro)\n",
+        "stderr": ""
+      },
+      "keys list --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"keys list\",\n  \"ok\": true,\n  \"data\": {\n    \"keys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"typesafe\",\n        \"envVar\": \"TYPESAFE_API_KEY\",\n        \"source\": \"keychain\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"oort\",\n        \"envVar\": \"OORT_API_KEY\",\n        \"source\": \"missing\"\n      }\n    ]\n  },\n  \"warnings\": []\n}\n",
+        "stderr": ""
+      },
+      "init": {
+        "code": 0,
+        "stdout": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nMissing keys (recall works lexical-only without them):\n  VOYAGE_API_KEY     for embed and rerank (dense recall; saving)\n  ANTHROPIC_API_KEY  for write (saving)\nRun `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage` and `oort keys set anthropic`, or `oort login` (Oort Pro).\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\nDo not set ANTHROPIC_API_KEY globally if you also use Claude Code on a subscription: it would bill the API instead.\n",
+        "stderr": ""
+      },
+      "init --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"init\",\n  \"ok\": true,\n  \"data\": {\n    \"home\": \"<root>/oort-home\",\n    \"config\": {\n      \"path\": \"<root>/oort-home/config.json\",\n      \"created\": true\n    },\n    \"project\": null,\n    \"missingKeys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"needs\": \"embed and rerank (dense recall; saving)\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"needs\": \"write (saving)\"\n      }\n    ],\n    \"oortKey\": false\n  },\n  \"warnings\": []\n}\n",
+        "stderr": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nMissing keys (recall works lexical-only without them):\n  VOYAGE_API_KEY     for embed and rerank (dense recall; saving)\n  ANTHROPIC_API_KEY  for write (saving)\nRun `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage` and `oort keys set anthropic`, or `oort login` (Oort Pro).\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\nDo not set ANTHROPIC_API_KEY globally if you also use Claude Code on a subscription: it would bill the API instead.\n"
+      },
+      "doctor": {
+        "code": 0,
+        "stdout": "keys\n  ! embed   no voyage key and no Oort key, so recall is lexical-only\n            fix: oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\n  ! rerank  no voyage key and no Oort key, so recall is not reranked\n            fix: oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\n  ✓ decide  own typesafe key (Keychain oort.typesafe)\n  ! write   no anthropic key and no Oort key, so nothing new is saved\n            fix: oort keys set anthropic, or oort login (Oort Pro); no local model does write (oort models pull covers embed and rerank only), so saving needs one of these\n",
+        "stderr": ""
+      },
+      "doctor --json": {
+        "code": 0,
+        "stdout": "[\n  {\n    \"group\": \"keys\",\n    \"name\": \"embed\",\n    \"status\": \"warn\",\n    \"detail\": \"no voyage key and no Oort key, so recall is lexical-only\",\n    \"fix\": \"oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\",\n    \"fixCommand\": \"oort models pull\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"rerank\",\n    \"status\": \"warn\",\n    \"detail\": \"no voyage key and no Oort key, so recall is not reranked\",\n    \"fix\": \"oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\",\n    \"fixCommand\": \"oort models pull\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"decide\",\n    \"status\": \"ok\",\n    \"detail\": \"own typesafe key (Keychain oort.typesafe)\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"write\",\n    \"status\": \"warn\",\n    \"detail\": \"no anthropic key and no Oort key, so nothing new is saved\",\n    \"fix\": \"oort keys set anthropic, or oort login (Oort Pro); no local model does write (oort models pull covers embed and rerank only), so saving needs one of these\",\n    \"fixCommand\": \"oort keys set anthropic\"\n  }\n]",
+        "stderr": ""
+      },
+      "setup": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     missing\n  typesafe   keychain\n  anthropic  missing\n  oort       missing\n  Voyage AI for embeddings and rerank (dense recall): get a key at https://docs.voyageai.com/docs/api-key-and-installation\n    then run: oort keys set voyage\n  Anthropic for the memory writer (saving memories): get a key at https://platform.claude.com/settings/keys\n    then run: oort keys set anthropic\n  Keep ANTHROPIC_API_KEY out of your shell profile if you use Claude Code on a subscription; the Keychain avoids that.\n\n",
+        "stderr": ""
+      },
+      "setup --keys skip": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     missing\n  typesafe   keychain\n  anthropic  missing\n  oort       missing\n  Skipped. Recall works lexical-only until keys are set (`oort keys set <provider>`, or `oort login` for Oort Pro), or local models are pulled (`oort models pull`).\n\n",
+        "stderr": ""
+      },
+      "recall": {
+        "code": 0,
+        "stdout": "oort recall · 0 memories · global · no agent named (Planet only)\n",
+        "stderr": "oort: lexical-only recall. No embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\noort: no memories matched.\n"
+      },
+      "remember": {
+        "code": 2,
+        "stdout": "",
+        "stderr": "oort: Saving needs the embed, write adapter(s), so remember saved nothing.\nNo embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\nNo write model or key. Run `oort keys set anthropic`, or `oort login` (Oort Pro); no local model does write (`oort models pull` covers embed and rerank only), so saving needs one of these.\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\n"
+      },
+      "remember --json": {
+        "code": 2,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"remember\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"needs-key\",\n    \"message\": \"Saving needs the embed, write adapter(s), so remember saved nothing.\\nNo embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\\nNo write model or key. Run `oort keys set anthropic`, or `oort login` (Oort Pro); no local model does write (`oort models pull` covers embed and rerank only), so saving needs one of these.\\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\",\n    \"fix\": \"oort models pull\",\n    \"exitCode\": 2\n  }\n}\n",
+        "stderr": "oort: Saving needs the embed, write adapter(s), so remember saved nothing.\nNo embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\nNo write model or key. Run `oort keys set anthropic`, or `oort login` (Oort Pro); no local model does write (`oort models pull` covers embed and rerank only), so saving needs one of these.\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\n"
+      }
+    },
+    "every vendor key": {
+      "keys list": {
+        "code": 0,
+        "stdout": "oort keys list\nvoyage     keychain  oort.voyage\ntypesafe   keychain  oort.typesafe\nanthropic  keychain  oort.anthropic\noort       missing   oort login (Oort Pro)\n",
+        "stderr": ""
+      },
+      "keys list --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"keys list\",\n  \"ok\": true,\n  \"data\": {\n    \"keys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"source\": \"keychain\"\n      },\n      {\n        \"provider\": \"typesafe\",\n        \"envVar\": \"TYPESAFE_API_KEY\",\n        \"source\": \"keychain\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"source\": \"keychain\"\n      },\n      {\n        \"provider\": \"oort\",\n        \"envVar\": \"OORT_API_KEY\",\n        \"source\": \"missing\"\n      }\n    ]\n  },\n  \"warnings\": []\n}\n",
+        "stderr": ""
+      },
+      "init": {
+        "code": 0,
+        "stdout": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nAll keys are set.\n",
+        "stderr": ""
+      },
+      "init --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"init\",\n  \"ok\": true,\n  \"data\": {\n    \"home\": \"<root>/oort-home\",\n    \"config\": {\n      \"path\": \"<root>/oort-home/config.json\",\n      \"created\": true\n    },\n    \"project\": null,\n    \"missingKeys\": [],\n    \"oortKey\": false\n  },\n  \"warnings\": []\n}\n",
+        "stderr": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nAll keys are set.\n"
+      },
+      "doctor": {
+        "code": 0,
+        "stdout": "keys\n  ✓ embed   own voyage key (Keychain oort.voyage)\n  ✓ rerank  own voyage key (Keychain oort.voyage)\n  ✓ decide  own typesafe key (Keychain oort.typesafe)\n  ✓ write   own anthropic key (Keychain oort.anthropic)\n",
+        "stderr": ""
+      },
+      "doctor --json": {
+        "code": 0,
+        "stdout": "[\n  {\n    \"group\": \"keys\",\n    \"name\": \"embed\",\n    \"status\": \"ok\",\n    \"detail\": \"own voyage key (Keychain oort.voyage)\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"rerank\",\n    \"status\": \"ok\",\n    \"detail\": \"own voyage key (Keychain oort.voyage)\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"decide\",\n    \"status\": \"ok\",\n    \"detail\": \"own typesafe key (Keychain oort.typesafe)\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"write\",\n    \"status\": \"ok\",\n    \"detail\": \"own anthropic key (Keychain oort.anthropic)\"\n  }\n]",
+        "stderr": ""
+      },
+      "setup": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     keychain\n  typesafe   keychain\n  anthropic  keychain\n  oort       missing\n  ✓ All three keys are set.\n\n",
+        "stderr": ""
+      },
+      "setup --keys skip": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     keychain\n  typesafe   keychain\n  anthropic  keychain\n  oort       missing\n  Skipped. Recall works lexical-only until keys are set (`oort keys set <provider>`, or `oort login` for Oort Pro), or local models are pulled (`oort models pull`).\n\n",
+        "stderr": ""
+      },
+      "recall": {
+        "code": 0,
+        "stdout": "oort recall · 0 memories · global · no agent named (Planet only)\n",
+        "stderr": "oort: recall degraded (embed-failed).\noort: no memories matched.\n"
+      }
+    },
+    "Oort Pro only": {
+      "keys list": {
+        "code": 0,
+        "stdout": "oort keys list\nvoyage     missing   oort keys set voyage\ntypesafe   missing   oort keys set typesafe\nanthropic  missing   oort keys set anthropic\noort       keychain  oort.oort\n",
+        "stderr": ""
+      },
+      "keys list --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"keys list\",\n  \"ok\": true,\n  \"data\": {\n    \"keys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"typesafe\",\n        \"envVar\": \"TYPESAFE_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"oort\",\n        \"envVar\": \"OORT_API_KEY\",\n        \"source\": \"keychain\"\n      }\n    ]\n  },\n  \"warnings\": []\n}\n",
+        "stderr": ""
+      },
+      "init": {
+        "code": 0,
+        "stdout": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nOort Pro key found: voyage, typesafe, anthropic go through the Oort Pro relay; your own keys win where set.\n",
+        "stderr": ""
+      },
+      "init --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"init\",\n  \"ok\": true,\n  \"data\": {\n    \"home\": \"<root>/oort-home\",\n    \"config\": {\n      \"path\": \"<root>/oort-home/config.json\",\n      \"created\": true\n    },\n    \"project\": null,\n    \"missingKeys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"needs\": \"embed and rerank (dense recall; saving)\"\n      },\n      {\n        \"provider\": \"typesafe\",\n        \"envVar\": \"TYPESAFE_API_KEY\",\n        \"needs\": \"decide (saving)\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"needs\": \"write (saving)\"\n      }\n    ],\n    \"oortKey\": true\n  },\n  \"warnings\": []\n}\n",
+        "stderr": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nOort Pro key found: voyage, typesafe, anthropic go through the Oort Pro relay; your own keys win where set.\n"
+      },
+      "doctor": {
+        "code": 0,
+        "stdout": "keys\n  ✓ embed   Oort Pro (Keychain oort.oort), through the relay\n  ✓ rerank  Oort Pro (Keychain oort.oort), through the relay\n  ✓ decide  Oort Pro (Keychain oort.oort), through the relay\n  ✓ write   Oort Pro (Keychain oort.oort), through the relay\n",
+        "stderr": ""
+      },
+      "doctor --json": {
+        "code": 0,
+        "stdout": "[\n  {\n    \"group\": \"keys\",\n    \"name\": \"embed\",\n    \"status\": \"ok\",\n    \"detail\": \"Oort Pro (Keychain oort.oort), through the relay\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"rerank\",\n    \"status\": \"ok\",\n    \"detail\": \"Oort Pro (Keychain oort.oort), through the relay\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"decide\",\n    \"status\": \"ok\",\n    \"detail\": \"Oort Pro (Keychain oort.oort), through the relay\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"write\",\n    \"status\": \"ok\",\n    \"detail\": \"Oort Pro (Keychain oort.oort), through the relay\"\n  }\n]",
+        "stderr": ""
+      },
+      "setup": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     missing\n  typesafe   missing\n  anthropic  missing\n  oort       keychain\n  ✓ Oort Pro key found (Keychain oort.oort): voyage, typesafe, anthropic go through the Oort Pro relay; your own keys win where set.\n\n",
+        "stderr": ""
+      },
+      "setup --keys skip": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     missing\n  typesafe   missing\n  anthropic  missing\n  oort       keychain\n  ✓ Oort Pro key found (Keychain oort.oort): voyage, typesafe, anthropic go through the Oort Pro relay; your own keys win where set.\n\n",
+        "stderr": ""
+      },
+      "recall": {
+        "code": 0,
+        "stdout": "oort recall · 0 memories · global · no agent named (Planet only)\n",
+        "stderr": "oort: recall degraded (embed-failed).\noort: no memories matched.\n"
+      }
+    },
+    "no key": {
+      "keys list": {
+        "code": 0,
+        "stdout": "oort keys list\nvoyage     missing   oort keys set voyage\ntypesafe   missing   oort keys set typesafe\nanthropic  missing   oort keys set anthropic\noort       missing   oort login (Oort Pro)\n",
+        "stderr": ""
+      },
+      "keys list --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"keys list\",\n  \"ok\": true,\n  \"data\": {\n    \"keys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"typesafe\",\n        \"envVar\": \"TYPESAFE_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"source\": \"missing\"\n      },\n      {\n        \"provider\": \"oort\",\n        \"envVar\": \"OORT_API_KEY\",\n        \"source\": \"missing\"\n      }\n    ]\n  },\n  \"warnings\": []\n}\n",
+        "stderr": ""
+      },
+      "init": {
+        "code": 0,
+        "stdout": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nMissing keys (recall works lexical-only without them):\n  VOYAGE_API_KEY     for embed and rerank (dense recall; saving)\n  TYPESAFE_API_KEY   for decide (saving)\n  ANTHROPIC_API_KEY  for write (saving)\nRun `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, `oort keys set typesafe` and `oort keys set anthropic`, or `oort login` (Oort Pro).\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\nDo not set ANTHROPIC_API_KEY globally if you also use Claude Code on a subscription: it would bill the API instead.\n",
+        "stderr": ""
+      },
+      "init --json": {
+        "code": 0,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"init\",\n  \"ok\": true,\n  \"data\": {\n    \"home\": \"<root>/oort-home\",\n    \"config\": {\n      \"path\": \"<root>/oort-home/config.json\",\n      \"created\": true\n    },\n    \"project\": null,\n    \"missingKeys\": [\n      {\n        \"provider\": \"voyage\",\n        \"envVar\": \"VOYAGE_API_KEY\",\n        \"needs\": \"embed and rerank (dense recall; saving)\"\n      },\n      {\n        \"provider\": \"typesafe\",\n        \"envVar\": \"TYPESAFE_API_KEY\",\n        \"needs\": \"decide (saving)\"\n      },\n      {\n        \"provider\": \"anthropic\",\n        \"envVar\": \"ANTHROPIC_API_KEY\",\n        \"needs\": \"write (saving)\"\n      }\n    ],\n    \"oortKey\": false\n  },\n  \"warnings\": []\n}\n",
+        "stderr": "oort init · ~/oort-home\nCreated ~/oort-home/config.json\nMissing keys (recall works lexical-only without them):\n  VOYAGE_API_KEY     for embed and rerank (dense recall; saving)\n  TYPESAFE_API_KEY   for decide (saving)\n  ANTHROPIC_API_KEY  for write (saving)\nRun `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, `oort keys set typesafe` and `oort keys set anthropic`, or `oort login` (Oort Pro).\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\nDo not set ANTHROPIC_API_KEY globally if you also use Claude Code on a subscription: it would bill the API instead.\n"
+      },
+      "doctor": {
+        "code": 0,
+        "stdout": "keys\n  ! embed   no voyage key and no Oort key, so recall is lexical-only\n            fix: oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\n  ! rerank  no voyage key and no Oort key, so recall is not reranked\n            fix: oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\n  ! decide  no typesafe key and no Oort key, so nothing new is saved\n            fix: oort keys set typesafe, or oort login (Oort Pro); no local model does decide (oort models pull covers embed and rerank only), so saving needs one of these\n  ! write   no anthropic key and no Oort key, so nothing new is saved\n            fix: oort keys set anthropic, or oort login (Oort Pro); no local model does write (oort models pull covers embed and rerank only), so saving needs one of these\n",
+        "stderr": ""
+      },
+      "doctor --json": {
+        "code": 0,
+        "stdout": "[\n  {\n    \"group\": \"keys\",\n    \"name\": \"embed\",\n    \"status\": \"warn\",\n    \"detail\": \"no voyage key and no Oort key, so recall is lexical-only\",\n    \"fix\": \"oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\",\n    \"fixCommand\": \"oort models pull\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"rerank\",\n    \"status\": \"warn\",\n    \"detail\": \"no voyage key and no Oort key, so recall is not reranked\",\n    \"fix\": \"oort models pull (free local embed and rerank, no keys), oort keys set voyage, or oort login (Oort Pro)\",\n    \"fixCommand\": \"oort models pull\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"decide\",\n    \"status\": \"warn\",\n    \"detail\": \"no typesafe key and no Oort key, so nothing new is saved\",\n    \"fix\": \"oort keys set typesafe, or oort login (Oort Pro); no local model does decide (oort models pull covers embed and rerank only), so saving needs one of these\",\n    \"fixCommand\": \"oort keys set typesafe\"\n  },\n  {\n    \"group\": \"keys\",\n    \"name\": \"write\",\n    \"status\": \"warn\",\n    \"detail\": \"no anthropic key and no Oort key, so nothing new is saved\",\n    \"fix\": \"oort keys set anthropic, or oort login (Oort Pro); no local model does write (oort models pull covers embed and rerank only), so saving needs one of these\",\n    \"fixCommand\": \"oort keys set anthropic\"\n  }\n]",
+        "stderr": ""
+      },
+      "setup": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     missing\n  typesafe   missing\n  anthropic  missing\n  oort       missing\n  Voyage AI for embeddings and rerank (dense recall): get a key at https://docs.voyageai.com/docs/api-key-and-installation\n    then run: oort keys set voyage\n  TypeSafe for the gate and reconcile decisions (saving memories): get a key at https://typesafe.ai (docs: https://docs.typesafe.ai/)\n    then run: oort keys set typesafe\n  Anthropic for the memory writer (saving memories): get a key at https://platform.claude.com/settings/keys\n    then run: oort keys set anthropic\n  Keep ANTHROPIC_API_KEY out of your shell profile if you use Claude Code on a subscription; the Keychain avoids that.\n\n",
+        "stderr": ""
+      },
+      "setup --keys skip": {
+        "code": 0,
+        "stdout": "2/6 Choose keys\n  voyage     missing\n  typesafe   missing\n  anthropic  missing\n  oort       missing\n  Skipped. Recall works lexical-only until keys are set (`oort keys set <provider>`, or `oort login` for Oort Pro), or local models are pulled (`oort models pull`).\n\n",
+        "stderr": ""
+      },
+      "recall": {
+        "code": 0,
+        "stdout": "oort recall · 0 memories · global · no agent named (Planet only)\n",
+        "stderr": "oort: lexical-only recall. No embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\noort: no memories matched.\n"
+      },
+      "remember": {
+        "code": 2,
+        "stdout": "",
+        "stderr": "oort: Saving needs the embed, decide, write adapter(s), so remember saved nothing.\nNo embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\nNo decide model or key. Run `oort keys set typesafe`, or `oort login` (Oort Pro); no local model does decide (`oort models pull` covers embed and rerank only), so saving needs one of these.\nNo write model or key. Run `oort keys set anthropic`, or `oort login` (Oort Pro); no local model does write (`oort models pull` covers embed and rerank only), so saving needs one of these.\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\n"
+      },
+      "remember --json": {
+        "code": 2,
+        "stdout": "{\n  \"schema\": \"oort.v1\",\n  \"command\": \"remember\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"needs-key\",\n    \"message\": \"Saving needs the embed, decide, write adapter(s), so remember saved nothing.\\nNo embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\\nNo decide model or key. Run `oort keys set typesafe`, or `oort login` (Oort Pro); no local model does decide (`oort models pull` covers embed and rerank only), so saving needs one of these.\\nNo write model or key. Run `oort keys set anthropic`, or `oort login` (Oort Pro); no local model does write (`oort models pull` covers embed and rerank only), so saving needs one of these.\\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\",\n    \"fix\": \"oort models pull\",\n    \"exitCode\": 2\n  }\n}\n",
+        "stderr": "oort: Saving needs the embed, decide, write adapter(s), so remember saved nothing.\nNo embed model or key. Run `oort models pull` (free local embed and rerank, no keys), `oort keys set voyage`, or `oort login` (Oort Pro).\nNo decide model or key. Run `oort keys set typesafe`, or `oort login` (Oort Pro); no local model does decide (`oort models pull` covers embed and rerank only), so saving needs one of these.\nNo write model or key. Run `oort keys set anthropic`, or `oort login` (Oort Pro); no local model does write (`oort models pull` covers embed and rerank only), so saving needs one of these.\nSaving new memories needs embed, decide (TypeSafe) and write (Anthropic). Local models (`oort models pull`) cover only embed (and rerank); decide and write need your own TypeSafe and Anthropic keys, or Oort Pro.\n"
+      }
+    }
+  },
+  "keyReads": {
+    "a TypeSafe key only": ["oort.voyage", "oort.typesafe", "oort.anthropic", "oort.oort"],
+    "every vendor key": ["oort.voyage", "oort.typesafe", "oort.anthropic"],
+    "Oort Pro only": ["oort.voyage", "oort.typesafe", "oort.anthropic", "oort.oort"]
+  }
+}
