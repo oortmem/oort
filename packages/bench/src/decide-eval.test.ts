@@ -706,9 +706,30 @@ describe('may B replace A', () => {
 describe('deciders', () => {
   const jev = deciderNamed('jev');
 
-  it('decisions.drex-is-refused-until-it-has-a-client', () => {
-    expect(() => deciderNamed('drex')).toThrow(/no client in this build/);
+  it('decisions.an-unknown-decider-is-refused', () => {
     expect(() => deciderNamed('toString')).toThrow(/not one of jev, drex/);
+  });
+
+  it('decisions.drex-is-asked-for-a-fixed-model-with-its-own-key', async () => {
+    const drex = deciderNamed('drex');
+    expect(await keyFor(drex, { NACE_API_KEY: 'n', TYPESAFE_API_KEY: 't' })).toBe('n');
+    expect(drex.keychainItem).toBe('oort.nace');
+    expect(drex.defaultModel).toMatch(/^drex-.*\d/);
+    const sent: { url: string; body: { model?: string } }[] = [];
+    const decide = await drex.open({
+      apiKey: 'n',
+      model: drex.defaultModel,
+      fetch: async (url, init) => {
+        sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return new Response('{}', { status: 400 });
+      },
+    });
+    const at = '2026-01-01T00:00:00Z';
+    const turn = { userText: 'We use pnpm', assistantText: '', toolSummaries: [], at };
+    await expect(decide.gate(turn)).rejects.toThrow();
+    expect(sent.map((s) => [s.url, s.body.model])).toEqual([
+      ['https://console.nace.ai/v1/systemone', drex.defaultModel],
+    ]);
   });
 
   it('decisions.key-from-the-environment-then-the-keychain', async () => {

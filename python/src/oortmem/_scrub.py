@@ -725,6 +725,7 @@ _RULES: List[_Rule] = [
     _rule("github-token", _NB + r"github_pat_[A-Za-z0-9_]{22,}\b"),
     _rule("anthropic-key", _NB + r"sk-ant-[A-Za-z0-9_-]{20,}"),
     _rule("oort-key", _NB + r"oort_sk_[A-Za-z0-9_-]{16,}"),
+    _rule("nace-key", _NB + r"nace_sk_[A-Za-z0-9_-]{16,}"),
     _rule("stripe-key", _NB + r"(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b"),
     _rule("typesafe-key", _NB + r"ts_(?:live|test)_[A-Za-z0-9]{16,}\b"),
     _rule("shopify-key", _NB + r"(?:shpat|shpss|shppa)_[0-9a-f]{32}\b"),

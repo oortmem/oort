@@ -635,7 +635,7 @@ class DaemonTrustAndAutostart(unittest.TestCase):
 
         d = os.path.join(self.box.tmp, "probe")
         p = self._fake_oort(d, __version__)
-        secrets = {"VOYAGE_API_KEY": "pa-x", "ANTHROPIC_API_KEY": "sk-x", "OORT_API_KEY": "k", "OORT_SERVE_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "a", "MY_DB_PASSWORD": "h"}
+        secrets = {"VOYAGE_API_KEY": "pa-x", "NACE_API_KEY": "n-x", "ANTHROPIC_API_KEY": "sk-x", "OORT_API_KEY": "k", "OORT_SERVE_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "a", "MY_DB_PASSWORD": "h"}
         env = {**self.box.env, **secrets, "PATH": f"relative:{d}:/usr/bin:/bin", "LANG": "C", "HTTPS_PROXY": "http://127.0.0.1:9", "TMPDIR": "/x"}
         self.assertEqual(find_oort(self.box.home, env, **self._sandboxed()), [os.path.realpath(p)])
         with open(os.path.join(d, "ran.txt")) as f:
@@ -645,6 +645,14 @@ class DaemonTrustAndAutostart(unittest.TestCase):
         self.assertNotIn("TMPDIR", seen)
         self.assertEqual((seen["HOME"], seen["OORT_HOME"], seen["LANG"], seen["HTTPS_PROXY"]), (self.box.tmp, self.box.home, "C", "http://127.0.0.1:9"))
         self.assertEqual(seen["PATH"], f"{d}:/usr/bin:/bin")  # the relative entry is gone
+
+    def test_an_autostarted_daemon_gets_every_model_key_and_no_other_secret(self) -> None:
+        from oortmem._daemon import daemon_env
+
+        keys = {k: "fake" for k in ("VOYAGE_API_KEY", "TYPESAFE_API_KEY", "NACE_API_KEY", "ANTHROPIC_API_KEY", "OORT_API_KEY")}
+        env = {**self.box.env, **keys, "AWS_SECRET_ACCESS_KEY": "a", "OORT_SERVE_TOKEN": "t"}
+        got = daemon_env(env, self.box.home, **self._sandboxed())
+        self.assertEqual({k: v for k, v in got.items() if k.endswith(("_KEY", "_TOKEN"))}, keys)
 
     def test_node_comes_only_from_a_trusted_absolute_path_entry(self) -> None:
         from oortmem import __version__

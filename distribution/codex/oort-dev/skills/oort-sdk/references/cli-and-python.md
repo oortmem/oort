@@ -106,7 +106,8 @@ def observe(user: str, assistant: str) -> dict:
   store. It has no per-end-user scope: a multi-user Python backend should use the native client's
   `scoped(user=...)` instead of this wrapper.
 - Keys come from the environment the process inherits (`VOYAGE_API_KEY`, `TYPESAFE_API_KEY`,
-  `ANTHROPIC_API_KEY`, `OORT_API_KEY`). On a server set `OORT_NO_KEYCHAIN=1`.
+  `ANTHROPIC_API_KEY`, `OORT_API_KEY`; newer than 0.12.0 also `NACE_API_KEY`). On a server set
+  `OORT_NO_KEYCHAIN=1`.
 
 ### Memory in a prompt from the CLI route
 
