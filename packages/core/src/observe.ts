@@ -30,6 +30,7 @@ import { isJudgment, type Decision, type Memory, type Scope } from './model.js';
 import { checkPlace, frameOf, placeDistance, type Place } from './place.js';
 import { scrubObservation } from './scrub.js';
 import {
+  carriedEnd,
   carriedInterval,
   checkWriterDate,
   endBy,
@@ -693,7 +694,7 @@ async function attempt(
     // Same fact, more detail: rewrite in place. The earlier wording stays in the decisions, and
     // only this turn's own decisions are appended, so the list grows by a few per refine.
     // A cold memory is promoted: the store drops its cold copy, so hydration can't undo this.
-    const to = bounds.validTo ?? prior.validTo;
+    const to = carriedEnd(bounds, prior.validTo);
     const refined: Memory = {
       ...prior,
       // Its own place, unless this turn says where it is now (CON-84).
@@ -792,7 +793,7 @@ async function attempt(
     // The prior was never true: retract it in transaction time and put the correction in its
     // place in valid time. Its valid interval is left alone, so as-of reads skip it by reason.
     // The correction keeps bounds its own text states, else takes the prior's (see `startAfter`).
-    const to = bounds.validTo ?? prior.validTo;
+    const to = carriedEnd(bounds, prior.validTo);
     const from = startBefore(startAfter(prior), to);
     return write(id, [
       withDecisions({ ...base, validFrom: from, validTo: to }),
