@@ -869,6 +869,323 @@
     ]
   },
   {
+    "id": "judge.a-resolve-says-what-it-recorded-and-can-be-sent-again",
+    "transports": ["local"],
+    "seed": "judgments",
+    "options": {
+      "judge": {
+        "role": "expert",
+        "operator": "marcus"
+      }
+    },
+    "steps": [
+      {
+        "call": "judge.apply",
+        "args": {
+          "item": {
+            "summary": "Contract without a liability cap",
+            "domain": "legal"
+          },
+          "verdicts": ["sign", "escalate"]
+        },
+        "expect": {
+          "result": {
+            "why": "no-precedents",
+            "kept": true
+          }
+        },
+        "save": {
+          "prediction": "$.predictionId"
+        }
+      },
+      {
+        "call": "judge.getPrediction",
+        "args": {
+          "id": "${prediction}"
+        },
+        "expect": {
+          "result": {
+            "state": "pending",
+            "verdicts": ["sign", "escalate"]
+          }
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${prediction}",
+          "verdict": "escalate",
+          "reason": "No cap on liability.",
+          "by": "ada"
+        },
+        "expect": {
+          "result": {
+            "agrees": null,
+            "changed": true,
+            "recorded": true,
+            "notRecorded": {
+              "$absent": true
+            },
+            "judgment": {
+              "outcome": "added"
+            }
+          }
+        },
+        "save": {
+          "judgment": "$.judgment.id"
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${prediction}",
+          "verdict": "escalate",
+          "reason": "No cap on liability.",
+          "by": "ada"
+        },
+        "expect": {
+          "result": {
+            "prediction": {
+              "id": "${prediction}",
+              "state": "resolved",
+              "resolution": {
+                "verdict": "escalate",
+                "reason": "No cap on liability.",
+                "by": "ada",
+                "judgmentId": "${judgment}"
+              }
+            },
+            "agrees": null,
+            "changed": false,
+            "recorded": true,
+            "judgment": {
+              "id": "${judgment}",
+              "outcome": "unchanged",
+              "status": "recorded"
+            }
+          }
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${prediction}",
+          "verdict": "escalate",
+          "reason": "No cap on liability.",
+          "by": "bo"
+        },
+        "expect": {
+          "error": {
+            "code": "refused",
+            "reason": "already-resolved"
+          }
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${prediction}",
+          "verdict": "escalate",
+          "reason": "The cap is missing.",
+          "by": "ada"
+        },
+        "expect": {
+          "error": {
+            "code": "refused",
+            "reason": "already-resolved"
+          }
+        }
+      },
+      {
+        "call": "judge.apply",
+        "args": {
+          "item": {
+            "summary": "Post claims a miracle cure for cancer, says a blog",
+            "domain": "content"
+          }
+        },
+        "expect": {
+          "result": {
+            "status": "suggested",
+            "prediction": {
+              "verdict": "rejected"
+            }
+          }
+        },
+        "save": {
+          "agreed": "$.predictionId"
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${agreed}",
+          "verdict": "rejected",
+          "reason": "No source.",
+          "by": "ada"
+        },
+        "expect": {
+          "result": {
+            "agrees": true,
+            "changed": true,
+            "recorded": false,
+            "notRecorded": "agreed",
+            "judgment": {
+              "$absent": true
+            }
+          }
+        }
+      },
+      {
+        "call": "judge.apply",
+        "args": {
+          "item": {
+            "summary": "Post claims a secret cure for cancer, says a forum",
+            "domain": "content"
+          }
+        },
+        "expect": {
+          "result": {
+            "status": "suggested"
+          }
+        },
+        "save": {
+          "silent": "$.predictionId"
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${silent}",
+          "verdict": "approved",
+          "by": "ada"
+        },
+        "expect": {
+          "result": {
+            "agrees": false,
+            "changed": true,
+            "recorded": false,
+            "notRecorded": "no-reason",
+            "judgment": {
+              "$absent": true
+            }
+          }
+        }
+      },
+      {
+        "call": "judge.apply",
+        "args": {
+          "item": {
+            "summary": "Contract without a liability cap",
+            "domain": "legal"
+          },
+          "verdicts": ["sign"]
+        },
+        "expect": {
+          "error": {
+            "code": "usage",
+            "reason": "invalid-argument"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "judge.an-agent-sends-its-resolve-again-with-no-slot-left",
+    "transports": ["local"],
+    "seed": "judgments",
+    "options": {
+      "agent": "bot",
+      "config": {
+        "judge": {
+          "experts": ["ada"]
+        }
+      }
+    },
+    "counter": 49,
+    "steps": [
+      {
+        "call": "judge.apply",
+        "args": {
+          "item": {
+            "summary": "Post claims a miracle cure for cancer, says a blog",
+            "domain": "content"
+          }
+        },
+        "save": {
+          "prediction": "$.predictionId"
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${prediction}",
+          "verdict": "approved",
+          "reason": "Satire account, labelled as parody.",
+          "by": "ada"
+        },
+        "expect": {
+          "result": {
+            "changed": true,
+            "recorded": true,
+            "judgment": {
+              "status": "agent-recorded"
+            }
+          }
+        },
+        "save": {
+          "judgment": "$.judgment.id"
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${prediction}",
+          "verdict": "approved",
+          "reason": "Satire account, labelled as parody.",
+          "by": "ada"
+        },
+        "expect": {
+          "result": {
+            "changed": false,
+            "recorded": true,
+            "judgment": {
+              "id": "${judgment}",
+              "outcome": "unchanged"
+            }
+          }
+        }
+      },
+      {
+        "call": "judge.apply",
+        "args": {
+          "item": {
+            "summary": "Post claims a secret cure for cancer, says a forum",
+            "domain": "content"
+          }
+        },
+        "save": {
+          "next": "$.predictionId"
+        }
+      },
+      {
+        "call": "judge.resolve",
+        "args": {
+          "id": "${next}",
+          "verdict": "approved",
+          "reason": "Satire account, labelled as parody.",
+          "by": "ada"
+        },
+        "expect": {
+          "error": {
+            "code": "refused",
+            "reason": "daily-limit"
+          }
+        }
+      }
+    ]
+  },
+  {
     "id": "judge.resolve-refuses-an-unknown-id-or-a-verdict-outside-the-set",
     "transports": ["local"],
     "seed": "judgments",

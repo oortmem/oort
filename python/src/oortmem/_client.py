@@ -800,8 +800,12 @@ class OortJudge:
         min_agreement: Optional[float] = None,
         include_imported: Optional[bool] = None,
         include_agent_recorded: Optional[bool] = None,
+        verdicts: Optional[Sequence[str]] = None,
     ) -> JudgeResult:
-        """Judge a new case by precedent: a prediction, never the expert's decision."""
+        """Judge a new case by precedent: a prediction, never the expert's decision.
+
+        ``verdicts`` is the set a person may resolve it with (at least two labels), by default the
+        precedents' or, with none, approved and rejected. It does not change what is predicted."""
         extra = _drop_none({"details": details, "domain": domain, "by": by, "ref": ref})
         if isinstance(item, Mapping):
             if extra:
@@ -819,6 +823,7 @@ class OortJudge:
                     "minAgreement": min_agreement,
                     "includeImported": include_imported,
                     "includeAgentRecorded": include_agent_recorded,
+                    "verdicts": None if verdicts is None else list(verdicts),
                 }
             ),
         }
@@ -853,7 +858,11 @@ class OortJudge:
         domain: Optional[str] = None,
     ) -> ResolveResult:
         """Record a person's decision on a kept prediction. A different verdict with a reason
-        becomes a judgment, verbatim. In agent role it is stored unconfirmed."""
+        becomes a judgment, verbatim. In agent role it is stored unconfirmed.
+
+        Safe to send again: the same decision by the same person returns the first answer, with
+        ``changed`` False. Anything else, a second person who decides the same thing included, is
+        refused with ``already-resolved``."""
         body = _drop_none(
             {
                 "verdict": verdict,
