@@ -1191,6 +1191,7 @@ export async function judgeResolveCommand(
           via: 'cli',
           harness: 'cli',
           label,
+          ...(w.config.judge.operator !== undefined && { operator: w.config.judge.operator }),
         },
       );
     });
@@ -1202,6 +1203,9 @@ export async function judgeResolveCommand(
       emit(ctx, {
         prediction: plainPrediction(r.prediction, now),
         agrees: r.agrees,
+        changed: r.changed,
+        recorded: r.recorded,
+        ...(r.notRecorded !== undefined && { notRecorded: r.notRecorded }),
         ...(r.judgment !== undefined && {
           judgment: { outcome: r.judgment.outcome, id: r.judgment.memory.id },
         }),
@@ -1214,6 +1218,12 @@ export async function judgeResolveCommand(
     }
     const p = r.prediction;
     const verdict = shown(p.resolution!.verdict);
+    if (!r.changed) {
+      ctx.io.out(
+        `Prediction ${short(p.id)} is already resolved like this, as ${verdict}. Nothing changed.\n`,
+      );
+      return 0;
+    }
     const head =
       r.agrees === null
         ? `Resolved ${short(p.id)} as ${verdict}; judging had made no prediction.`

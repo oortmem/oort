@@ -119,6 +119,20 @@ describe('oort judge resolve', () => {
     const precedents = data<{ precedents: { reason: string }[] }>(again.io.stdout).precedents;
     expect(precedents.map((p) => p.reason)).toContain(reason);
 
+    // The same command again changes nothing and says so.
+    const same = ['--verdict', 'approved', '--reason', reason, '--criteria', 'satire'];
+    const again2 = await h.run(['judge', 'resolve', id, ...same, '--by', 'ada']);
+    expect(again2.code).toBe(0);
+    expect(again2.io.stdout).toMatch(
+      /is already resolved like this, as approved\. Nothing changed/,
+    );
+    const json = await h.run(['judge', 'resolve', id, ...same, '--by', 'ada', '--json']);
+    expect(data<object>(json.io.stdout)).toMatchObject({
+      changed: false,
+      recorded: true,
+      judgment: { outcome: 'unchanged' },
+    });
+
     const twice = await h.run(['judge', 'resolve', id, '--verdict', 'approved', '--by', 'ada']);
     expect(twice.code).toBe(2);
     expect(twice.io.stderr).toMatch(/already resolved/);
@@ -218,6 +232,19 @@ describe('oort judge resolve', () => {
     );
     const confirmed = await h.run(['judge', 'confirm', id.slice(0, 8), '--yes']);
     expect(confirmed.code).toBe(0);
+    // Sent again after that, it neither changes the confirm nor calls it unconfirmed.
+    expect(
+      await b.resolvePrediction!({
+        prediction_id: id,
+        verdict: 'approved',
+        by: 'ada',
+        reason: 'Labelled satire.',
+      }),
+    ).toMatchObject({
+      changed: false,
+      status: 'agent-recorded, confirmed by a person',
+      note: 'Already recorded like this; nothing changed. A person confirmed it.',
+    });
     expect(confirmed.io.stdout).toMatch(/Confirmed the decision on [0-9a-f]{8}/);
     const after = await h.run(['judge', 'eval', '--live', '--json']);
     expect(data<{ resolved: number }>(after.io.stdout).resolved).toBe(1);
@@ -308,7 +335,7 @@ describe('oort judge resolve', () => {
         by: 'ada',
         reason: 'Agreed: no source.',
       }),
-    ).toMatchObject({ agrees: true });
+    ).toMatchObject({ agrees: true, recorded: false, not_recorded: 'agreed' });
     await expect(
       b.resolvePrediction!({
         prediction_id: id,
@@ -329,6 +356,21 @@ describe('oort judge resolve', () => {
     });
     const agentJudgment = r['judgment_id'] as string;
     expect(agentJudgment).toEqual(expect.any(String));
+    expect(r).toMatchObject({ changed: true, recorded: true });
+    // Sent again on a day without slots, it is the first answer, not a second record.
+    expect(
+      await b.resolvePrediction!({
+        prediction_id: id,
+        verdict: 'approved',
+        by: 'ada',
+        reason: 'Agent says satire.',
+      }),
+    ).toMatchObject({
+      changed: false,
+      judgment_id: agentJudgment,
+      status: 'agent-recorded, unconfirmed',
+      note: expect.stringMatching(/^Already recorded like this; nothing changed\. Unconfirmed: /),
+    });
 
     // A person's resolve replaces the agent's unconfirmed one, and withdraws its judgment.
     const person = await h.run([

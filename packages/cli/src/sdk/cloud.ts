@@ -634,7 +634,8 @@ export function cloudRecordView(raw: unknown): RecordJudgmentView {
 export async function applyJudgments(
   ctx: Ctx,
   item: JudgeItem,
-  o: JudgeOptions,
+  // `verdicts` is for the prediction Oort Cloud does not keep, and it refuses a field it lacks.
+  { verdicts: _v, ...o }: JudgeOptions,
 ): Promise<JudgeResult> {
   return cloudJudgeResult(
     await clientOf(ctx).applyJudgments({

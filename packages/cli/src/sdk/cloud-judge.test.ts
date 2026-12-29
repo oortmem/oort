@@ -162,7 +162,8 @@ describe('judgments in cloud mode', () => {
     await seedFakeJudgment(c, { ...input, subject: 'Post claims a cure', via: 'mcp' }, at);
     const r = await oort.judge.apply(
       { summary: 'Post claims a secret cure', domain: 'content' },
-      { limit: 3 },
+      // `verdicts` is for a kept prediction, so it is not sent: the service would refuse it.
+      { limit: 3, verdicts: ['approved', 'rejected', 'escalate'] },
     );
     expect(r.precedents.every((p) => !p.agentRecorded)).toBe(true);
     expect(r.agentRecordedExcluded).toBe(1);

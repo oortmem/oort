@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { tmpdir } from '../../test/helpers.js';
 import { fakeAdapters } from '../../test/helpers/sdk-fakes.js';
+import { AGENT_JUDGMENTS_PER_DAY, reserveAgentJudgment } from '../judge-cap.js';
 import { createOortWith } from './create.js';
 import type { Oort } from './types.js';
 
@@ -11,7 +12,13 @@ import type { Oort } from './types.js';
 // In the past: the store lists memories valid at the real time.
 const NOW = new Date('2026-11-01T12:00:00.000Z');
 
-async function handles(): Promise<{ expert: Oort; agent: Oort; home: string }> {
+async function handles(): Promise<{
+  expert: Oort;
+  agent: Oort;
+  /** Another expert handle on the same home, held by `operator`. */
+  person: (operator: string) => Promise<Oort>;
+  home: string;
+}> {
   const root = tmpdir('oort-sdk-predictions-');
   const base = {
     mode: 'local' as const,
@@ -22,7 +29,9 @@ async function handles(): Promise<{ expert: Oort; agent: Oort; home: string }> {
   const deps = { adapters: fakeAdapters(), now: () => NOW };
   const expert = await createOortWith({ ...base, judge: { role: 'expert' } }, deps as never);
   const agent = await createOortWith(base, deps as never);
-  return { expert, agent, home: base.home };
+  const person = (operator: string) =>
+    createOortWith({ ...base, judge: { role: 'expert', operator } }, deps as never);
+  return { expert, agent, person, home: base.home };
 }
 
 async function seed(oort: Oort): Promise<void> {
@@ -124,6 +133,69 @@ describe('sdk predictions', () => {
     });
     await expect(expert.judge.getPrediction(r.predictionId!)).rejects.toMatchObject({
       code: 'not-found',
+    });
+    await expert.close();
+    await agent.close();
+  });
+
+  it('sdk.predictions.a-resolve-says-what-it-recorded-and-can-be-sent-again', async () => {
+    const { expert, agent, person } = await handles();
+    // The first item of a domain with verdicts of its own.
+    const r = await expert.judge.apply(
+      { summary: 'Contract without a liability cap', domain: 'legal' },
+      { verdicts: ['sign', 'escalate'] },
+    );
+    expect(r).toMatchObject({ why: 'no-precedents', kept: true });
+    expect((await expert.judge.getPrediction(r.predictionId!)).verdicts).toEqual([
+      'sign',
+      'escalate',
+    ]);
+    const input = { verdict: 'escalate', reason: 'No cap on liability.', by: 'ada' };
+    const first = await expert.judge.resolve(r.predictionId!, input);
+    expect(first).toMatchObject({ changed: true, recorded: true, judgment: { outcome: 'added' } });
+    expect(first).not.toHaveProperty('notRecorded');
+    expect(await expert.judge.resolve(r.predictionId!, input)).toEqual({
+      ...first,
+      changed: false,
+      judgment: { ...first.judgment, outcome: 'unchanged' },
+    });
+    // Another person who decides the same thing is told that it was decided already.
+    const grace = await person('grace');
+    for (const [h, i] of [
+      [grace, input],
+      [expert, { ...input, by: 'bo' }],
+      [expert, { ...input, reviewer: 'desk-2' }],
+    ] as const) {
+      await expect(h.judge.resolve(r.predictionId!, i)).rejects.toMatchObject({
+        code: 'refused',
+        reason: 'already-resolved',
+      });
+    }
+
+    const next = await expert.judge.apply(item);
+    expect(
+      await expert.judge.resolve(next.predictionId!, { verdict: 'approved', by: 'ada' }),
+    ).toMatchObject({ changed: true, recorded: false, notRecorded: 'no-reason' });
+    await expect(expert.judge.apply(item, { verdicts: ['one'] })).rejects.toMatchObject({
+      code: 'usage',
+      reason: 'invalid-argument',
+    });
+    await expert.close();
+    await agent.close();
+    await grace.close();
+  });
+
+  it('sdk.predictions.an-agent-can-send-its-resolve-again-with-no-slot-left', async () => {
+    const { expert, agent, home } = await handles();
+    await seed(expert);
+    const r = await agent.judge.apply(item);
+    const input = { verdict: 'approved', reason: 'Labelled satire.', by: 'ada' };
+    const first = await agent.judge.resolve(r.predictionId!, input);
+    const day = NOW.toISOString().slice(0, 10);
+    for (let i = 1; i < AGENT_JUDGMENTS_PER_DAY; i++) await reserveAgentJudgment(home, day);
+    expect(await agent.judge.resolve(r.predictionId!, input)).toMatchObject({
+      changed: false,
+      judgment: { id: first.judgment!.id, status: 'agent-recorded' },
     });
     await expert.close();
     await agent.close();

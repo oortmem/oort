@@ -185,6 +185,7 @@ export async function apply(
       ...(o.minAgreement !== undefined && { minAgreement: o.minAgreement }),
       ...(o.includeImported === true && { includeImported: true }),
       ...(o.includeAgentRecorded === true && { includeAgentRecorded: true }),
+      ...(o.verdicts !== undefined && { verdicts: o.verdicts }),
     },
   );
   return judgeView(r);
@@ -356,8 +357,8 @@ export async function resolve(ctx: Ctx, ref: string, input: ResolveInput): Promi
     : await findPrediction(store, grant, ref);
   if (agent) agentMayActFor(ctx, input.by);
   const day = now.toISOString().slice(0, 10);
-  // A slot only for a resolve that will record a judgment.
-  const mayRecord = agent && resolveRecordsJudgment(p, input);
+  // A slot only for a resolve that will record a judgment, so none for one sent again.
+  const mayRecord = agent && p.resolution === undefined && resolveRecordsJudgment(p, input);
   if (mayRecord) await reserveSlot(ctx, day);
   let wrote = false;
   try {
@@ -378,6 +379,7 @@ export async function resolve(ctx: Ctx, ref: string, input: ResolveInput): Promi
         via: agent ? 'mcp' : 'sdk',
         harness: 'sdk',
         label: sdkLabel(ctx, input.reviewer),
+        operator: ctx.judge.operator,
         now,
       },
     );
@@ -385,6 +387,9 @@ export async function resolve(ctx: Ctx, ref: string, input: ResolveInput): Promi
     return {
       prediction: predictionView(r.prediction, now),
       agrees: r.agrees,
+      changed: r.changed,
+      recorded: r.recorded,
+      ...(r.notRecorded !== undefined && { notRecorded: r.notRecorded }),
       ...(r.judgment !== undefined && { judgment: recordView(r.judgment, agent) }),
       ...(r.agentJudgmentKept !== undefined && {
         agentJudgmentKept: r.agentJudgmentKept,
