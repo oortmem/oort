@@ -2588,10 +2588,10 @@ which company receives your text (a `decide` section there is ignored, with a wa
   company within 60 seconds. Claude Code's hooks read the setting each time.
 - **Each model has its own cut-off for keeping a turn.** The model says how likely it is that a turn
   is worth keeping. With Jev, Oort keeps it from 0.5. With Drex it keeps it from 0.07: in a test with
-  made-up turns, Drex skipped 39 of the 192 worth keeping at 0.5, and 1 at 0.07. `oort inspect <id>`
-  can therefore show `should_store`, `yes` and a low number for the same memory. The cut-off was
-  measured for `drex-max-v2.5`, the only Drex model Oort asks. There is no setting for the model or
-  the cut-off.
+  made-up turns, Drex skipped 39 of the 192 worth keeping at 0.5, and 1 at 0.07. At 0.07 it also kept
+  6 of the 182 not worth keeping, and none at 0.5. `oort inspect <id>` can therefore show
+  `should_store`, `yes` and a low number for the same memory. The cut-off was measured for
+  `drex-max-v2.5`, the only Drex model Oort asks. There is no setting for the model or the cut-off.
 - **When Drex cannot answer,** a turn waits in the queue: the account is out of credit, the key is
   refused, or Nace.AI is busy, unreachable or does not answer within 30 seconds. The next Claude Code
   turn tries again, and `oort doctor` shows since when turns wait and why. A turn that fails three
