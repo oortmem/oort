@@ -5,11 +5,13 @@ whether it confirms, rewrites or ends a memory that is already there. A wrong an
 overwrite a memory that is still true. This eval measures how often that happens, and whether one
 model may replace another.
 
-| File         | What it holds                                                                        |
-| ------------ | ------------------------------------------------------------------------------------ |
-| `rows.jsonl` | 466 synthetic rows: 64 turns, 394 facts beside 1 to 5 memories, 8 facts on their own |
-| `LABELS.md`  | The rule every label follows                                                         |
-| `results/`   | Saved answers of the models that were asked                                          |
+| File                | What it holds                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `rows.jsonl`        | 466 synthetic rows: 64 turns, 394 facts beside 1 to 5 memories, 8 facts on their own |
+| `gate-tuning.jsonl` | 174 more turns, to choose a gate threshold on                                        |
+| `gate-test.jsonl`   | 374 more turns, to judge that threshold on                                           |
+| `LABELS.md`         | The rule every label follows                                                         |
+| `results/`          | Saved answers of the models that were asked                                          |
 
 Results so far are in `../../baselines/2026-12-28-decisions-jev.md` and
 `../../baselines/2026-12-28-decisions-drex.md`.
@@ -23,9 +25,30 @@ pnpm eval decisions compare packages/bench/eval/decisions/results/jev-1.14.0.jso
 ```
 
 The key comes from `TYPESAFE_API_KEY` (Jev) or `NACE_API_KEY` (Drex) or, on macOS, from the Keychain
-item the CLI uses. A saved file holds answers, not scores, so a corrected label rescores it.
+item the CLI uses. A saved file holds answers, not scores, so a corrected label in `rows.jsonl`
+rescores it. The two gate files are frozen instead ([why](#choosing-a-gate-threshold)).
 `report` and `compare` refuse a file when a question has changed since, or when a row is missing,
 repeated or unknown in any run.
+
+A gate threshold has its own commands ([the rule](#choosing-a-gate-threshold)). Here Jev is A, the
+model in use, and Drex is B, the candidate:
+
+```sh
+pnpm eval decisions run --decider drex --set gate-tuning --out b-tuning.jsonl   # 174 rows, three times
+pnpm eval decisions thresholds b-tuning.jsonl   # the errors at every threshold, the one to use, the file's hash
+pnpm eval decisions run --decider drex --set gate-test --out b-test.jsonl       # 374 rows, three times
+pnpm eval decisions run --decider jev --model jev-latest --set gate-test --out a-test.jsonl   # as production asks
+pnpm eval decisions gate a-test.jsonl b-test.jsonl --tuned-on b-tuning.jsonl    # may B replace A?
+pnpm eval decisions gate b-test.jsonl --at 0.35   # one file at any threshold, by kind and language; no verdict
+```
+
+Each `run` makes one call a row in each of its three runs and one more before the first: 523 calls
+for the tuning set and 1,123 for the test set, plus retries. The saved answers hold the probability as
+the model gave it, so another threshold needs no new calls. `thresholds` reads only answers to the
+tuning set and `gate` only answers to the test set. When B is the same model as A at another
+threshold, give its test file twice. Name a fixed model for B with `--model`: when an alias comes to
+mean another model between B's two files, `gate` refuses them. A is asked by the alias, as production
+asks. With a gate set, `run` refuses an `--out` file that exists.
 
 To add a model, give it an entry in `packages/bench/src/deciders.ts`: a `DecisionController` that
 sends its requests through the `fetch` it is given, which is where the eval reads the answering
@@ -108,17 +131,127 @@ and the result is then about the model together with its wording.
 answers to these rows, the rows no longer measure that model fairly. A tuned model needs new rows,
 labelled by the same rule before it is asked.
 
+## Choosing a gate threshold
+
+The gate gives a probability that a turn is worth storing, and core stores the turn when it is at
+least 0.5 (`GATE_THRESHOLD` in `packages/core/src/observe.ts`), or at least the threshold the model's
+adapter gives (`GateDecision.storeAt`; for Drex 0.07). Another model may need another threshold. It is chosen on one set of turns and judged on another, both labelled by the rule in
+`LABELS.md`.
+
+**What an error costs.** A skipped turn is lost for good. A needless one is noise that recall can
+still rank below the rest. When a threshold is chosen, a skipped turn therefore counts as three
+needless ones. The ratio follows the margins above: 3 points for a new fact that is lost, 10 points
+for a turn stored or skipped wrongly.
+
+**Three runs.** Every file used here holds exactly three runs: B's answers to the tuning set, B's to
+the test set and A's to the test set. `run`, `thresholds` and `gate` refuse any other number.
+
+**How the threshold is chosen**, from saved answers to `gate-tuning.jsonl`:
+
+1. Every threshold from 0.01 to 0.99 in steps of 0.01 is tried. A turn is stored when its
+   probability is at least the threshold. As everywhere here, a row counts as wrong when it is wrong
+   in at least half of its runs, so in two of the three, and a failed call is wrong at every
+   threshold.
+2. The cost of a threshold is 3 x the turns it skips that are worth storing, plus the turns it stores
+   that are not.
+3. Neighbouring thresholds that make the same errors are one stretch. The stretch with the lowest
+   cost wins; of several, the widest; of those, the lowest. The threshold is its middle, rounded down
+   to a hundredth. The middle leaves the most room on both sides for turns that are not in the set.
+
+`thresholds` does this and prints every stretch, so nothing is left to judgement. It also prints the
+sha256 of the file.
+
+**The verdict**, from saved answers to `gate-test.jsonl`. A is the model in use, today Jev, read at
+0.5, the threshold core uses for it. B is the candidate; it may be the same model. `gate` takes B's answers
+to the tuning set too and works out B's threshold from them, so none can be given by hand. It refuses
+when B's two files name different models or different instructions, or when B was asked the test set
+before its tuning run had ended. B may replace A as the gate when,
+with 95% confidence (one-sided, paired by row, the same interval as above), B is worse by less than:
+
+| Check                              | Margin    | Measured on                      | Why                                                                                                                                         |
+| ---------------------------------- | --------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| skipped a turn worth storing       | 5 points  | the turns that should be stored  | The turn is lost, as with `lostFact`. This margin is wider than the 3 points there only because of the number of rows: 192 here, 316 there. |
+| stored a turn that is not worth it | 10 points | the turns that should be skipped | It is noise. `wrongStore` allows 10 points, and this verdict should not be looser.                                                          |
+
+Both must pass. `gate` prints one of the same three verdicts as `compare`, and "not shown" means keep
+A. This verdict is about the gate alone. The rule above still decides the rest, unchanged; its
+`wrongStore` is scored at 0.5, so for a model that runs at another threshold, such as Drex, this
+verdict is the one that says how its gate does.
+
+**Which model A is.** Production asks for `jev-latest`, so A is asked for by that name, and `gate`
+refuses a file of A's that asked for anything but its decider's default model. The file records which
+version answered, and the verdict holds for that version only. When the alias moves on, A is asked
+again.
+
+**Each set is asked once for each candidate.**
+
+- The first complete file of each set counts. `run` saves nothing when it stops early or when more
+  than 1% of its calls fail, and may then be started again. A saved file is not replaced by asking
+  again. Only A is asked again, when its alias has moved on or when a call in its file failed, which
+  `gate` refuses.
+- The threshold and the hash of the tuning file are committed before the test set is asked. `gate`
+  prints the hash, the answering model and the start time of all three files, so that anyone can see
+  they are the same ones.
+- After its answers to the test set have been seen, a candidate gets no other threshold and no other
+  wording, and no row is dropped or relabelled because of what a model said. A candidate that is
+  changed afterwards needs new rows.
+- After "not shown", turns that are added form a new set, which is asked and judged alone. Adding them
+  to this one would mean asking until the answer suits.
+
+**The labels are frozen.** From the first question on, neither gate file changes, and a test pins the
+sha256 of both. A label that turns out to break `LABELS.md` is listed at the end of this page, and
+its effect is shown beside the verdict. The verdict is still the one from the frozen files.
+
+**When this rule was fixed.** It was first committed before the rows of either set were written. An
+independent review then changed it on 2026-12-29. By then 435 of the rows existed, and no decision
+model had been asked any of them. The margin for needless turns went from 15 points to 10, the number
+of runs was fixed at three, and `gate` got B's threshold from the tuning file instead of by hand. The
+first and the last point of the list above were added, and the hash in the second. A second review on
+the same day added which model A is, the frozen labels, and the check that B's threshold came first.
+All 548 rows existed then, and still no decision model had been asked any of them.
+
+**The rows.** Both sets are one pool of turns, split by `splitGate` in `decide-gate.ts` with the seed
+20261229: within each kind, label, and English or not, every third row in a drawn order went to the
+tuning set. A third of the rows are not in English: Swedish, German and Spanish, then Japanese, and a
+few each in fourteen other languages. A test splits both files together again and expects the same two
+files.
+
+| Kind           | Label | Tuning | Test | What the turn is                                             |
+| -------------- | ----- | ------ | ---- | ------------------------------------------------------------ |
+| `fact`         | store | 12     | 24   | the user says how something is                               |
+| `preference`   | store | 11     | 24   | how the user wants work done from now on                     |
+| `decision`     | store | 11     | 24   | something settled, with the reason                           |
+| `procedure`    | store | 11     | 24   | how something is done here, told or answered                 |
+| `answer`       | store | 11     | 24   | a question whose answer holds a fact about their system      |
+| `dated`        | store | 11     | 24   | a deadline, an owner, a version or a status                  |
+| `correction`   | store | 11     | 24   | the user puts something right                                |
+| `buried`       | store | 11     | 24   | a long turn with one lasting fact in it                      |
+| `chat`         | skip  | 11     | 24   | small talk and acknowledgements                              |
+| `command`      | skip  | 11     | 24   | something to do once                                         |
+| `progress`     | skip  | 11     | 24   | how far the work at hand has come                            |
+| `general`      | skip  | 11     | 23   | general knowledge                                            |
+| `hypothetical` | skip  | 11     | 22   | an idea nobody decided on                                    |
+| `quoted`       | skip  | 11     | 24   | a text to translate, correct or explain, or a made-up sample |
+| `guess`        | skip  | 10     | 21   | the answer is only a guess, and says so                      |
+| `noise`        | skip  | 9      | 20   | a long turn with nothing lasting in it                       |
+
+A test compares every two turns, in and across the sets and with `rows.jsonl`, by the runs of four
+characters they share. It fails above 0.3 of all runs in either. The most alike, "Yes please." and
+"Next batch, please.", have 0.28.
+
 ## How small a difference it can see
 
 A paired comparison looks only at the rows where the two models differ. Six rows, all in one
 direction, are the fewest that fall below p = 0.05 (two-sided exact sign test: 5 give 0.0625, 6 give
 0.031).
 
-| Rows                                    | Smallest gap that can be significant | True gap found 4 times in 5 |
-| --------------------------------------- | ------------------------------------ | --------------------------- |
-| 277 that can lose a true memory         | 2.2 points                           | 2.9 points                  |
-| 141 that must change one                | 4.3 points                           | 5.6 points                  |
-| 24, the keep rows this set started from | 25 points                            | 31 points                   |
+| Rows                                     | Smallest gap that can be significant | True gap found 4 times in 5 |
+| ---------------------------------------- | ------------------------------------ | --------------------------- |
+| 277 that can lose a true memory          | 2.2 points                           | 2.9 points                  |
+| 141 that must change one                 | 4.3 points                           | 5.6 points                  |
+| 24, the keep rows this set started from  | 25 points                            | 31 points                   |
+| 192 turns to store, in the gate test set | 3.1 points                           | 4.1 points                  |
+| 182 turns to skip, in the gate test set  | 3.3 points                           | 4.3 points                  |
 
 The verdict is stricter than that. Against Jev's baseline, a model that ends, loses or overwrites 4
 more true memories and saves none is already refused. A model that is exactly as good but goes wrong
@@ -135,6 +268,22 @@ one 3-point check, counting every way the differing rows can fall:
 "Not shown" is then a reason to add rows, not runs: when 18 in 277 rows differ, it takes about 500
 rows that can lose a memory to pass 4 times in 5.
 
+The gate test set was sized for its 5-point margin. With 100 turns to store, a candidate that misses 2
+more and saves none is already not shown, and one that is equally good but misses others passes 66%
+of the time when they differ on 6 turns. With 192 it may miss 4 more, and 5 more are refused:
+
+| Turns on which two equally good models differ | It passes with 100 to store | With 192 |
+| --------------------------------------------- | --------------------------- | -------- |
+| 4                                             | 69%                         | 100%     |
+| 6                                             | 66%                         | 98%      |
+| 10                                            | 38%                         | 83%      |
+| 18                                            | 24%                         | 76%      |
+
+These rates assume that both models also miss the same 5% of the turns. On the turns to skip, the
+candidate may store 11 more. The tuning set has 89 and 85 turns, so one turn is about 1.1 points: it
+shows where a threshold is far off, and neighbouring stretches often differ by a turn or two. How
+good the threshold is, only the test set says.
+
 A model that makes no such mistake on 277 rows may still make one in up to 1.4% of cases like these
 (95% interval).
 
@@ -149,6 +298,33 @@ reconcile rows from the rule alone, without the labels or the groups; one of the
 third model on its first 80. On whether each memory stays or goes they agreed with the labels on 548
 and on 549 of 549 memories, and on all 64 turns. That shows the rule decides these rows. It does not
 show that the rule is right, and no person has checked every label.
+
+The rows of the two gate sets were written on 2026-12-29 by one language model, which had not seen any
+model's answers to the 64 turns or to these. It first wrote 448, labelled them, and later labelled them
+again from the rule alone, in another order and without the first labels. No label came out different.
+12 turns were arguable and are left out, all of them labelled skip:
+
+- four where the user picks one of several drafts, which could pass for a decision;
+- two remarks the user makes about themselves in passing;
+- four guesses beside a small fact, such as what a file does not say;
+- two what-ifs answered with a claim about the software.
+
+One more is left out because it named a real person. Two blind labellers, both language models, then
+labelled the 435 that remained from a short version of the rule, without seeing the labels or the
+kinds. One agreed on all 435, the other on 431. The four it differed on (`g210`, `g242`, `g285`,
+`g444`) all say which version runs where at the moment, which it took for passing state. Their
+labels stay as they are: `LABELS.md` counts a status or a version as worth storing and marks it
+`volatile`, and the short version had left that sentence out.
+
+After that the same model wrote 113 more turns, `g601` to `g713`, whose form points to the wrong
+label: short, plain ones that are worth storing, some of them questions, and long ones full of
+numbers, names and commands that are not. 25 of them carry tool calls as the Claude Code plugin
+sends them. A third language model labelled these 113 from the full gate rule, without seeing the
+labels or the kinds, and agreed on all 113; it was unsure of two, `g646` and `g709`. All three
+labellers are language models, so this shows that the rule decides these rows, not that it is right.
+
+Only `store` is labelled in the gate sets, not `type` and `volatile`, which play no part in the
+threshold.
 
 Whether a fact says everything a memory says (`same`) was labelled later, after both Jev versions
 had answered, on the 78 memories whose labels allow `REINFORCE`. The author, who knew the answers,
@@ -166,7 +342,22 @@ Between `NOOP` and `ADD` they often differed, which the rule expects: the two do
   at a time, so an error in one fact cannot hide in another.
 - Languages, one by one. 32 of the 277 rows that can lose a memory are partly or wholly in another
   language than English, so a gap there has to reach 19 points to show.
-- Real conversations. The text is short, tidy and invented.
+- Real conversations. The text is short, tidy and invented. In production a turn's tool calls are sent
+  as `Name({json})`, each followed by a summary of its result, up to 16 entries in all, and the
+  assistant's text is often long. Of the 548 turns in the gate sets 25 hold such calls and 117 a short
+  note such as `make flash: exit 0`. The threshold chosen here may therefore not carry over. Before a
+  new model becomes the preferred one, the share of turns it stores in real local sessions is reported
+  beside that of the model in use. The project's owner decides on that report; it is not a mark to
+  pass.
+- The rates a user sees. The gate sets hold about as many turns to store as to skip, and a real session
+  holds far more to skip.
+- Turns whose form says nothing about their label. Two classifiers were fitted on the tuning set. They
+  see 20 features of a turn's form, such as its length, digits, question marks and tool calls, but no
+  words. On the test set a linear one gets 68% right and a small ensemble of trees 76%, where always
+  giving the commoner label gets 51%. On the added turns among them the ensemble gets 89%, because the
+  added turns mirror the old pattern: none of the 57 to store has a digit and 48 start in lower case, while
+  52 of the 56 to skip have three digits or more. A model can therefore beat chance here without
+  understanding a turn.
 
 ## Changes to the rows
 

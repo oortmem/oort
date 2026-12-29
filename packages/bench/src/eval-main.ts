@@ -58,8 +58,9 @@ const USAGE = `usage: pnpm eval <file.jsonl> [--store <path>] [--cold-dir <dir>]
        pnpm eval sweep-gate <run.questions.jsonl> [--run <run>] [--step 0.05]
                  [--margins 0.02,0.05,0.1,0.2] [--resamples 10000] [--seed 1] [--json]
                  replays the relevance gate at many thresholds from a --no-gate run (eval/format.md)
-       pnpm eval decisions run|report|compare    how a decision model stores, rewrites and ends
-                 memories, on labelled rows (eval/decisions/README.md; --help for its options)
+       pnpm eval decisions run|report|compare|thresholds|gate    how a decision model stores,
+                 rewrites and ends memories, on labelled rows, and choosing a gate threshold
+                 (eval/decisions/README.md; --help for its options)
        pnpm eval who-spoke [--yes] [--runs 3] [--writer <folder>]    whether the writer takes the
                  assistant's or a tool's words for the user's; prints the cost, --yes runs it
 

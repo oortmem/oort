@@ -40,6 +40,12 @@ export interface Observation {
 export interface GateDecision {
   /** Probability in [0, 1] that the turn holds something worth storing. */
   shouldStore: number;
+  /**
+   * The turn is stored when `shouldStore` is at least this. It belongs to the model and to how it
+   * was asked, so the controller that knows both gives it; 0.5 when absent. A controller that gives
+   * one records its yes or no in `decisions` by the same number.
+   */
+  storeAt?: number;
   /** Initial salience in [0, 1]. */
   salience: number;
   /** Probability per memory type; absent types are treated as 0. */
