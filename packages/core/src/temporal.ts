@@ -271,12 +271,19 @@ export function intervalDecision(b: FactInterval): Decision[] {
   return [{ stage: 'temporal', question: 'interval', answer, probability: 1 }];
 }
 
-/** The start the texts of a memory stated, where the last one that stated one recorded it. */
-export function statedStart(decisions: readonly Decision[]): number | undefined {
-  return decisions
-    .filter((d) => d.stage === 'temporal' && d.question === 'interval')
-    .map((d) => Date.parse(d.answer.split(' .. ')[0] ?? ''))
-    .findLast((t) => !Number.isNaN(t));
+/**
+ * Each bound as the last write that read one from its text recorded it (`intervalDecision`). A
+ * write whose text sets none keeps the one an earlier text set.
+ */
+export function carriedInterval(decisions: readonly Decision[]): FactInterval {
+  const out: FactInterval = {};
+  for (const d of decisions) {
+    if (d.stage !== 'temporal' || d.question !== 'interval') continue;
+    const [from, to] = d.answer.split(' .. ');
+    if (from !== undefined && from !== 'turn') out.validFrom = from;
+    if (to !== undefined && to !== 'open') out.validTo = to;
+  }
+  return out;
 }
 
 /**

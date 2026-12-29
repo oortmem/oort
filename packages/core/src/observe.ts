@@ -30,12 +30,12 @@ import { isJudgment, type Decision, type Memory, type Scope } from './model.js';
 import { checkPlace, frameOf, placeDistance, type Place } from './place.js';
 import { scrubObservation } from './scrub.js';
 import {
+  carriedInterval,
   checkWriterDate,
   endBy,
   factInterval,
   intervalDecision,
   startBefore,
-  statedStart,
   utcOffset,
 } from './temporal.js';
 import { checkOccurrences, occurrencesOf, type Occurrence } from './event-time.js';
@@ -174,16 +174,20 @@ const claimOf = (m: Memory): string =>
   ]);
 
 /**
- * Whether what `m` says had begun at `at` (epoch ms). A plan is current from when it was said, so
- * the start its text states decides. A correction that states none took it over with the rest.
+ * Whether what `m` says had begun at `at` (epoch ms). A plan, with a start and an end, is current
+ * from when it was said, so the start its text states decides. A correction that states none took
+ * both over. With no end it is a value that holds, whatever start a later text gave it.
  */
 async function hasBegun(store: MemoryStore, grant: Grant, m: Memory, at: number): Promise<boolean> {
-  let start = statedStart(m.source.decisions);
-  if (start === undefined && m.supersedes !== null) {
+  let said = carriedInterval(m.source.decisions);
+  if (said.validFrom === undefined && m.supersedes !== null) {
     const was = await store.get(grant, m.supersedes);
-    if (was?.endReason === 'corrected') start = statedStart(was.source.decisions);
+    if (was?.endReason === 'corrected') {
+      said = { ...carriedInterval(was.source.decisions), ...said };
+    }
   }
-  return Math.max(Date.parse(m.validFrom), start ?? -Infinity) <= at;
+  const isAhead = said.validTo !== undefined && Date.parse(said.validFrom ?? '') > at;
+  return Date.parse(m.validFrom) <= at && !isAhead;
 }
 
 /** The time of a save that began at `now` and waits for models, during which others write too. */

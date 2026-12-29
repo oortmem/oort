@@ -1127,6 +1127,22 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
         expect((await store.get(TG, 'A'))?.endReason).toBe('superseded');
       });
 
+      it.each(['REFINE', 'CORRECT'] as const)(
+        'observe.a-value-that-holds-and-that-a-%s-dates-ahead-is-no-plan',
+        async (action) => {
+          const { store, say, found } = calendar();
+          const a = await say('Deploys need approval.', 0, 'ADD');
+          const dated = 'Starting 2026-12-01 deploys need approval.';
+          const b = await say(dated, 1, action, a.memoryId);
+          const freeze = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
+          const c = await say(freeze, 8, 'SUPERSEDE', b.memoryId);
+          // It holds today and has no end: the freeze waits, and does not hide it.
+          expect((await store.get(TG, c.memoryId!))?.validFrom).toBe('2026-12-10T00:00:00.000Z');
+          expect(await found('deploys', 9)).toEqual([b.memoryId]);
+          expect(await found('deploys', 40)).toEqual([c.memoryId]);
+        },
+      );
+
       it('observe.a-moved-change-of-a-standing-value-is-shown-beside-it', async () => {
         const { say, found } = calendar();
         const a = await say('auth on port 3000', 0, 'ADD');
@@ -1233,6 +1249,17 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
           await say(`${VACATION} It is in Rome.`, 8, 'REFINE', a.memoryId);
           const b = await say(MOVED, 5, 'SUPERSEDE', a.memoryId, 9);
           expect(await bounds(store, b.memoryId)).toEqual([at(5), at(8)]);
+        });
+
+        it('observe.an-end-that-another-fact-gave-makes-no-plan-of-a-value', async () => {
+          const { store, say } = calendar();
+          const a = await say('Deploys need approval.', 0, 'ADD');
+          await say('Starting 2026-12-01 deploys need approval.', 1, 'REFINE', a.memoryId);
+          const c = await say('Deploys are open.', 8, 'SUPERSEDE', a.memoryId);
+          const freeze = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
+          const b = await say(freeze, 5, 'SUPERSEDE', c.memoryId, 9);
+          expect((await bounds(store, b.memoryId))[0]).toBe('2026-12-10T00:00:00.000Z');
+          expect(await bounds(store, a.memoryId)).toEqual([at(0), at(8)]);
         });
 
         it.each([['SUPERSEDE'], ['REFINE'], ['SUPERSEDE', 'SUPERSEDE', 'SUPERSEDE']] as const)(

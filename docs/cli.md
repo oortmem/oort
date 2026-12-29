@@ -1779,8 +1779,8 @@ turn's UTC offset when its timestamp has one:
   end: "on vacation from December 20 until January 5" is found in November. One with only a start
   ("starting 1 April") is not found until then.
 - A fact that supersedes another waits for its start, and the old one holds until then, or until its
-  own end when that comes first. One with a start and an end takes the place of a fact that has not
-  begun at once: "my vacation moved: it is now from January 10 until January 20".
+  own end when that comes first. One with a start and an end replaces a plan that has not begun right
+  away: "my vacation moved: it is now from January 10 until January 20".
 - A start earlier than the fact it replaces ("since October" for a fact stored in November) still
   makes the new fact current; the old one is closed at its own start.
 
