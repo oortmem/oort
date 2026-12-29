@@ -2166,31 +2166,34 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
     lexicalTx((grant: Grant, ms: Memory[]) => ms.flatMap((m) => writeMemory(grant, m))),
   );
 
+  type Snapshot = Pick<Memory, 'id' | 'updatedAt' | 'tier'>;
+
+  /** Whether the row is as `was` read it. Out of the grant reads as missing, never a GrantError. */
+  function unchanged(grant: Grant, was: Snapshot): boolean {
+    const row = scopedRow(grant.writeNodes, was.id);
+    return row !== undefined && row.updated_at === was.updatedAt && row.tier === was.tier;
+  }
+
   /** `writeAll` for the writes whose row still matches its snapshot; the rest are skipped. */
   const writeIfUnchanged = db.transaction(
-    lexicalTx(
-      (
-        grant: Grant,
-        writes: { next: Memory; was: Pick<Memory, 'id' | 'updatedAt' | 'tier'> }[],
-      ) => {
-        const skipped: string[] = [];
-        const files: string[] = [];
-        for (const { next, was } of writes) {
-          // Out of the grant reads as missing: skipped, never a GrantError.
-          const row = scopedRow(grant.writeNodes, was.id);
-          if (
-            row === undefined ||
-            next.id !== was.id ||
-            row.updated_at !== was.updatedAt ||
-            row.tier !== was.tier
-          ) {
-            skipped.push(was.id);
-            continue;
-          }
-          files.push(...writeMemory(grant, next));
+    lexicalTx((grant: Grant, writes: { next: Memory; was: Snapshot }[]) => {
+      const skipped: string[] = [];
+      const files: string[] = [];
+      for (const { next, was } of writes) {
+        if (next.id !== was.id || !unchanged(grant, was)) {
+          skipped.push(was.id);
+          continue;
         }
-        return { skipped, files };
-      },
+        files.push(...writeMemory(grant, next));
+      }
+      return { skipped, files };
+    }),
+  );
+
+  /** `writeAll`, or undefined with nothing written when a row no longer matches its snapshot. */
+  const writeAllIfUnchanged = db.transaction(
+    lexicalTx((grant: Grant, ms: Memory[], was: Snapshot[]) =>
+      was.every((w) => unchanged(grant, w)) ? ms.flatMap((m) => writeMemory(grant, m)) : undefined,
     ),
   );
 
@@ -3151,6 +3154,16 @@ export async function openSqliteStore(opts: SqliteStoreOptions): Promise<MemoryS
       removeAfterCommit(r.files);
       rqAfterWrite();
       return { skipped: r.skipped };
+    },
+
+    async upsertAllIfUnchanged(grant, ms, was) {
+      open();
+      assertGrant(grant);
+      const files = writeAllIfUnchanged.immediate(grant, ms, was);
+      if (files === undefined) return false;
+      removeAfterCommit(files);
+      rqAfterWrite();
+      return true;
     },
 
     async get(grant, id) {

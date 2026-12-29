@@ -788,6 +788,15 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
       return { skipped };
     },
 
+    /** Atomic trivially: nothing is awaited between the check and the writes. */
+    async upsertAllIfUnchanged(grant, ms, was) {
+      open();
+      assertGrant(grant);
+      if (!was.every((w) => unchanged(writable(grant, w.id), w))) return false;
+      await handle.upsertMany(grant, ms);
+      return true;
+    },
+
     async get(grant, id) {
       open();
       assertGrant(grant);

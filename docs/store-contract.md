@@ -207,7 +207,23 @@ rejects it, and every store rejects it at run time with a `TypeError`.
 - **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still
   has the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the
   others (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a
-  rewrite never overwrites a change made while the writer answered.
+  rewrite never overwrites a change made while the writer answered, and `observe` for a turn saved
+  late.
+- **`upsertAllIfUnchanged`** (optional, CON-231): `upsertMany` for a list that can hold new
+  memories, only while every record it was computed from still has the `updatedAt` and `tier` it was
+  read with. Returns `true` when the list was written, and `false` with nothing written when one
+  record changed, is gone or is outside the grant. The check and the writes are one transaction: a
+  check in an earlier one lets a forget by another process land in between, and the write then
+  brings the memory back. The conformance suite cannot prove this: it checks that all or nothing is
+  written, but nothing it does lands between the check and the write, so a store that checks first
+  and writes in a second transaction passes it. Test that with a second connection.
+  The guard sees only a write that changes `updatedAt` or `tier`. An access record and an expiry
+  (`expireMany`) change neither, so the list overwrites them, and a write that changes what a memory
+  says must give it a new `updatedAt`.
+  `observe` uses the method for a change to a stored memory, and `recall` to restore a cold one. A
+  late turn, which only adds a decision to a memory, goes through `upsertManyIfUnchanged`.
+  Without it a change to one memory goes through `upsertManyIfUnchanged`, and a change to several is
+  compared just before `upsertMany`, which leaves that short gap.
 
 ## Links
 

@@ -614,7 +614,7 @@ export async function runEval(opts: RunEvalOptions): Promise<EvalRun> {
     const evalStore: MemoryStore = {
       ...store,
       recordAccess: async () => {},
-      upsert: async () => {},
+      upsertAllIfUnchanged: async () => true,
       dense: (...args) => {
         rescoring.denseQueries++;
         return store.dense(...args);
@@ -696,7 +696,7 @@ export async function runEval(opts: RunEvalOptions): Promise<EvalRun> {
     const warmUp: WarmUpStats = { rows: opts.warmUp.length, accessCalls: 0, accessIds: 0 };
     const recording: MemoryStore = {
       ...store,
-      upsert: async () => {},
+      upsertAllIfUnchanged: async () => true,
       recordAccess: async (...args: Parameters<MemoryStore['recordAccess']>) => {
         warmUp.accessCalls++;
         warmUp.accessIds += args[1].length;

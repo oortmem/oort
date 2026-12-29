@@ -2989,6 +2989,20 @@ What turns saved late said about those later memories (`late-text` in their deci
 with no model call, whether or not it holds a value. When another write changes such a memory
 meanwhile it is dropped again, and a memory that keeps changing is named.
 
+A turn can be on its way into memory while you forget something: a hook is saving it, and its writer
+takes seconds. The forgotten memory does not come back when that save finishes, and neither do its
+words from another memory. What you said in that turn is a new statement, so it is saved as a memory
+of its own, even when it says a forgotten value again; `oort forget` that one too if you do not want
+it. When Oort had already decided that the turn only repeats the forgotten memory, it is not saved
+(see [Facts that change over time](claude-code.md#facts-that-change-over-time-con-34-con-49)).
+
+A turn you said before the forget but that is saved after it, such as one waiting in the hooks'
+queue, is saved in the same way: a forget removes what is stored, not what is still to be saved.
+
+One case is not covered. A turn that finishes saving at any moment while `oort forget` runs, also
+when no writer is asked, can leave a memory that was worded from the forgotten one and still holds
+its values. The forget does not check that memory and does not name it.
+
 A judgment is never rewritten, embedded again or ended by a forget: it is the expert's own words,
 and only `oort judge withdraw`, `confirm` and `purge` change it. A supersede link between a
 judgment and another memory is not a chain, so the forget stops there and leaves the judgment as

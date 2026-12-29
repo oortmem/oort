@@ -431,6 +431,22 @@ text of the newest turn, by when each turn was said:
   writes keep changing the memory meanwhile, the save fails: the hooks' queue tries the turn up to three times, and
   an import tries it again each time you run it.
 
+Saving a turn takes seconds, and a memory can change in that time: you forget it, or another session
+saves a turn about it. Oort reads the memory again before it writes, and writes only if it still says
+what the decision was made on (an Oort Cloud does so once it runs a version that has this):
+
+- If it changed, nothing is written and that one fact is decided again, once, from the memories as
+  they are now (`write` / `changed-meanwhile` in the decisions: `decided-again`). So a forgotten
+  memory stays forgotten, and a newer turn's text stays current. The other facts of the turn are not
+  asked about again.
+- If it changes a second time, the fact becomes a memory of its own (`add-instead`), so what you said
+  is kept. It can then be current beside the memory it was about.
+- What you said in the turn itself is a new statement and is saved, on its own, even when it repeats
+  a value you forgot while it was being saved. Forget the new memory too if you do not want it.
+- When Oort had already decided that the turn only repeats the memory you then forgot, the turn is
+  not saved, and neither is an older turn that would only have refined or corrected it. The outcome
+  is `skipped`, with the reason `forgotten`.
+
 When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
 already says it. It is never later than the save, so a clock that runs ahead does not hold back the
 turns after it. Turns said at the same time apply in the order they are saved, and a turn with no
