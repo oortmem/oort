@@ -813,6 +813,22 @@ export function forgetDatesConformance(
         expect(validity(await s.get(c))).toEqual(was);
       });
 
+      it('forget-dates.a-memory-before-does-not-end-before-it-starts', async () => {
+        const s = await story();
+        const plan = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
+        const text =
+          'Deploys, still from 2026-12-10 to 2026-12-20, need a review until 2026-10-20.';
+        const next = 'Deploys need a review until 2026-10-20.';
+        const p = await s.say('Deploys are open.', '2026-10-31T10:00:00.000Z');
+        const a = await s.say(plan, A, 'SUPERSEDE', p);
+        // It starts before the plan, so it goes in before it and ends where that starts.
+        const b = await s.say(text, SAID, 'SUPERSEDE', a);
+        expect(validity(await s.get(b))).toEqual([SAID, '2026-12-10T00:00:00.000Z']);
+        const r = await s.forget(a, NOW, { [text]: next });
+        expect(r.rewritten).toEqual([{ id: b, text: next }]);
+        expect(validity(await s.get(b))).toEqual([SAID, SAID]);
+      });
+
       it('forget-dates.an-end-it-states-itself-that-is-also-the-forgotten-one-stays', async () => {
         const s = await story();
         const a = await s.say(FREEZE.first, A);
@@ -1095,9 +1111,16 @@ export function forgetDatesConformance(
               told(m),
             ).toEqual([]);
             // Not current before: not after either. Current before: still, unless its text ends it.
+            // One exception: a turn that went in after it, before a change that still waited, did
+            // not end it when it was saved. With the forgotten end gone, it ends where that starts.
+            const by = after.find((x) => x.id === m.supersededBy);
+            const next = by?.validFrom;
+            const isOver =
+              by?.source.decisions.some((d) => d.answer.startsWith('out-of-order')) === true &&
+              Date.parse(by.validFrom) <= forgetAt.getTime();
             const [then, now] = [isCurrent(old, forgetAt), isCurrent(m, forgetAt)];
             if (!then) expect(now, told(m)).toBe(false);
-            else if (!(stated.get(m.id)!.size > 0)) expect(now, told(m)).toBe(true);
+            else if (stated.get(m.id)!.size === 0 && !isOver) expect(now, told(m)).toBe(true);
             expect(textSaidAt(m), told(m)).toBe(textSaidAt(old));
             expect(Date.parse(m.validTo ?? '9999'), told(m)).toBeGreaterThanOrEqual(
               Date.parse(m.validFrom),
@@ -1120,14 +1143,16 @@ export function forgetDatesConformance(
             const from = own.validFrom === undefined ? textSaidAt(m) : Date.parse(own.validFrom);
             const isHeldBack = !holds(old, t) && from <= t && t < Date.parse(own.validTo ?? '9999');
             if (isHeldBack) heldBack++;
-            // Its new end is a time a turn was said (a memory that had ended by then ended a
-            // millisecond before), the forget, or where a memory starts.
-            if (isHeldBack && m.validTo !== old.validTo) {
+            // An end it gets is a time a turn was said (a memory that had ended by then ended a
+            // millisecond before), the forget, or a start or end a memory has or still states.
+            if (isHeldBack && m.validTo !== null && m.validTo !== old.validTo) {
               const times = [...was.values()].flatMap((x) => [textSaidAt(x), textSaidAt(x) - 1]);
-              times.push(t, ...after.map((x) => Date.parse(x.validFrom)));
-              expect(times, told(m)).toContain(Date.parse(m.validTo ?? ''));
+              const dates = after.flatMap((x) => {
+                const { validFrom, validTo } = carriedInterval(x.source.decisions);
+                return [x.validFrom, validFrom, validTo].map((d) => Date.parse(d ?? ''));
+              });
+              expect([t, ...times, ...dates], told(m)).toContain(Date.parse(m.validTo));
             }
-            const next = after.find((x) => x.id === m.supersededBy)?.validFrom;
             for (const bound of ['validFrom', 'validTo'] as const) {
               // A bound its own text states stays, but it ends where what replaced it now starts.
               const isReplaced = bound === 'validTo' && m.validTo === next;
@@ -1139,8 +1164,9 @@ export function forgetDatesConformance(
               ) {
                 expect([bound, m[bound]], told(m)).toEqual([bound, own[bound]]);
               }
-              // One that restates nothing changes only where the date came from another.
-              const isEnded = isHeldBack && bound === 'validTo';
+              // One that restates nothing changes only where the date came from another. One that
+              // now starts after what replaced it ends there too: it holds at no time.
+              const isEnded = bound === 'validTo' && (isHeldBack || m.validTo === m.validFrom);
               if (!isRewritten(m) && !isEnded && m[bound] !== old[bound]) {
                 expect(taken, `${bound}\n${told(m)}`).toContain(old[bound]);
               }

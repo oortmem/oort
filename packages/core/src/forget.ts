@@ -491,6 +491,10 @@ function between(m: Memory, start: string, end: string | null, closedAt: string 
   return { validFrom, validTo: endBy({ validTo: end }, met ? validFrom : closedAt) };
 }
 
+/** An end that only comes to light now (a new text sets it): none when it is before the start. */
+const endAfter = (start: string, end: string | null): string | null =>
+  end !== null && Date.parse(end) > Date.parse(start) ? end : null;
+
 /**
  * Where another memory closed `m`, null when none did. That is its end, but when `isStated` (a text
  * gave it that end, before the other one starts) it is where the other one starts (`next`).
@@ -616,12 +620,8 @@ function correctedValidity(
   const isStated = took || (m.validTo !== null && m.validTo === own.validTo);
   let until = isSuperseded(m) && !isStated ? null : m.validTo;
   if (took && !isOwnStart) until = ends.get(m.validTo) ?? null;
-  else if (took) {
-    // One with a start of its own does not end with the prior, which a forget can end
-    // (`staysEnded`), nor at an end from before that start that only the prior's new text sets.
-    const isNew = end !== null && end !== m.validTo;
-    until = isNew && Date.parse(end) <= Date.parse(start) ? null : end;
-  }
+  // One with a start of its own does not end with the prior, which a forget can end (`staysEnded`).
+  else if (took) until = end === m.validTo ? end : endAfter(start, end);
   return asItHeld(m, between(m, start, until, closedAt(m, isStated, next)), end, now);
 }
 
@@ -636,7 +636,8 @@ function closedValidity(m: Memory, was: Memory, to: string, end: string | null, 
   if (![was.validFrom, ...statedBounds(was, 'validFrom')].includes(m.validTo)) return m;
   if (ownBounds(m, 'validTo', rewriteTurnOf(m)).includes(m.validTo)) return m;
   const at = Date.parse(to) > Date.parse(m.validFrom) ? to : m.validFrom;
-  const next = { validFrom: m.validFrom, validTo: endBy({ validTo: end }, at) };
+  const stated = { validTo: endAfter(m.validFrom, end) };
+  const next = { validFrom: m.validFrom, validTo: endBy(stated, at) };
   return asItHeld(m, next, end, now);
 }
 
