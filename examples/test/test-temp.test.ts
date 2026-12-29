@@ -13,6 +13,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const VITEST = path.join(ROOT, 'node_modules/vitest/vitest.mjs');
 const SETUP = path.join(ROOT, 'scripts/test-temp.mjs');
+/** What `oort hook` starts from this checkout. */
+const SERVE = path.join(ROOT, 'packages/cli/dist/main.js');
 const RUN_FOLDER = /^ot[0-9a-z]{3}$/;
 const MARK = '.oort-test-run';
 
@@ -39,7 +41,7 @@ const folder = (name: string): string => {
 };
 
 /** A test file that leaves a folder in the temp folder and writes down where it and a child of it look. */
-const leaves = (say: string, then = ''): string => `
+const leaves = (say: string, body = ''): string => `
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,7 +51,7 @@ it('leaves a folder', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-left-'));
   const child = execFileSync(process.execPath, ['-p', 'os.tmpdir()'], { encoding: 'utf8' }).trim();
   fs.writeFileSync(${JSON.stringify(say)}, JSON.stringify({ dir, tmp: os.tmpdir(), child, pid: process.pid }));
-  ${then}
+  ${body}
 }, 60_000);
 `;
 
@@ -60,7 +62,7 @@ interface Workspace {
 }
 
 /** The repository's shape: a root config with projects, one without a config and one with its own. */
-function workspace(opts: { setup?: boolean; then?: string } = {}): Workspace {
+function workspace(opts: { setup?: boolean; body?: string } = {}): Workspace {
   const dir = folder('workspace');
   const say = (pkg: string): string => path.join(dir, `${pkg}.json`);
   const write = (file: string, text: string): void => {
@@ -72,7 +74,7 @@ function workspace(opts: { setup?: boolean; then?: string } = {}): Workspace {
     'vitest.config.mjs',
     `export default { test: { globalSetup: ${JSON.stringify(setup)}, projects: ['packages/*'] } };`,
   );
-  write('packages/plain/a.test.mjs', leaves(say('plain'), opts.then));
+  write('packages/plain/a.test.mjs', leaves(say('plain'), opts.body));
   write('packages/own/a.test.mjs', leaves(say('own')));
   write('packages/own/setup.mjs', 'export default () => {};');
   write(
@@ -140,7 +142,7 @@ describe('the folder of a test run', () => {
 
   it('temp.a-failing-run-leaves-nothing', async () => {
     const tmp = folder('tmp');
-    const r = await start(workspace({ then: 'expect(1).toBe(2);' }).dir, tmp).done;
+    const r = await start(workspace({ body: 'expect(1).toBe(2);' }).dir, tmp).done;
     expect(r.code, r.out).toBe(1);
     expect(fs.readdirSync(tmp)).toEqual([]);
   });
@@ -153,7 +155,7 @@ describe('the folder of a test run', () => {
     // The worst case: only the main process gets the signal, while a test keeps making folders.
     const w = workspace({
       // The daemon is detached, as `oort serve` starts one: only its parent shows whose it is.
-      then: `
+      body: `
   const daemon = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true });
   fs.writeFileSync(path.join(dir, 'daemon'), String(daemon.pid));
   for (let i = 0; i < 400; i++) {
@@ -177,7 +179,7 @@ describe('the folder of a test run', () => {
 
   it('temp.OORT_KEEP_TEST_TEMP-keeps-the-folder-and-says-where', async () => {
     const tmp = folder('tmp');
-    const w = workspace({ then: 'expect(1).toBe(2);' });
+    const w = workspace({ body: 'expect(1).toBe(2);' });
     const r = await start(w.dir, tmp, { OORT_KEEP_TEST_TEMP: '1' }).done;
     expect(r.code, r.out).toBe(1);
     const run = w.said('plain').tmp;
@@ -234,6 +236,62 @@ describe('the folder of a test run', () => {
     expect(fs.readFileSync(path.join(outside, 'precious'), 'utf8')).toBe('x');
     expect(fs.existsSync(path.join(outside, 'ot007', MARK))).toBe(true);
   });
+
+  it('temp.a-daemon-that-lost-its-parent-stops-with-its-own-run-only', async () => {
+    // `oort hook` starts `oort serve` and ends, so nothing links the daemon to the run but the
+    // folder in its environment. A stand-in with the same command line, started the same way.
+    const tmp = folder('tmp');
+    const orphan = (file: string, where: string): string => `
+  await new Promise((r) => spawn(process.execPath, ['-e', \`
+    const c = require('node:child_process').spawn(process.execPath,
+      ['-e', 'setTimeout(() => {}, 60000)', ${JSON.stringify(SERVE)}, 'serve'],
+      { detached: true, stdio: 'ignore', env: { OORT_HOME: \${JSON.stringify(${where})} } });
+    require('node:fs').writeFileSync(${JSON.stringify(file)}, String(c.pid)); c.unref();
+  \`]).once('exit', r));`;
+    const [mine, other] = [path.join(tmp, '..', 'mine.pid'), path.join(tmp, '..', 'other.pid')];
+    const w = workspace({
+      body: `${orphan(mine, "path.join(dir, 'home')")}${orphan(other, "'/elsewhere/ot000/home'")}
+  await new Promise((r) => setTimeout(r, 30000));`,
+    });
+    const run = start(w.dir, tmp);
+    await until(() => fs.existsSync(other) && fs.readFileSync(other, 'utf8') !== '');
+    const [m, o] = [mine, other].map((f) => Number(fs.readFileSync(f, 'utf8'))) as [number, number];
+    try {
+      expect([gone(m), gone(o)]).toEqual([false, false]);
+      run.child.kill('SIGTERM');
+      const r = await run.done;
+      expect(r.code, r.out).toBe(143);
+      await until(() => gone(m), 5_000);
+      expect(gone(o)).toBe(false);
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      for (const pid of [m, o]) if (!gone(pid)) process.kill(pid, 'SIGKILL');
+    }
+  });
+
+  // Root may remove anything, so nothing can be left there.
+  it.skipIf(process.getuid?.() === 0)(
+    'temp.what-could-not-be-removed-is-named-and-goes-with-a-later-run',
+    async () => {
+      const tmp = folder('tmp');
+      const w = workspace({
+        body: `
+  fs.mkdirSync(path.join(dir, 'locked'));
+  fs.writeFileSync(path.join(dir, 'locked', 'file'), 'x');
+  fs.chmodSync(path.join(dir, 'locked'), 0o500);`,
+      });
+      const r = await start(w.dir, tmp).done;
+      const { dir, tmp: run } = w.said('plain');
+      fs.chmodSync(path.join(dir, 'locked'), 0o700);
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).toContain(`test-temp: could not remove all of ${run}`);
+      // It still has its mark, so once it is a day old the next run removes it.
+      const old = new Date(Date.now() - 25 * 3_600_000);
+      fs.utimesSync(path.join(run, MARK), old, old);
+      await start(workspace().dir, tmp).done;
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    },
+  );
 
   it('temp.this-repository-uses-it', async () => {
     // The real root config, on a test file whose tests leave folders behind. Outside the checkout:

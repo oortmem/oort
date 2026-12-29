@@ -24,6 +24,8 @@ const NAME = /^ot[0-9a-z]{3}$/;
 /** In every run folder, with the pid of the run: the name alone is too short to delete by. */
 const MARK = '.oort-test-run';
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The program a hook starts as `oort serve`. */
+const SERVE = path.join(import.meta.dirname, '..', 'packages', 'cli', 'dist', 'main.js');
 
 function makeRunFolder(base) {
   for (let i = 0; i < 100; i++) {
@@ -52,56 +54,88 @@ const running = (pid) => {
 /** Whether `dir` is a run folder of this user whose run began over a day ago and is gone. */
 function abandoned(dir) {
   try {
-    const mark = path.join(dir, MARK);
+    const file = path.join(dir, MARK);
     // lstat: a link in either place is not a folder, or a mark, that a run made.
-    const [d, m] = [fs.lstatSync(dir), fs.lstatSync(mark)];
+    const [d, m] = [fs.lstatSync(dir), fs.lstatSync(file)];
     if (!d.isDirectory() || !m.isFile()) return false;
     const uid = process.getuid?.();
     if (d.uid !== uid || m.uid !== uid || Date.now() - m.mtimeMs < DAY_MS) return false;
-    const { pid } = JSON.parse(fs.readFileSync(mark, 'utf8'));
+    const { pid } = JSON.parse(fs.readFileSync(file, 'utf8'));
     return Number.isInteger(pid) && pid > 0 && !running(pid);
   } catch {
     return false;
   }
 }
 
-/** Removes a folder and what is in it. A link inside is removed, never followed. */
+const mark = (dir) => fs.writeFileSync(path.join(dir, MARK), JSON.stringify({ pid: process.pid }));
+
+/**
+ * Removes a run folder and what is in it. A link inside is removed, never followed. What is left,
+ * or written again by a process that outlived the run, keeps the mark, so a later run removes it.
+ */
 function remove(dir) {
+  let why = 'something still writes there';
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch (err) {
-    console.error(`test-temp: could not remove ${dir}: ${err.message}`);
+    why = err.message;
+  }
+  if (!fs.existsSync(dir)) return;
+  console.error(`test-temp: could not remove all of ${dir}: ${why}`);
+  try {
+    mark(dir);
+  } catch {
+    // It went after all, or it cannot be written to.
   }
 }
 
-/** Every process on the machine as [pid, parent's pid], without those that have already ended. */
+const PS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };
+/** Every process on the machine, without those that have already ended. */
 const processes = () =>
-  (spawnSync('ps', ['-A', '-o', 'pid=,ppid=,stat='], { encoding: 'utf8' }).stdout ?? '')
+  (spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,stat=,command='], PS).stdout ?? '')
     .split('\n')
-    .map((line) => line.trim().split(/\s+/))
+    .map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line))
     // Z: ended, and only waits for its parent to read the status.
-    .filter(([, , stat]) => stat !== undefined && !stat.startsWith('Z'))
-    .map(([pid, ppid]) => [Number(pid), Number(ppid)]);
+    .filter((m) => m !== null && !m[3].startsWith('Z'))
+    .map(([, pid, ppid, , command]) => ({ pid: Number(pid), ppid: Number(ppid), command }));
+
+/** Whether the environment of `pid` names `dir`: `/proc` on Linux, `ps` on macOS. */
+function startedIn(pid, dir) {
+  let env;
+  try {
+    env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
+  } catch {
+    env = spawnSync('ps', ['eww', '-o', 'command=', '-p', String(pid)], PS).stdout ?? '';
+  }
+  return env.includes(dir + path.sep);
+}
 
 /**
- * Stops what this process started and still runs, down to the daemons of the tests. After SIGINT
- * or SIGTERM Vitest exits without waiting for its workers, and a worker in the middle of a test
- * writes the removed folder again.
+ * Stops what this run started and still runs. After SIGINT or SIGTERM Vitest exits without
+ * waiting for its workers, and a worker in the middle of a test writes the removed folder again.
+ * So does an `oort serve` that a hook of a test started: the hook has ended, so only the folder in
+ * the daemon's environment shows whose it is. Only this checkout's daemons are asked.
  */
-function stopChildren() {
+function stopProcesses(dir) {
   const stopped = new Set();
   for (let i = 0; i < 20; i++) {
     const all = processes();
     const tree = new Set([process.pid]);
     for (let size = 0; size !== tree.size;) {
       size = tree.size;
-      for (const [pid, ppid] of all) if (tree.has(ppid)) tree.add(pid);
+      for (const p of all) if (tree.has(p.ppid)) tree.add(p.pid);
     }
     tree.delete(process.pid);
-    // `running` drops the `ps` above, which has ended by now.
     const left = all
-      .map(([pid]) => pid)
-      .filter((p) => (tree.has(p) || stopped.has(p)) && running(p));
+      .filter(
+        (p) =>
+          tree.has(p.pid) ||
+          stopped.has(p.pid) ||
+          (p.command.endsWith(`${SERVE} serve`) && startedIn(p.pid, dir)),
+      )
+      .map((p) => p.pid)
+      // Drops the `ps` above, which has ended by now.
+      .filter(running);
     if (left.length === 0) return;
     for (const pid of left) {
       stopped.add(pid);
@@ -122,15 +156,12 @@ export default function setup() {
   const dir = makeRunFolder(base);
   const keep = process.env.OORT_KEEP_TEST_TEMP === '1';
   // Without the mark no later run removes a kept folder.
-  if (!keep) fs.writeFileSync(path.join(dir, MARK), JSON.stringify({ pid: process.pid }));
+  if (!keep) mark(dir);
   process.env.TMPDIR = process.env.TEMP = process.env.TMP = dir;
   // `exit`, not a teardown: Vitest runs no teardown after a signal, and before its workers stop.
   process.once('exit', () => {
-    if (keep) {
-      console.error(`test-temp: kept ${dir}`);
-      return;
-    }
-    stopChildren();
-    remove(dir);
+    stopProcesses(dir);
+    if (keep) console.error(`test-temp: kept ${dir}`);
+    else remove(dir);
   });
 }
