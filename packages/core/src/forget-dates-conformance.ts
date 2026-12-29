@@ -725,7 +725,7 @@ export function forgetDatesConformance(
 
       it('forget-dates.what-replaced-the-forgotten-one-takes-no-end-from-what-that-corrected', async () => {
         const s = await story();
-        const first = 'The dev server runs on port 2000 until October 15.';
+        const first = 'The dev server runs on port 2000 until November 10.';
         const wrong = 'Correction: it runs on port 3000 since 2026-11-25 until 2027-02-10.';
         const later = 'The dev server, still since 2026-11-25, runs on port 5000.';
         const next = 'The dev server runs on port 5000.';
@@ -736,7 +736,7 @@ export function forgetDatesConformance(
         await s.say(later, said, 'SUPERSEDE', b);
         expect(validity(await s.get(b))).toEqual([A, '2026-11-25T00:00:00.000Z']);
         await s.forget(a, NOW, { [later]: next });
-        // Linked to p now, but it never corrected it: p's end in October is not its own.
+        // Linked to p now, but it never corrected it: p's end in November is not its own.
         expect((await s.get(b)).supersedes).toBe(p);
         expect(validity(await s.get(b))).toEqual([A, said]);
       });
