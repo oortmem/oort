@@ -131,7 +131,10 @@ export function whichOort(env: Record<string, string | undefined>): string | und
 }
 
 /** The Claude Code settings file the hooks go in: user scope, or `<cwd>/.claude` with `project`. */
-export function settingsFile(project: boolean, ctx: Ctx): string {
+export function settingsFile(
+  project: boolean,
+  ctx: { io: Pick<Ctx['io'], 'env' | 'cwd'> },
+): string {
   if (project) return path.join(ctx.io.cwd, '.claude', 'settings.json');
   return path.join(ctx.io.env['HOME'] || os.homedir(), '.claude', 'settings.json');
 }

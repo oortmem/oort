@@ -1,8 +1,8 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { OortConfig, resolveHome, writePrivateFile } from '@oortmem/core';
+import { OortConfig, resolveHome } from '@oortmem/core';
 import { readEmbedderBinding } from '@oortmem/store-sqlite';
 import type { ModelSpec } from '@oortmem/local-models';
+import { editHomeSection, readHomeConfig } from '../home-config.js';
 import { LOCAL_PROVIDER, embedderId, importLocalModels } from '../local-models.js';
 import { emit, isNetworkError, jsonMode } from '../output.js';
 import { uiFor, type Ui } from '../ui.js';
@@ -18,41 +18,12 @@ async function localModels(): Promise<LocalModels> {
   return lm;
 }
 
-function readHomeConfig(home: string): Record<string, unknown> {
-  const file = path.join(home, 'config.json');
-  if (!fs.existsSync(file)) return {};
-  try {
-    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
-      return raw as Record<string, unknown>;
-    }
-  } catch {
-    // Reported below.
-  }
-  throw new Refusal(`${file} is not a JSON object; fix it, then run this again.`);
-}
-
-/**
- * Sets (or with `model` null, removes) one role's provider and model in the home config. Every
- * other key, `embed.dimension` included, is kept; the result must still be a valid config.
- */
-export function setHomeModel(home: string, role: 'embed' | 'rerank', model: string | null): void {
-  const config = readHomeConfig(home);
-  const section: Record<string, unknown> = {
-    ...(config[role] as Record<string, unknown> | undefined),
-  };
-  if (model === null) {
-    delete section['provider'];
-    delete section['model'];
-  } else {
-    section['provider'] = LOCAL_PROVIDER;
-    section['model'] = model;
-  }
-  if (Object.keys(section).length === 0) delete config[role];
-  else config[role] = section;
-  OortConfig.parse(config);
-  writePrivateFile(path.join(home, 'config.json'), `${JSON.stringify(config, null, 2)}\n`);
-}
+/** Sets (or with `model` null, removes) one role's provider and model in the home config. */
+export const setHomeModel = (home: string, role: 'embed' | 'rerank', model: string | null): void =>
+  editHomeSection(home, role, {
+    provider: model === null ? undefined : LOCAL_PROVIDER,
+    model: model ?? undefined,
+  });
 
 /** Which local model each role of the home config uses, if any. */
 function activeLocal(home: string): Partial<Record<'embed' | 'rerank', string>> {

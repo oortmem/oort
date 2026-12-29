@@ -99,6 +99,20 @@ describe('jevDecider', () => {
     });
   });
 
+  it('gate.jev-names-no-cut-off-and-says-yes-from-0.5 (CON-216)', async () => {
+    for (const [p, answer] of [
+      [0.5, 'yes'],
+      [0.49, 'no'],
+      [0.2, 'no'],
+    ] as const) {
+      const s = stub(() => gateAnswers({ should_store: noulA(p) }));
+      const g = await jevDecider({ client: s.client, model: 'jev-test' }).gate(obs);
+      // Core then uses its own, as before `storeAt` existed.
+      expect(Object.keys(g)).toEqual(['shouldStore', 'salience', 'types', 'volatile', 'decisions']);
+      expect(g.decisions[0]).toMatchObject({ question: 'should_store', answer, probability: p });
+    }
+  });
+
   it('gate.one-call-per-observation', async () => {
     const s = stub(() => gateAnswers());
     await jevDecider({ client: s.client }).gate(obs);

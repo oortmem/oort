@@ -225,6 +225,15 @@ export function storeConformance(name: string, make: () => Promise<MemoryStore>)
               probability: 0.7,
             },
             { stage: 'write', question: 'action', answer: 'CORRECT', probability: 0.9 },
+            // CON-229: when the text was said counts only after the write it is about, so the
+            // order is kept too.
+            {
+              stage: 'temporal',
+              question: 'said-at',
+              answer: '2026-01-02T09:00:00.000Z',
+              probability: 1,
+            },
+            { stage: 'refine', question: 'late-text', answer: 'auth on 2000', probability: 0.6 },
           ],
         },
       });

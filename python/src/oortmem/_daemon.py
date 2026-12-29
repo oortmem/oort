@@ -453,7 +453,7 @@ def find_oort(
 
 # What an autostarted daemon may see of this process's environment (section 8.1.6).
 _ALLOW = ("PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR", "VOYAGE_API_KEY", "TYPESAFE_API_KEY",
-          "ANTHROPIC_API_KEY", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY")
+          "NACE_API_KEY", "ANTHROPIC_API_KEY", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY")
 # OORT_* travels, except the service token and the agent (each request names its own agent).
 _DENY = ("OORT_SERVE_TOKEN", "OORT_SERVE_TOKEN_FILE", "OORT_AGENT", "OORT_OUTPUT")
 

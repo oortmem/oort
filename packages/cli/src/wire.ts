@@ -1,9 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  DECIDE_VENDORS,
   MissingCredentialError,
   OortConfig,
   cachingEmbedder,
+  isDecideProvider,
   layeredEmbeddingCache,
   memoryEmbeddingCache,
   agentHome,
@@ -11,6 +13,7 @@ import {
   isAgentId,
   localGrant,
   localScope,
+  VERSION,
   nodeGrant,
   planetNode,
   resolveProject,
@@ -29,8 +32,14 @@ import {
 import { createHookLogger, type HookLogger } from '@oortmem/claude-code';
 import type { Env } from './io.js';
 import {
+  ROLE_VENDOR,
+  UnusedNaceKeyError,
+  decideRoute,
+  choosesDrex,
+  decideProviderOf,
   keyLookup,
   routeFor,
+  unusedNaceKey,
   type KeyLookup,
   summary,
   ROLES,
@@ -54,7 +63,7 @@ import {
   type Provider,
 } from './keychain.js';
 import { RELAY_MODELS, RELAY_PATHS, relayUrl, viaRelay, type OortRelayError } from './relay.js';
-import { Refusal, echo } from './util.js';
+import { Refusal, configFile, echo } from './util.js';
 
 import { cloudUrl, createCloudClient, readCloudSettings, type CloudClient } from './cloud.js';
 export type { AdapterRole } from './credentials.js';
@@ -162,7 +171,9 @@ export interface WireWarning {
     | 'serve-ignored'
     | 'judge-ignored'
     | 'store-ignored'
-    | 'recall-stop-ignored';
+    | 'decide-ignored'
+    | 'recall-stop-ignored'
+    | 'hooks-older';
   /** One line for stderr; holds config values only. */
   message: string;
 }
@@ -222,8 +233,8 @@ export type WireFn = (cwd: string, opts?: WireOptions) => Promise<Wired>;
 interface Spec {
   role: AdapterRole;
   configKey: 'embed' | 'rerank' | 'decide' | 'writer';
-  provider: string;
-  envVar: string;
+  /** The `<configKey>.provider` values this version takes, besides a local model. */
+  providers: readonly string[];
   pkg: string;
   /** The models the relay serves for this role (any, when absent). */
   relayModels?: readonly string[];
@@ -232,31 +243,27 @@ interface Spec {
 const EMBED: Spec = {
   role: 'embed',
   configKey: 'embed',
-  provider: 'voyage',
-  envVar: 'VOYAGE_API_KEY',
+  providers: ['voyage'],
   pkg: '@oortmem/embed-voyage',
   relayModels: RELAY_MODELS.embed,
 };
 const RERANK: Spec = {
   role: 'rerank',
   configKey: 'rerank',
-  provider: 'voyage',
-  envVar: 'VOYAGE_API_KEY',
+  providers: ['voyage'],
   pkg: '@oortmem/rerank-voyage',
   relayModels: RELAY_MODELS.rerank,
 };
 const DECIDE: Spec = {
   role: 'decide',
   configKey: 'decide',
-  provider: 'jev',
-  envVar: 'TYPESAFE_API_KEY',
+  providers: Object.keys(DECIDE_VENDORS),
   pkg: '@oortmem/decide-jev',
 };
 const WRITE: Spec = {
   role: 'write',
   configKey: 'writer',
-  provider: 'anthropic',
-  envVar: 'ANTHROPIC_API_KEY',
+  providers: ['anthropic'],
   pkg: '@oortmem/writer',
   relayModels: RELAY_MODELS.write,
 };
@@ -280,15 +287,17 @@ async function load<T extends object>(
   make: (reach: Reach) => Promise<T>,
 ): Promise<{ ok: T } | { error: Error }> {
   const provider = config[spec.configKey].provider;
-  if (provider !== spec.provider) {
+  if (!spec.providers.includes(provider)) {
     return {
       error: new Error(
-        `${spec.configKey}.provider "${provider}" is not available; this version supports "${spec.provider}" (${spec.pkg})${spec.role === 'embed' || spec.role === 'rerank' ? ` or "${LOCAL_PROVIDER}" (\`oort models pull\`)` : ''}.`,
+        `${spec.configKey}.provider "${provider}" is not available; this version supports ${spec.providers.map((p) => `"${p}"`).join(', ')} (${spec.pkg})${spec.role === 'embed' || spec.role === 'rerank' ? ` or "${LOCAL_PROVIDER}" (\`oort models pull\`)` : ''}.`,
       ),
     };
   }
   if (route.via === 'none') {
-    return { error: new MissingCredentialError(spec.envVar, `${spec.configKey}.apiKey`) };
+    return {
+      error: new MissingCredentialError(PROVIDER_ENV[route.provider], `${spec.configKey}.apiKey`),
+    };
   }
   let reach: Reach = { key: route.key };
   if (route.via === 'oort') {
@@ -297,7 +306,7 @@ async function load<T extends object>(
     if (spec.relayModels !== undefined && !spec.relayModels.includes(model ?? '')) {
       return {
         error: new Error(
-          `${spec.configKey}.model ${echo(model ?? '')} is not served by Oort Pro (it serves ${spec.relayModels.join(', ')}); use that model, or set ${spec.envVar}.`,
+          `${spec.configKey}.model ${echo(model ?? '')} is not served by Oort Pro (it serves ${spec.relayModels.join(', ')}); use that model, or set ${PROVIDER_ENV[ROLE_VENDOR[spec.role]]}.`,
         ),
       };
     }
@@ -392,6 +401,8 @@ export interface EngineOptions extends Omit<WireOptions, 'agent'> {
    * The SDK leaves it off, so cloud mode opens, creates and writes nothing under `OORT_HOME`.
    */
   storeInCloud?: boolean;
+  /** Called when opening the store migrated it from an older schema version. */
+  onMigrated?: () => void;
   /** Report `project-id-untrusted` (default true); the SDK turns it off for an explicit project. */
   projectWarning?: boolean;
   /** Laid over the resolved config (the SDK's `config`), already validated by the caller. */
@@ -484,6 +495,16 @@ function prepare(opts: EngineOptions, env: Env): Prepared {
       ...(ignoredProjectKeys !== undefined && { ignoredProjectKeys }),
     };
   }
+  // A Nace.AI key given in code chooses Drex, unless the code names a provider too. The home config
+  // does not count as naming one: `oort init` writes `jev` there for everyone.
+  const inCode = opts.configOverlay?.['decide'] as { provider?: unknown } | undefined;
+  if (inCode?.provider === undefined && choosesDrex(opts.explicitKeys ?? {})) {
+    config = {
+      ...config,
+      decide: { provider: 'drex' },
+      sources: { ...config.sources, decide: 'home' },
+    };
+  }
   // One store serves every project, so its dimension is the home config's: a
   // project config cannot change it (the store would refuse to open, or embed
   // vectors it cannot hold).
@@ -516,6 +537,14 @@ function prepare(opts: EngineOptions, env: Env): Prepared {
     warnings.push({
       code: 'store-ignored',
       message: 'project config store ignored; the store reads the home config only.',
+    });
+  }
+  // Which company receives your text is your call, not a repository's (CON-216).
+  if (config.ignoredProjectKeys?.includes('decide') === true) {
+    warnings.push({
+      code: 'decide-ignored',
+      message:
+        'project config decide ignored; who answers the save decisions is read from the home config only.',
     });
   }
   // A model call on recalled text, and hiding cold matches, are the person's call (CON-17).
@@ -569,6 +598,7 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
     binaryAutoThreshold: config.store.binaryAutoThreshold,
     ...(opts.busyTimeoutMs !== undefined && { busyTimeoutMs: opts.busyTimeoutMs }),
     ...(opts.migrate === false && { migrate: false }),
+    ...(opts.onMigrated !== undefined && { onMigrated: opts.onMigrated }),
     ...(opts.rabitqMaxLoad !== undefined && { rabitqMaxLoad: opts.rabitqMaxLoad }),
     ...(opts.rabitqBuildBatches !== undefined && { rabitqBuildBatches: opts.rabitqBuildBatches }),
   });
@@ -598,12 +628,36 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
   const relayErrors: OortRelayError[] = [];
   const onRelayError = (e: OortRelayError): void => void relayErrors.push(e);
   const routes = {} as Record<AdapterRole, RouteSummary>;
-  const routeOf = async (spec: Spec): Promise<RoleRoute> => {
-    const r = await routeFor(spec.role, lookup);
-    routes[spec.role] = summary(r);
+  // An unknown provider is refused in `load`, whatever its route.
+  const decider = decideProviderOf(config.decide.provider);
+  const noted = <R extends RoleRoute>(r: R): R => {
+    routes[r.role] = summary(r);
     return r;
   };
+  const routeOf = async (spec: Spec): Promise<RoleRoute> =>
+    noted(await routeFor(spec.role, lookup, decider));
   const fetchOpt = opts.fetch === undefined ? {} : { fetch: opts.fetch };
+  const loadDecide = async (): Promise<{ ok: DecisionController } | { error: Error }> => {
+    const route = noted(await decideRoute(decider, lookup));
+    if (route.via === 'none' && isDecideProvider(config.decide.provider)) {
+      const unused = await unusedNaceKey(route, lookup, configFile(env));
+      if (unused !== undefined) return { error: new UnusedNaceKeyError(unused) };
+    }
+    return load(DECIDE, config, route, relay, onRelayError, async (r) => {
+      const { drexDecider, jevDecider } = await import('@oortmem/decide-jev');
+      // By the route, never the config: it holds the key and the vendor that key belongs to.
+      return route.decider === 'drex'
+        ? drexDecider({ apiKey: r.key, ...fetchOpt })
+        : jevDecider({
+            apiKey: r.key,
+            ...(r.relay !== undefined && {
+              baseURL: `${r.relay}${RELAY_PATHS.typesafe}`,
+              relay: true,
+            }),
+            ...fetchOpt,
+          });
+    });
+  };
   const out: Engine = {
     config,
     mode,
@@ -708,16 +762,7 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
         const decide =
           given?.decide !== undefined
             ? { ok: given.decide as DecisionController }
-            : await load(DECIDE, config, await routeOf(DECIDE), relay, onRelayError, async (r) =>
-                (await import('@oortmem/decide-jev')).jevDecider({
-                  apiKey: r.key,
-                  ...(r.relay !== undefined && {
-                    baseURL: `${r.relay}${RELAY_PATHS.typesafe}`,
-                    relay: true,
-                  }),
-                  ...fetchOpt,
-                }),
-              );
+            : await loadDecide();
         if ('ok' in decide) out.decide = decide.ok;
         else out.unavailable.decide = decide.error;
       })(),
@@ -817,10 +862,26 @@ export function principalFor(
 export const wire: WireFn = async (cwd, opts = {}) => {
   const env = opts.env ?? process.env;
   const { agent: flag, ...rest } = opts;
-  const eopts: EngineOptions = { ...rest, cwd, storeInCloud: true };
+  let migrated = false;
+  const onMigrated = (): void => void (migrated = true);
+  const eopts: EngineOptions = { ...rest, cwd, storeInCloud: true, onMigrated };
   const prepared = prepare(eopts, env);
   const agent = resolveAgent(prepared.config.home, env, flag);
   const engine = await open(prepared, eopts, env);
+  if (migrated) {
+    // The hooks never migrate, and an older copy of Oort cannot read what this one just upgraded.
+    const [{ hooksBehind }, { SCHEMA_VERSION }] = await Promise.all([
+      import('./commands/update.js'),
+      import('@oortmem/store-sqlite'),
+    ]);
+    const behind = hooksBehind(env, SCHEMA_VERSION);
+    if (behind !== undefined) {
+      engine.warnings.push({
+        code: 'hooks-older',
+        message: `this Oort (${VERSION}) upgraded your memory store, and your Claude Code hooks run oort ${behind.version ?? '?'}, which ${behind.certain ? 'cannot' : 'may not be able to'} read it: run \`oort update\` to keep memory on in Claude Code.`,
+      });
+    }
+  }
   const { scope } = principalFor(engine, {
     agent,
     ...(engine.project.projectId !== undefined && { projectId: engine.project.projectId }),

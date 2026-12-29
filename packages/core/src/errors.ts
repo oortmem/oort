@@ -2,6 +2,7 @@
 const KEYCHAIN_PROVIDERS: Record<string, string> = {
   VOYAGE_API_KEY: 'voyage',
   TYPESAFE_API_KEY: 'typesafe',
+  NACE_API_KEY: 'nace',
   ANTHROPIC_API_KEY: 'anthropic',
 };
 

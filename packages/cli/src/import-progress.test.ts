@@ -1,8 +1,18 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import type { MemoryWriter } from '@oortmem/core';
+import { installHooks } from '@oortmem/claude-code';
+import { VERSION, type MemoryWriter } from '@oortmem/core';
 import { TG } from '@oortmem/core/store-conformance';
-import { fakeIo, harness, writeTranscript, type Harness } from '../test/helpers.js';
+import {
+  data,
+  fakeIo,
+  harness,
+  npmPrefixCopy,
+  writeTranscript,
+  type Harness,
+} from '../test/helpers.js';
 import { INTERRUPTED_EXIT, importCommand } from './commands/import.js';
 import {
   NO_PROGRESS,
@@ -220,5 +230,251 @@ describe('oort import claude-code: progress and Ctrl-C', () => {
     const again = await h.run([...args, '--yes'], { tty: true });
     expect(again.code, again.io.stderr).toBe(0);
     expect(again.io.stdout).toContain('Imported 4 observations: added 4.');
+  });
+
+  it('import.says-what-it-left-to-the-hook-of-a-session-that-went-on (CON-214)', async () => {
+    for (const json of [false, true]) {
+      const h = harness();
+      const args = withTranscript(h);
+      const base = h.wire;
+      let writes = 0;
+      h.wire = async (dir, o) => {
+        const w = await base(dir, o);
+        const write: MemoryWriter = {
+          async write(...a) {
+            // The session's Stop hook runs meanwhile and queues what comes next.
+            if (++writes === 2) {
+              const key = `claude-code:${path.basename(writeTranscript(args[3]!, h.cwd), '.jsonl')}`;
+              expect(await w.store.getCursor(TG, key)).not.toBeNull();
+              await w.store.setCursor(TG, key, 'moved-by-the-hook');
+            }
+            return w.write!.write(...a);
+          },
+        };
+        return { ...w, write };
+      };
+      const r = await h.run([...args, '--yes', ...(json ? ['--json'] : [])]);
+      expect(r.code, r.io.stderr).toBe(0);
+      if (json) {
+        const { outcome, imported } = data(r.io.stdout, 'import') as Record<string, unknown>;
+        expect(outcome).toBe('imported');
+        expect(imported).toMatchObject({
+          observations: 5,
+          leftToHook: { sessions: 1, observations: 3 },
+        });
+      } else {
+        expect(r.io.stdout).toContain('Imported 2 of 5 observations: added 2.');
+        expect(r.io.stdout).toContain(
+          'Left 3 observations to the Stop hook: 1 session went on while this ran. Run the same command again later for any the hook leaves.',
+        );
+      }
+    }
+  });
+});
+
+describe('oort import claude-code: transcripts it cannot read (CON-230)', () => {
+  it('import.prints-each-one-and-why', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const h = harness();
+    const args = [...withTranscript(h), '--estimate-only'];
+    const folder = path.join(h.root, 'claude-projects', 'locked-project');
+    fs.mkdirSync(folder, { mode: 0o000 });
+    try {
+      const reason = 'permission denied (EACCES)';
+      const r = await h.run(args);
+      expect(r.code, r.io.stderr).toBe(0);
+      expect(stripVTControlCharacters(r.io.stdout)).toMatch(/skipped \(unreadable\)\s+1\n/);
+      expect(r.io.stdout).toContain(`Could not read ~/claude-projects/locked-project: ${reason}\n`);
+      const json = await h.run([...args, '--json']);
+      expect(data(json.io.stdout)).toMatchObject({
+        estimate: { skippedUnreadable: 1, unreadable: [{ path: folder, reason }] },
+      });
+    } finally {
+      fs.chmodSync(folder, 0o700);
+    }
+  });
+});
+
+describe('oort import claude-code beside the hooks of an older Oort (CON-214)', () => {
+  /** Oort 0.11.0's Stop hook moves the cursor past turns it does not queue, and records none. */
+  const OLD = '0.11.0';
+  const stop = (command: string, more: Record<string, unknown> = {}): string =>
+    JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] }, ...more });
+  interface World {
+    h: Harness;
+    settings: (text: string) => void;
+    run: (from: { bin: string; main: string }, more?: string[]) => ReturnType<Harness['run']>;
+    saved: () => Promise<number>;
+  }
+  function world(PATH = ''): World {
+    const h = harness();
+    const args = withTranscript(h);
+    return {
+      h,
+      settings: (text) => {
+        fs.mkdirSync(path.join(h.root, '.claude'), { recursive: true });
+        fs.writeFileSync(path.join(h.root, '.claude', 'settings.json'), text);
+      },
+      run: (from, more = ['--yes']) =>
+        h.run(
+          [...args, ...more],
+          { env: { HOME: h.root, OORT_HOME: h.home, PATH }, entry: from.bin },
+          undefined,
+          { binPath: from.main, updateDeps: { tmpdir: () => '/nonexistent-tmp-for-tests' } },
+        ),
+      saved: async () => (await h.store.list(TG, {})).length,
+    };
+  }
+  const checkout = (h: Harness): { bin: string; main: string } => {
+    const cli = path.join(h.root, 'src', 'oort', 'packages', 'cli');
+    fs.mkdirSync(path.join(cli, 'dist'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cli, 'package.json'),
+      JSON.stringify({ name: 'oortmem', version: VERSION }),
+    );
+    const main = path.join(cli, 'dist', 'main.js');
+    fs.writeFileSync(main, '#!/bin/sh\n', { mode: 0o755 });
+    return { bin: main, main };
+  };
+
+  it('import.refuses-before-it-saves-anything-and-names-the-command-that-fits', async () => {
+    const w = world();
+    const managed = npmPrefixCopy(path.join(w.h.home, 'cli'), OLD);
+    w.settings(stop(`${managed.main} hook Stop`));
+    const here = checkout(w.h);
+    const r = await w.run(here);
+    expect(r.code).toBe(2);
+    expect(r.io.stderr).toContain(`your Claude Code hooks run oort ${OLD}`);
+    expect(r.io.stderr).toContain(
+      '`node ~/src/oort/packages/cli/dist/main.js install claude-code --this-copy`',
+    );
+    expect(await w.saved()).toBe(0);
+    expect(fs.existsSync(path.join(w.h.home, 'eval'))).toBe(false);
+    const j = await w.run(here, ['--yes', '--json']);
+    expect(j.code).toBe(2);
+    expect(JSON.parse(j.io.stdout)).toMatchObject({ error: { code: 'refused' } });
+    // Nothing is saved by an estimate.
+    const est = await w.run(here, ['--estimate-only']);
+    expect([est.code, est.io.stderr]).toEqual([0, '']);
+
+    // Run from npm, and from the managed copy.
+    const n = world();
+    const global = npmPrefixCopy(path.join(n.h.root, 'global'), '0.1.0');
+    n.settings(stop(`${global.main} hook Stop`));
+    const npm = await n.run(npmPrefixCopy(path.join(n.h.root, 'other'), VERSION));
+    expect(npm.io.stderr).toContain(`\`oort update --version ${VERSION}\``);
+    const own = await n.run(npmPrefixCopy(path.join(n.h.home, 'cli'), VERSION));
+    expect(own.io.stderr).toContain('/cli/bin/oort install claude-code`');
+    expect(await n.saved()).toBe(0);
+  });
+
+  it('import.runs-beside-hooks-that-record-what-they-leave-or-none-at-all', async () => {
+    for (const hooks of [
+      (w: World) => stop(`${npmPrefixCopy(path.join(w.h.home, 'cli'), '99.0.0').main} hook Stop`),
+      // The hooks run this very copy, whatever its version number says.
+      (w: World) => stop(`${checkout(w.h).main} hook Stop`),
+      // The file is gone, so no hook runs.
+      (w: World) => stop(`${path.join(w.h.root, 'gone', 'oort')} hook Stop`),
+      () => stop('some-other-tool hook Stop', { enabledPlugins: { 'oort@oortmem': false } }),
+      // Oort's own hook as it is written on Windows, not one the person added.
+      () =>
+        stop(
+          `'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\oortmem\\dist\\main.js' hook Stop`,
+        ),
+      // Other tools' hooks, with "oort" somewhere in the command.
+      () => stop('/Users/dev/voort/bin/notify hook Stop'),
+      () => stop('/opt/oort-tools/bin/logger hook Stop'),
+      () => stop('/Users/vanoort/bin/othertool hook Stop'),
+      () => stop('othertool --config ~/.oort/x.json hook Stop'),
+      () => stop('voort hook Stop'),
+      () => stop('node /srv/voort/dist/main.js hook Stop'),
+      () => stop('oort --version; othertool hook Stop'),
+      // The plugin's hooks cannot start without an `oort` on PATH.
+      () => JSON.stringify({ enabledPlugins: { 'oort@oortmem': true } }),
+      // Claude Code takes nothing from a file that is not JSON: no hook and no plugin.
+      () => `${stop('oort hook Stop', { enabledPlugins: { 'oort@oortmem': true } })} not JSON`,
+    ]) {
+      const w = world();
+      w.settings(hooks(w));
+      const r = await w.run(checkout(w.h));
+      expect(r.code, r.io.stderr).toBe(0);
+      expect(await w.saved()).toBe(5);
+    }
+  });
+
+  it('import.refuses-when-the-version-the-hooks-run-cannot-be-read', async () => {
+    for (const settings of [
+      stop('oort hook Stop'), // not on this PATH
+      `\uFEFF${stop('oort hook Stop')}`, // Claude Code reads past a byte order mark
+    ]) {
+      const w = world();
+      w.settings(settings);
+      const r = await w.run(checkout(w.h));
+      expect(r.code, settings).toBe(2);
+      expect(r.io.stderr).toContain('version of Oort your Claude Code hooks run cannot be read');
+      const npm = await w.run(npmPrefixCopy(path.join(w.h.root, 'other'), VERSION));
+      expect(npm.io.stderr).toContain('oortmem/dist/main.js install claude-code` first');
+      expect(await w.saved()).toBe(0);
+    }
+  });
+
+  it('import.refuses-beside-a-hook-that-install-leaves-in-place', async () => {
+    const w = world();
+    const own = 'cd ~ && oort hook Stop';
+    w.settings(stop(own));
+    const here = checkout(w.h);
+    // `oort install` adds its own hook and keeps the one the person wrote: both would run.
+    const settings = path.join(w.h.root, '.claude', 'settings.json');
+    installHooks(settings, here.main);
+    expect(fs.readFileSync(settings, 'utf8')).toContain(own);
+    const r = await w.run(here);
+    expect([r.code, await w.saved()]).toEqual([2, 0]);
+    expect(r.io.stderr).toContain('version of Oort your Claude Code hooks run cannot be read');
+    expect(r.io.stderr).toContain(
+      'Take the Stop hook you added yourself out of ~/.claude/settings.json, run `node ',
+    );
+    // A permission that names the command is no hook.
+    w.settings(JSON.stringify({ permissions: { allow: [`Bash(${own})`] } }));
+    installHooks(settings, here.main);
+    const fixed = await w.run(here);
+    expect([fixed.code, await w.saved()], fixed.io.stderr).toEqual([0, 5]);
+  });
+
+  it('import.refuses-beside-any-hook-that-runs-oort-another-way', async () => {
+    for (const command of [
+      'OORT_HOME=~/x oort hook Stop',
+      '/opt/bin/oort --debug --agent claude-code hook Stop',
+      'oort hook Stop --flag',
+      'npx -y oortmem@0.11.0 hook Stop',
+      'cd ~ && npx oortmem hook Stop',
+      'cd ~ && node ~/lib/node_modules/oortmem/dist/main.js hook Stop',
+      "cd ~ && '/my apps/oort' hook Stop",
+      'bash -c "oort hook Stop"',
+      'bash -c "\\"$HOME/bin/oort\\" hook Stop"',
+      `cd /d C:\\work && 'C:\\npm\\node_modules\\oortmem\\dist\\main.js' hook Stop`,
+      '"C:\\npm\\oort.cmd" hook Stop',
+      'C:\\npm\\oortmem.exe hook Stop',
+    ]) {
+      const w = world();
+      w.settings(stop(command));
+      const r = await w.run(checkout(w.h));
+      expect([r.code, await w.saved()], command).toEqual([2, 0]);
+      expect(r.io.stderr, command).toContain('Take the Stop hook you added yourself out of');
+    }
+  });
+
+  it('import.judges-the-plugin-by-the-oort-first-on-PATH', async () => {
+    const h = harness();
+    for (const [version, code] of [
+      [OLD, 2],
+      ['99.0.0', 0],
+    ] as const) {
+      const onPath = npmPrefixCopy(path.join(h.root, `global-${version}`), version);
+      const w = world(path.dirname(onPath.bin));
+      w.settings(JSON.stringify({ enabledPlugins: { 'oort@oortmem': true } }));
+      const r = await w.run(checkout(w.h));
+      expect(r.code, r.io.stderr).toBe(code);
+      if (code === 2) expect(r.io.stderr).toContain('Run `oort update` first');
+    }
   });
 });

@@ -7,7 +7,14 @@ import { execa } from 'execa';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TG } from '@oortmem/core/store-conformance';
 import type { Memory } from '@oortmem/core';
-import { downgradeSqliteStore, openSqliteStore, sqliteSchemaVersion } from '@oortmem/store-sqlite';
+import Database from 'better-sqlite3';
+import {
+  SCHEMA_VERSION,
+  WRITER_GUARD,
+  downgradeSqliteStore,
+  openSqliteStore,
+  sqliteSchemaVersion,
+} from '@oortmem/store-sqlite';
 import { memory, tmpdir, data } from '../test/helpers.js';
 import {
   AUTOSTART_FILE,
@@ -281,6 +288,106 @@ describe('oort serve', () => {
     expect(await serve.exited).toBe(0);
     expect(fs.existsSync(s.socket)).toBe(false);
     expect(fs.existsSync(lockPathFor(s.socket))).toBe(false);
+  });
+
+  it('serve.prompts-that-keep-failing-in-the-daemon-tell-the-person (CON-214)', async () => {
+    const s = sandbox();
+    await seed(s, [memory({ embedding: new Int8Array(512).fill(3) })]);
+    await startServe(s);
+    const db = new Database(path.join(s.oortHome, 'oort.sqlite'));
+    db.function(WRITER_GUARD, () => 1);
+    db.prepare("UPDATE memories SET access_log = '{'").run();
+    db.close();
+    const told: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      told.push((await oort(s, ['hook', 'UserPromptSubmit'], { input: promptInput(s) })).stdout);
+      expect(lastPrompt(s)).toEqual({ outcome: 'error', daemon: true });
+    }
+    const line =
+      'Oort memory has not been working: the last 3 prompts got no memories because of an error (SyntaxError). To find out why, run: oort doctor';
+    expect(told).toEqual(['', '', JSON.stringify({ systemMessage: line }), '']);
+    const start = await oort(s, ['hook', 'SessionStart'], {
+      input: JSON.stringify({ session_id: 's-next', cwd: s.cwd, source: 'startup' }),
+    });
+    expect(JSON.parse(start.stdout || '{}')).toEqual({ systemMessage: line });
+  });
+
+  it('serve.a-store-a-newer-oort-upgraded-under-the-daemon-tells-the-person (CON-214)', async () => {
+    const s = sandbox();
+    await seed(s, [memory({ embedding: new Int8Array(512).fill(3) })]);
+    // Another project than the one the daemon warmed: it wires afresh, and that fails.
+    await startServe(s);
+    const db = new Database(path.join(s.oortHome, 'oort.sqlite'));
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(
+      String(SCHEMA_VERSION + 1),
+    );
+    db.close();
+    const other = path.join(s.root, 'other');
+    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+    const r = await oort(s, ['hook', 'UserPromptSubmit'], {
+      input: JSON.stringify({ ...(JSON.parse(promptInput(s)) as object), cwd: other }),
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain('To turn memory back on, run: oort update');
+  });
+
+  it('serve.a-stop-that-fails-beside-a-warm-daemon-is-told-once-in-each-session (CON-214)', async () => {
+    const s = sandbox();
+    await seed(s, [memory({ embedding: new Int8Array(512).fill(3) })]);
+    await startServe(s);
+    const schema = (version: number): void => {
+      const db = new Database(path.join(s.oortHome, 'oort.sqlite'));
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(version));
+      db.close();
+    };
+    const run = async (event: string, session: string, more: Record<string, unknown> = {}) => {
+      const r = await oort(s, ['hook', event], {
+        input: JSON.stringify({
+          session_id: session,
+          cwd: s.cwd,
+          transcript_path: '/none',
+          stop_hook_active: false,
+          prompt: 'which port does the auth service use?',
+          ...more,
+        }),
+      });
+      expect(r.exitCode).toBe(0);
+      return JSON.parse(r.stdout || '{}') as Record<string, unknown>;
+    };
+    expect(await run('SessionStart', 's-1', { source: 'startup' })).not.toHaveProperty(
+      'systemMessage',
+    );
+    schema(SCHEMA_VERSION + 1);
+    // The daemon has the store open and answers; Stop opens it itself, and cannot. An open session
+    // hears it from that Stop: only `systemMessage`, since anything more makes Claude go on.
+    const stop = await run('Stop', 's-1');
+    expect(Object.keys(stop)).toEqual(['systemMessage']);
+    expect(stop['systemMessage']).toContain('Oort is not saving new turns: a newer Oort upgraded');
+    expect(stop['systemMessage']).toContain('run: oort update');
+    // Once: not at the session's next prompt, Stop or start.
+    expect(await run('UserPromptSubmit', 's-1')).not.toHaveProperty('systemMessage');
+    expect(await run('Stop', 's-1')).toEqual({});
+    expect(await run('SessionStart', 's-1', { source: 'resume' })).not.toHaveProperty(
+      'systemMessage',
+    );
+    const lines = fs
+      .readFileSync(path.join(s.oortHome, 'logs', 'hooks.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { event: string; counts: Record<string, number> });
+    const served = lines.filter((l) => /^(UserPromptSubmit|SessionStart)$/.test(l.event));
+    expect(served.map((l) => l.counts['daemon'])).toEqual([1, 1, 1]);
+
+    // A session that starts now hears it at its start, and not again from its Stop.
+    expect(await run('SessionStart', 's-2', { source: 'startup' })).toMatchObject({
+      systemMessage: stop['systemMessage'],
+    });
+    expect(await run('Stop', 's-2')).toEqual({});
+    // The store is readable again: the old failure is not repeated.
+    schema(SCHEMA_VERSION);
+    expect(await run('SessionStart', 's-3', { source: 'startup' })).not.toHaveProperty(
+      'systemMessage',
+    );
   });
 
   it('serve.socket-is-0600-in-a-private-directory-and-never-tcp', async () => {

@@ -26,14 +26,19 @@ import {
   writeTranscript,
   type TempHome,
 } from '../test/helpers.js';
+import { random } from '../test/random-transcript.js';
+import { fileOf, rowsOf } from '../test/rows.js';
 import {
   RECALL_TIMEOUT_MS,
+  STOP_MAX_BACKLOG,
   handleSessionStart,
   handleStop,
   handleUserPromptSubmit,
   runHook,
 } from './hooks.js';
-import { createHookLogger } from './log.js';
+import { importTranscripts } from './import.js';
+import { createHookLogger, errorCode } from './log.js';
+import { READ_LIMITS } from './transcript-file.js';
 import { TG } from '@oortmem/core/store-conformance';
 
 const PORT_MEMORY = makeMemory({
@@ -619,6 +624,71 @@ describe('Stop', () => {
     expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a1b');
   });
 
+  it("hook.stop-saves-the-reply-to-a-subagent's-report-alone (CON-236)", async () => {
+    const t = tempHome();
+    const r = rowsOf(t.cwd);
+    const transcript = writeTranscript(
+      path.join(t.root, 'p'),
+      t.cwd,
+      SESSION,
+      fileOf(r.typed('u1', 'Write the changelog.'), r.reply('a1', 'Written. Shall I release?')),
+    );
+    const deps = makeDeps(t);
+    const saved = () =>
+      queueLines(t.home).map((l) => {
+        const o = l['obs'] as { userText: string; assistantText: string };
+        return [o.userText, o.assistantText];
+      });
+    await handleStop(stopInput(t, transcript), deps);
+    // Claude Code ends each reply to a report with a Stop of its own.
+    for (const i of [2, 3]) {
+      fs.appendFileSync(
+        transcript,
+        fileOf(r.report(`p${i}`, 'done'), r.reply(`a${i}`, `Report ${i} is in. Shall I release?`)),
+      );
+      await handleStop(stopInput(t, transcript), deps);
+    }
+    expect(saved()).toEqual([
+      ['Write the changelog.', 'Written. Shall I release?'],
+      ['', 'Report 2 is in. Shall I release?'],
+      ['', 'Report 3 is in. Shall I release?'],
+    ]);
+    expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a3');
+    // The last Stop read from where the turn before it starts, not the whole session.
+    expect(readLog(t.home).at(-1)?.counts).toMatchObject({ incremental: 1, observations: 1 });
+  });
+
+  it('hook.stop-after-an-update-in-mid-session-saves-nothing-twice (CON-236)', async () => {
+    const t = tempHome();
+    const r = rowsOf(t.cwd);
+    const transcript = writeTranscript(
+      path.join(t.root, 'p'),
+      t.cwd,
+      SESSION,
+      fileOf(
+        r.typed('u1', 'Write the changelog.'),
+        r.reply('a1', 'Written.'),
+        r.report('p2', 'done'),
+        r.reply('a2', 'Report 2 is in.'),
+      ),
+    );
+    const deps = makeDeps(t);
+    // Where 0.12.0 was: it saved both replies as one turn, which starts at the prompt.
+    await deps.store.setCursor(TG, `claude-code:${SESSION}`, 'a2');
+    await deps.store.setCursor(
+      TG,
+      `claude-code-offset:${SESSION}`,
+      JSON.stringify({ cursor: 'a2', offset: 0 }),
+    );
+    await handleStop(stopInput(t, transcript), deps);
+    expect(queueLines(t.home)).toEqual([]);
+    fs.appendFileSync(transcript, fileOf(r.report('p3', 'done'), r.reply('a3', 'Report 3 is in.')));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(queueLines(t.home).map((l) => l['obs'])).toMatchObject([
+      { userText: '', assistantText: 'Report 3 is in.', turnRef: 'a3' },
+    ]);
+  });
+
   it('hook.stop-never-calls-adapters', async () => {
     const t = tempHome();
     const transcript = writeTranscript(path.join(t.root, 'p'), t.cwd);
@@ -634,8 +704,13 @@ describe('Stop', () => {
     expect(performance.now() - t0).toBeLessThan(2000);
     expect(out).toEqual({ stdout: '', exitCode: 0 });
     expect(deps.calls).toMatchObject({ embed: 0, gate: 0, reconcile: 0, write: 0 });
-    // The cursor and the transcript offset (CON-51): read both, write both.
-    expect(calls.sort()).toEqual(['getCursor', 'getCursor', 'setCursor', 'setCursor']);
+    // The cursor and the transcript offset (CON-51): read both, write both. After parsing, the
+    // cursor again (an import may have moved it) and the session's gaps (CON-214).
+    expect(calls.sort()).toEqual([
+      ...Array.from({ length: 4 }, () => 'getCursor'),
+      'setCursor',
+      'setCursor',
+    ]);
     expect(spawned).toBe(1);
   });
 
@@ -705,6 +780,96 @@ describe('Stop', () => {
     expect(refs).toEqual(Array.from({ length: 20 }, (_, i) => `a${i + 10}`));
     expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a29');
     expect(readLog(t.home)[0]?.counts).toMatchObject({ observations: 30, queued: 20, capped: 10 });
+  });
+
+  it('hook.stop-queues-the-whole-backlog-of-an-outage (CON-214)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 5);
+    await handleStop(stopInput(t, transcript), deps);
+    // Every Stop failed for 63 turns; then one works.
+    fs.appendFileSync(transcript, pairRows(t, 5, 63));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(refs(t)).toEqual(Array.from({ length: 68 }, (_, i) => `a${i}`));
+    expect(readLog(t.home)[1]?.counts).toMatchObject({ observations: 63, queued: 63 });
+    expect(readLog(t.home)[1]?.counts['capped']).toBeUndefined();
+  });
+
+  it('hook.stop-a-very-long-backlog-goes-on-at-the-next-stop (CON-214)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 1);
+    await handleStop(stopInput(t, transcript), deps);
+    fs.appendFileSync(transcript, pairRows(t, 1, 2 * STOP_MAX_BACKLOG + 30));
+    // Oldest first, and the cursor stays at the last one queued: none is lost, none comes twice.
+    for (const left of [STOP_MAX_BACKLOG + 30, 30, undefined]) {
+      await handleStop(stopInput(t, transcript), deps);
+      expect(readLog(t.home).at(-1)?.counts['backlog']).toBe(left);
+    }
+    expect(refs(t)).toEqual(Array.from({ length: 2 * STOP_MAX_BACKLOG + 31 }, (_, i) => `a${i}`));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(readLog(t.home).at(-1)?.outcome).toBe('nothing-new');
+  });
+
+  it('hook.stop-catches-up-with-its-newest-300-turns-and-leaves-older-ones-to-import (CON-214)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const gaps = async (): Promise<unknown> =>
+      JSON.parse((await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`)) ?? '[]');
+    // The first Stop leaves a gap of its own: a0..a9.
+    const transcript = manyPairs(t, 30);
+    await handleStop(stopInput(t, transcript), deps);
+    const at = (i: number): string => new Date(Date.UTC(2026, 9, 1, 12, 0, 0, i)).toISOString();
+    const left = [{ after: null, last: 'a9', from: at(0), to: at(9) }];
+    expect(await gaps()).toEqual(left);
+    // 350 missed turns: the oldest 50 are left, the other 300 queued over three Stops.
+    fs.appendFileSync(transcript, pairRows(t, 30, 350));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(readLog(t.home).at(-1)?.counts).toMatchObject({
+      observations: 350,
+      left: 50,
+      backlog: 200,
+      queued: 100,
+    });
+    for (let i = 0; i < 3; i++) await handleStop(stopInput(t, transcript), deps);
+    const both = [...left, { after: 'a29', last: 'a79', from: at(30), to: at(79) }];
+    expect(await gaps()).toEqual(both);
+    expect(refs(t)).toEqual([
+      ...Array.from({ length: 20 }, (_, i) => `a${10 + i}`),
+      ...Array.from({ length: 300 }, (_, i) => `a${80 + i}`),
+    ]);
+    // A Stop killed between the gap and the cursor: the next one does not count its turns twice.
+    await deps.store.setCursor(
+      TG,
+      `claude-code-gap:${SESSION}`,
+      JSON.stringify([...both, { after: 'a379', last: 'a380' }]),
+    );
+    fs.appendFileSync(transcript, pairRows(t, 380, 2));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(await gaps()).toEqual(both);
+    expect(refs(t).slice(-2)).toEqual(['a380', 'a381']);
+  });
+
+  it('hook.stop-goes-on-from-a-cursor-an-import-moved-while-it-read (CON-214)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 5);
+    await handleStop(stopInput(t, transcript), deps);
+    fs.appendFileSync(transcript, pairRows(t, 5, 6));
+    let reads = 0;
+    const store: typeof deps.store = {
+      ...deps.store,
+      getCursor: async (g, key) => {
+        // After the first read of the cursor, an import takes a5..a7.
+        const v = await deps.store.getCursor(g, key);
+        if (key === `claude-code:${SESSION}` && ++reads === 1)
+          await deps.store.setCursor(g, key, 'a7');
+        return v;
+      },
+    };
+    await handleStop(stopInput(t, transcript), { ...deps, store });
+    expect(refs(t).slice(5)).toEqual(['a8', 'a9', 'a10']);
+    expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a10');
   });
 
   it('hook.stop-cursor-not-found-takes-newest-20', async () => {
@@ -939,6 +1104,113 @@ describe('Stop', () => {
     const out = await handleStop(stopInput(t, path.join(t.root, 'nope.jsonl')), makeDeps(t));
     expect(out).toEqual({ stdout: '', exitCode: 0 });
     expect(readLog(t.home)[0]?.outcome).toBe('no-transcript');
+  });
+
+  it('hook.stop-a-transcript-that-is-there-but-cannot-be-read-is-a-failed-save (CON-230)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 3);
+    await handleStop(stopInput(t, transcript), deps);
+    fs.rmSync(transcript);
+    fs.mkdirSync(transcript);
+    const out = await handleStop(stopInput(t, transcript), deps);
+    expect(out).toEqual({ stdout: '', exitCode: 0 });
+    // Too long to read even its last turn in time.
+    fs.rmdirSync(transcript);
+    manyPairs(t, 9);
+    const readLimits = { ...READ_LIMITS, window: 1, ms: -1 };
+    await handleStop(stopInput(t, transcript), { ...deps, readLimits });
+    expect(
+      readLog(t.home)
+        .slice(1)
+        .map((l) => [l.outcome, l.error]),
+    ).toEqual([
+      ['transcript-unreadable', 'EISDIR'],
+      ['transcript-unreadable', 'TRANSCRIPT_TOO_SLOW'],
+    ]);
+    // Nothing moved: a later Stop takes the turns.
+    await handleStop(stopInput(t, transcript), deps);
+    expect(refs(t)).toEqual(Array.from({ length: 9 }, (_, i) => `a${i}`));
+  });
+
+  it('hook.stop-reads-again-when-an-import-moved-the-cursor-before-what-it-read (CON-230)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 60);
+    let reads = 0;
+    const store: typeof deps.store = {
+      ...deps.store,
+      getCursor: async (g, key) => {
+        const v = await deps.store.getCursor(g, key);
+        if (key === `claude-code:${SESSION}` && ++reads === 1)
+          await deps.store.setCursor(g, key, 'a9');
+        return v;
+      },
+    };
+    // Without a cursor the newest 20 are enough; from a9 on there are 50.
+    const readLimits = { ...READ_LIMITS, window: 1000, ms: 1e9 };
+    await handleStop(stopInput(t, transcript), { ...deps, store, readLimits });
+    expect(refs(t)).toEqual(Array.from({ length: 50 }, (_, i) => `a${10 + i}`));
+    expect(await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`)).toBeNull();
+  });
+
+  it(
+    'hook.stop-and-import-lose-no-turn-and-save-none-twice-however-little-is-read (CON-230)',
+    { timeout: 60_000 },
+    async () => {
+      let partial = 0;
+      for (let seed = 0; seed < 5; seed++) {
+        const rnd = random(seed);
+        const upTo = (n: number): number => 1 + Math.floor(rnd() * n);
+        const t = tempHome();
+        const deps = makeDeps(t);
+        const transcript = manyPairs(t, 1);
+        let n = 1;
+        for (let round = 0; round < 6; round++) {
+          const more = rnd() < 0.2 ? 280 + upTo(80) : upTo(40);
+          fs.appendFileSync(transcript, pairRows(t, n, more));
+          n += more;
+          const ms = rnd() < 0.5 ? -1 : 1e9;
+          const window = ms < 0 ? 2000 + upTo(60_000) : upTo(60_000);
+          await handleStop(stopInput(t, transcript), {
+            ...deps,
+            readLimits: { ...READ_LIMITS, window, ms },
+          });
+          const run = readLog(t.home).at(-1);
+          expect(run?.outcome).toBe('queued');
+          partial += run?.counts['partial'] ?? 0;
+          if (rnd() < 0.2 || round === 5) {
+            await importTranscripts(
+              { projectsDir: t.root, estimateOnly: false, includeUnresolved: true },
+              deps,
+            );
+          }
+        }
+        const saved = [...refs(t), ...deps.calls.written.map((o) => String(o.turnRef))];
+        expect(saved.length, `seed ${seed}`).toBe(n);
+        expect(new Set(saved), `seed ${seed}`).toEqual(
+          new Set(Array.from({ length: n }, (_, i) => `a${i}`)),
+        );
+      }
+      expect(partial).toBeGreaterThan(2);
+    },
+  );
+
+  it('hook.stop-a-long-transcript-costs-its-end-only-and-the-next-stop-what-is-new (CON-230)', async () => {
+    const t = tempHome();
+    const deps = makeDeps(t);
+    const transcript = manyPairs(t, 3000);
+    const size = fs.statSync(transcript).size;
+    const readLimits = { ...READ_LIMITS, chunk: 1000, window: 5000 };
+    await handleStop(stopInput(t, transcript), { ...deps, readLimits });
+    fs.appendFileSync(transcript, pairRows(t, 3000, 1));
+    await handleStop(stopInput(t, transcript), { ...deps, readLimits });
+    const [first, second] = readLog(t.home).map((l) => l.counts);
+    expect(first).toMatchObject({ queued: 20, partial: 1 });
+    expect(first?.['bytesRead']).toBeLessThan(size / 20);
+    expect(second).toMatchObject({ queued: 1, incremental: 1 });
+    expect(second?.['bytesRead']).toBeLessThan(2000);
+    expect(refs(t)).toEqual(Array.from({ length: 21 }, (_, i) => `a${2980 + i}`));
   });
 });
 
@@ -1210,5 +1482,22 @@ describe('hook log', () => {
     expect(line?.session).toBe('[invalid]');
     const raw = fs.readFileSync(path.join(t.home, 'logs', 'hooks.log'), 'utf8');
     expect(raw).not.toMatch(/auth service/);
+  });
+
+  it('log.an-error-is-its-code-or-class-never-its-message (CON-214)', () => {
+    const said = 'which port does the auth service use?';
+    const named = (name: string, more: object = {}): Error =>
+      Object.assign(new Error(said), { name }, more);
+    expect(errorCode(named('SqliteError', { code: 'SQLITE_CORRUPT_VTAB' }))).toBe(
+      'SQLITE_CORRUPT_VTAB',
+    );
+    expect(errorCode(named('OortCloudError', { code: 'x', kind: 'auth', status: 401 }))).toBe(
+      'OortCloudError:auth:401',
+    );
+    expect(errorCode(new TypeError(said))).toBe('TypeError');
+    // Text where a name or a code should be is left out.
+    expect(errorCode(named(said, { code: said, kind: said }))).toBe('unknown');
+    expect(errorCode(said)).toBe('unknown');
+    expect(errorCode(undefined)).toBe('unknown');
   });
 });

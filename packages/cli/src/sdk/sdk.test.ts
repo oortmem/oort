@@ -3,11 +3,14 @@ import * as path from 'node:path';
 import * as util from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
+  DECIDE_VENDORS,
   MissingCredentialError,
   JudgmentInputError,
   ScopeDeniedError,
   setAgentStar,
 } from '@oortmem/core';
+import { DecideError, type DecideErrorKind } from '@oortmem/decide-jev';
+import { StoreNewerError } from '@oortmem/store-sqlite';
 import { tmpdir } from '../../test/helpers.js';
 import { FAKE_DIMENSION, fakeAdapters } from '../../test/helpers/sdk-fakes.js';
 import { OortCloudError } from '../cloud.js';
@@ -317,6 +320,8 @@ describe('options are checked strictly (§4.1)', () => {
 });
 
 describe('toOortError (§5): every source maps to its code and reason', () => {
+  const drexFailure = (kind: DecideErrorKind, status?: number): DecideError =>
+    new DecideError(kind, status, undefined, { vendor: DECIDE_VENDORS.drex, fix: 'What to do.' });
   const cases: [unknown, string, string | undefined][] = [
     [new OortCloudError('unauthorized', 401), 'needs-login', 'key-rejected'],
     [new OortCloudError('payment-required', 402), 'refused', 'payment-required'],
@@ -372,6 +377,7 @@ describe('toOortError (§5): every source maps to its code and reason', () => {
       'refused',
       'migration-required',
     ],
+    [new StoreNewerError('/x/oort.sqlite', 99), 'refused', 'store-newer'],
     [Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }), 'internal', 'store-busy'],
     [
       Object.assign(new Error('x'), { name: 'EmbedderMismatchError' }),
@@ -386,6 +392,16 @@ describe('toOortError (§5): every source maps to its code and reason', () => {
     [new Refusal('No such memory.', { code: 'not-found' }), 'not-found', undefined],
     [Object.assign(new TypeError('fetch failed')), 'network', 'unreachable'],
     [new Error('boom'), 'internal', undefined],
+    [drexFailure('auth', 401), 'needs-key', 'key-rejected'],
+    [drexFailure('no-credit', 402), 'refused', 'payment-required'],
+    [drexFailure('rate-limit', 429), 'refused', 'rate-limit'],
+    [drexFailure('server', 503), 'network', 'busy'],
+    [drexFailure('network'), 'network', 'unreachable'],
+    [drexFailure('timeout'), 'network', 'timeout'],
+    [drexFailure('bad-response', 422), 'internal', undefined],
+    // Jev's stay as they were.
+    [new DecideError('auth', 401), 'internal', undefined],
+    [new DecideError('timeout'), 'internal', undefined],
   ];
   it.each(cases)('%s', (e, code, reason) => {
     const m = toOortError(e);
@@ -395,6 +411,16 @@ describe('toOortError (§5): every source maps to its code and reason', () => {
     expect(m.retryable).toBe(
       code === 'network' || reason === 'store-busy' || reason === 'rate-limit',
     );
+  });
+
+  it('says whose key Drex did not accept, and what to do (CON-216)', () => {
+    expect(toOortError(drexFailure('auth', 401))).toMatchObject({
+      message: 'Drex decision call failed (auth, HTTP 401). What to do.',
+      fix: 'oort keys set nace',
+      role: 'decide',
+      envVar: 'NACE_API_KEY',
+      status: 401,
+    });
   });
 
   it('drops the CLI-only fixes', () => {

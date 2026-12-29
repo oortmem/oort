@@ -5,13 +5,14 @@
 
 ## Provider keys
 
-Oort reads three provider keys. For each, an environment variable wins when it
+Oort needs a key for each of three jobs: embed and rerank, decide, and write. For each key, an environment variable wins when it
 is set and non-empty; otherwise Oort reads the macOS Keychain.
 
 | Provider    | Environment variable | Keychain item      | Used for              |
 | ----------- | -------------------- | ------------------ | --------------------- |
 | `voyage`    | `VOYAGE_API_KEY`     | `oort.voyage`      | embed and rerank      |
-| `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide                |
+| `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide, with Jev      |
+| `nace`      | `NACE_API_KEY`       | `oort.nace`        | decide, if you [chose Drex](cli.md#who-decides-jev-or-drex) |
 | `anthropic` | `ANTHROPIC_API_KEY`  | `oort.anthropic`   | write                 |
 
 The Keychain is the recommended place (macOS only for now; Linux and Windows
@@ -54,6 +55,59 @@ instead of `~/.oort/oort.sqlite`. Nothing else changes for Claude Code:
 
 See `docs/cli.md` for `oort cloud import`, which uploads the memories you already have.
 
+## When memory is off
+
+A hook never blocks Claude Code: whatever goes wrong, it exits 0. So that an outage does not go
+unnoticed, you get one line in the session (`systemMessage`: Claude Code shows it to you and keeps
+it out of the model's context). SessionStart shows it. When it starts during a session, the next
+prompt that fails or the next Stop shows it. Each session is told once. Only when memory is off
+altogether does a session you resume say so again. A session whose own transcript cannot be read
+hears that as well.
+
+`oort serve` can go on answering prompts from the store it has open while saving fails. An open
+session then hears from its Stop hook that Oort is not saving new turns, and a new one at its start.
+One failed Stop is enough when the store itself confirms the cause. The line from a Stop does not
+make Claude continue.
+
+| What happened | The line says to run |
+| --- | --- |
+| A newer Oort upgraded your memory store, and the Oort your hooks run cannot read it | `oort update` |
+| The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
+| The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
+| The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, your Nace.AI key or account when it refuses one of them and [Drex decides](cli.md#who-decides-jev-or-drex), else `oort doctor` |
+| The transcript of one session could not be read at its last three saves, whatever other sessions do. Only that session says so, and `oort doctor` names it | `oort import claude-code` when it takes too long to read (`TRANSCRIPT_TOO_SLOW`), else `oort doctor`. The import does not work with Oort Cloud: there a new session is saved as usual, and the turns of this one stay in its transcript |
+
+Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
+`outcome`, such as `degraded:store-newer` with both schema versions in `counts`, and `error`, a code
+or class name. It never holds an error's message. A Stop that cannot read its session's transcript
+has the outcome `transcript-unreadable`. `no-transcript` is no failure: the session keeps none.
+
+**Turns from while memory was off.** They are still in Claude Code's own transcripts:
+
+- A session you continue catches up by itself, with at most its newest 300 missed turns: saving
+  costs model calls. Its Stops queue them oldest first, up to 100 per Stop.
+- A session Oort has never saved from (one that began while memory was off) queues only its newest
+  20 turns at its first Stop.
+- `oort import claude-code --since <age>` saves the older turns both leave, after an estimate and a
+  question. It skips turns that are saved or queued already. `oort update` counts the missed turns
+  and prints this command with the right age. The import does not work in Oort Cloud mode, so there
+  the older turns stay in the transcripts. The estimate names each transcript it could not read, and
+  why.
+- Oort 0.11.0 and older kept no record of the turns a Stop left, so the import skips those.
+
+You can go on working while an import runs. When a session's Stop hook runs meanwhile, the import
+leaves that session's other turns to the hook, says how many, and nothing is saved twice. Run only
+one import at a time: two at once can save the same turns twice.
+
+The import stops before it saves anything when your hooks run Oort 0.11.0 or older, because turns of
+an open session could then be lost, and names the command that updates them. It does the same when it
+cannot read which version they run, for example from a hook command you wrote yourself.
+`--estimate-only` still works. It looks at the hooks in your
+user settings and at the Oort plugin, not at hooks in a project's own `.claude/settings.json`.
+
+Claude Code deletes transcripts after 30 days unless you change its `cleanupPeriodDays`, so import
+soon after a long outage.
+
 ## When Oort injects nothing
 
 Recall abstains when nothing stored answers the prompt. The hook then injects nothing, and the
@@ -84,7 +138,7 @@ With a labelled eval file for your own store it also suggests `minDenseScore`:
 ## Hook latency
 
 The `UserPromptSubmit` hook loads only the embed and rerank adapters, so it reads one key and
-imports no TypeSafe or Anthropic SDK. Full recall gets 1.5 s before the hook falls back to
+loads no decision or writer adapter. Full recall gets 1.5 s before the hook falls back to
 lexical-only recall. Each hook log line records `wireMs` (config, store and keys) and the recall
 stages (`embedMs`, `lexicalMs`, `denseMs`, `hydrateMs`, `fuseMs`, `rerankMs`), as numbers only, and
 counts `embedSkipped` and `rerankSkipped` when recall saved a round trip.
@@ -92,9 +146,13 @@ counts `embedSkipped` and `rerankSkipped` when recall saved a round trip.
 `oort hook <event>` loads only the hook command and the wiring, not the rest of the CLI. The
 `Stop` hook reads the transcript from where the previous `Stop` left off: it re-reads the last
 pair it processed (to find its cursor) and whatever came after, so its cost per turn does not grow
-with the session. Its log line counts `bytesRead`, and `incremental` when it read from a saved
-offset. When the file was truncated or rewritten under that offset, it reads the whole transcript
-once and counts `offsetStale`. `SessionStart` makes two store queries (hot, then pinned), however
+with the session. Without that place (the first `Stop` of a session, or after an import), or when
+the file was truncated or rewritten under it (counted as `offsetStale`), it reads the transcript
+from the end back, until it has the turns it saves. A transcript can be of any size. After 2
+seconds it saves the turns it has read and leaves the older ones to `oort import claude-code`. It
+leaves out a single row of over 32 MB, such as one very long tool result; an import reads it. Its
+log line counts `bytesRead`, `incremental` when it read from a saved offset, and `partial` when it
+left turns unread. `SessionStart` makes two store queries (hot, then pinned), however
 many memories there are.
 
 `oort serve` removes most of what is left, the start-up each hook pays: with it running, `UserPromptSubmit` and `SessionStart` send their
@@ -250,6 +308,56 @@ Open findings:
   superseding unrelated facts. Addressed by CON-56 (below); re-measure with the
   same re-run.
 
+## Whose words count (CON-236)
+
+Claude also replies when you said nothing: a subagent sends its report, or a background task ends.
+Each such reply is a turn of its own, with your side of it empty. It is not added to the turn before
+it. Skill texts, compaction summaries and other rows that Claude Code adds by itself do not start or
+split a turn.
+
+The same goes for every message that Claude Code marks as sent by somebody else than `human`: `peer`
+(another agent or session), `channel`, `task-notification` (also a scheduled prompt), `coordinator`,
+`observer`, `auto-continuation` and the like. So a message that you send yourself through a channel,
+such as Telegram, is not counted as yours. A message without a sender, or with the sender
+`unclassified`, is.
+
+Your side of a turn holds what you typed and what you answered when Claude asked with its question
+tool (`AskUserQuestion`), by choosing or in your own words. It does not hold slash commands, what you
+write after them, or `!` commands. What any other tool returns is never yours, also when its text
+says that you approved something.
+
+Oort reads an answer from the data that Claude Code keeps beside the tool's result, as its published
+types describe it, never from the text. Your answer comes first, then the question, marked as
+Claude's. The question loses its quote marks, and so does a choice that you pick. A question has no
+answer from you when that data says that it was skipped or closed, that it timed out, or that a rule
+or a hook decided, and also when it does not say who decided. Claude Code versions that do not record
+that lose the answers you give through the question tool, and the question can be saved as open: say
+it in a message when it should be remembered. One answer can count as yours that is not: a program
+that runs Claude Code through the Agent SDK can answer in your place without saying so.
+
+The writer is told what follows from that:
+
+- Only your side of the turn can be saved as your request, decision, approval or preference. When it
+  is empty, the prompt says so, and a memory typed `preference` is saved as `semantic`.
+- A question, plan or suggestion of the assistant is saved as the assistant's, if at all.
+- A question you have not answered can be saved as open, with its date. Your answer, also in a later
+  turn, is saved as your decision.
+
+The writer does not see what is already saved. Whether your answer replaces the open question is up
+to the decision model, as with any other memory.
+
+The writer and the decision model can be wrong, and so can a memory. `oort inspect` lists what is
+saved, and `oort forget <id>` deletes a memory.
+
+Two of your decisions are not seen: approving or rejecting a plan in plan mode, and answering a
+permission prompt. Claude Code's record of them does not always tell a person's answer from a rule's
+or a host program's, so Oort leaves them out. Say it in a message when it should be remembered.
+
+Oort 0.12.0 and older added the reply to a subagent's report to the turn before it, and did not tell
+the writer that your side was empty. Updating in the middle of a session saves no turn twice.
+Memories that are already saved do not change. Claude Code versions that do not record who sent a
+report leave Oort no way to see it: its reply is then still added to the turn before.
+
 ## One turn, several memories (CON-56)
 
 The writer splits a turn into 1 to `writer.maxMemoriesPerObservation` memories
@@ -263,8 +371,8 @@ Each memory is then handled on its own:
    embedding of its own text, not the whole turn's.
 2. Related memories are looked up per memory, all before anything from the
    turn is stored, so two facts from one turn never replace each other.
-3. Jev judges each memory against its own related memories. Through the Jev
-   adapter this is one call for the whole turn (`reconcileMany`), split only if
+3. The decision model (Jev or Drex) judges each memory against its own related
+   memories. This is one call for the whole turn (`reconcileMany`), split only if
    the request would pass the relay's size limit.
 4. A memory whose related memories are all unrelated is added as new. A prior
    memory is ended by at most one memory of the turn.
@@ -279,19 +387,36 @@ per memory, not per turn. `oort observe` lists them under `memories`.
 
 ## Facts that change over time (CON-34, CON-49)
 
-Jev answers one question per related memory, as before, now with six choices: unrelated,
+The decision model answers one question per related memory, as before, now with six choices: unrelated,
 reinforce, refine (same fact, more detail), supersede (the situation changed), correct (the old
 fact was never right) and add. The call count does not change: one reconcile call per turn
 (`reconcileMany` on the split path), and the gate gains one question (`volatile`).
 
-| Jev's choice | What happens to the old memory | Outcome |
+| The model's choice | What happens to the old memory | Outcome |
 | --- | --- | --- |
 | refine | Rewritten in place; its earlier text is kept in its decisions (`refine` / `previous-text`). | `updated` |
 | supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |
 | correct | Retracted: `expiredAt` (now) and `endReason: corrected`. The correction takes its valid interval. | `corrected` |
 
-A turn can still arrive late (an import, a queued drain): an older fact closes itself in front of
-the newer one instead of ending it.
+A turn can still arrive late (an import, a save tried again, a queued drain). A memory keeps the
+text of the newest turn, by when each turn was said:
+
+- An older turn that changed the fact is kept as history, in front of the newer one. It is written
+  without the newer one. When older turns are saved in the order they were said, as an import does,
+  each version ends where the next one starts.
+- An older turn that refines or corrects the memory leaves it as it is. What the turn said goes in
+  the memory's decisions (`late-text`, under `refine` or `correct`): the last 8, with
+  `late-dropped` counting the rest. The outcome is `skipped`, with the reason `late`. If other
+  writes keep changing the memory meanwhile, the save fails: the hooks' queue tries the turn up to three times, and
+  an import tries it again each time you run it.
+
+When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
+already says it. It is never later than the save, so a clock that runs ahead does not hold back the
+turns after it. Turns said at the same time apply in the order they are saved, and a turn with no
+usable time counts as said when it is saved. A memory from an earlier version of Oort has no such
+decision. If it was refined or corrected, its text stated its dates, a forget rewrote it, or it was
+imported without its decisions, its last change stands in. A turn said before that change is then
+kept in the decisions and not applied.
 
 Dates are resolved in code, never by the writer model. "Until Friday", "starting next week" and
 "since last Monday" in a written fact set its `validFrom` and `validTo`, read against the turn's

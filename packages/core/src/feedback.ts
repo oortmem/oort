@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Embedder, FeedbackWrite, MemoryStore } from './adapters.js';
 import { addressOf, addressed, type Address, type Author } from './address.js';
 import { INVISIBLE_SOURCE } from './display.js';
+import { fullMemory } from './full-memory.js';
 import { GrantError, grantReads, grantWrites, type Grant } from './grant.js';
 import {
   confirmedLabel,
@@ -789,12 +790,6 @@ async function guarded(
 function closeAt(m: Pick<Memory, 'validFrom' | 'validTo'>, at: Date): string {
   if (m.validTo !== null && Date.parse(m.validTo) <= at.getTime()) return m.validTo;
   return new Date(Math.max(at.getTime(), Date.parse(m.validFrom))).toISOString();
-}
-
-/** The full memory as stored: its cold copy when cold (the main row has no embedding). */
-async function fullMemory(store: MemoryStore, grant: Grant, m: Memory): Promise<Memory> {
-  if (m.tier !== 'cold') return m;
-  return (await store.coldGet(grant, m.id)) ?? m;
 }
 
 /** How often a memory change is tried again when the memory changed under it (an access). */

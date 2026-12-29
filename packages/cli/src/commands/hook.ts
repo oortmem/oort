@@ -1,7 +1,14 @@
-import { HOOK_TIMEOUTS, createHookLogger, runHook, type HookEvent } from '@oortmem/claude-code';
+import {
+  HOOK_TIMEOUTS,
+  createHookLogger,
+  errorCode,
+  runHook,
+  type HookEvent,
+} from '@oortmem/claude-code';
 import { VERSION, resolveHome, type MemoryStore } from '@oortmem/core';
-import { StoreMigrationRequiredError } from '@oortmem/store-sqlite';
+import { StoreMigrationRequiredError, StoreNewerError } from '@oortmem/store-sqlite';
 import { cloudRemote } from '../cloud-remote.js';
+import { failureNotice, inputSession, type WireFailure } from '../hook-notice.js';
 import { LOCAL_PROVIDER } from '../local-models.js';
 import { HOOK_STDIN_CAP_MS, type Env } from '../io.js';
 import { timingLine } from '../timing-line.js';
@@ -144,14 +151,20 @@ export function promptRecallConfig<
  * Runs `event` on an engine already wired for it, as the in-process hook and `oort serve` both
  * do: the same handlers, the same injection format and scrubbing. Resolves the hook's stdout,
  * empty when the store was locked (the log then records `degraded:busy`), or `skipped` when a Star
- * agent in cloud mode must not save. Never throws for a handler's failure (runHook swallows it).
+ * agent in cloud mode must not save. Never throws for a handler's failure (runHook swallows it):
+ * `failed` then says so, and so it does when the store was locked or Oort Cloud did not answer.
  */
 export async function runWiredHook(
   event: HookEvent,
   stdin: string,
   w: Wired,
   opts: WiredHookOptions,
-): Promise<{ stdout: string; skipped?: true; timings?: Record<string, number> }> {
+): Promise<{
+  stdout: string;
+  skipped?: true;
+  failed?: true;
+  timings?: Record<string, number>;
+}> {
   const logEntry = (outcome: string, degraded?: string[]): void =>
     w.harnessLog.write({
       event,
@@ -206,6 +219,7 @@ export async function runWiredHook(
   let busy = false;
   // The event's own timings as its log line records them (numbers only), for OORT_HOOK_TIMING.
   let timings: Record<string, number> | undefined;
+  let failed = false as boolean;
   // The scope is left out: each handler derives it from the session's cwd.
   const out = await runHook(event, stdin, {
     ...rest,
@@ -219,7 +233,10 @@ export async function runWiredHook(
     log: {
       write: (e) => {
         const t = { ...e.timings, wireMs: opts.wireMs };
-        if (e.event === event) timings = t;
+        if (e.event === event) {
+          timings = t;
+          failed = e.outcome === 'error' || (e.degraded ?? []).some((d) => d.startsWith('cloud-'));
+        }
         harnessLog.write({
           ...e,
           timings: t,
@@ -247,9 +264,13 @@ export async function runWiredHook(
   if (busy) {
     // The store was locked: whatever the handler made of it, inject nothing.
     logEntry('degraded:busy', ['busy']);
-    return { stdout: '', ...(timings !== undefined && { timings }) };
+    return { stdout: '', failed: true, ...(timings !== undefined && { timings }) };
   }
-  return { stdout: out.stdout, ...(timings !== undefined && { timings }) };
+  return {
+    stdout: out.stdout,
+    ...(failed && { failed }),
+    ...(timings !== undefined && { timings }),
+  };
 }
 
 export interface HookRunOptions {
@@ -268,7 +289,8 @@ export interface HookRunOptions {
  * the hook log and swallowed. A store locked by another writer (a drain) makes
  * the open or a write fail after 250 ms: stdout is then empty and the log
  * records `degraded:busy`. A deadline exits 0 with empty stdout should
- * anything hang.
+ * anything hang. When memory cannot be opened, or keeps failing, SessionStart,
+ * Stop and the next prompt tell the person so (`failureNotice`).
  */
 export async function hookCommand(
   event: string,
@@ -299,12 +321,20 @@ export async function hookCommand(
   const spent = opts.startedAt === undefined ? 0 : performance.now() - opts.startedAt;
   const deadline =
     budget > 0
-      ? setTimeout(() => exit(''), Math.max(0, budget * 1000 - DEADLINE_MARGIN_MS - spent))
+      ? setTimeout(
+          () => {
+            log(ctx, undefined, event, 'deadline', { session: inputSession(input) });
+            exit('');
+          },
+          Math.max(0, budget * 1000 - DEADLINE_MARGIN_MS - spent),
+        )
       : undefined;
   deadline?.unref();
 
   let w: Wired | undefined;
   let stdout = '';
+  let failure: WireFailure | undefined;
+  let failed = false;
   try {
     if (!isEvent(event)) {
       io.err(
@@ -329,6 +359,7 @@ export async function hookCommand(
         spawnDrain: (home) => io.spawnDrain(home),
       });
       stdout = out.stdout;
+      failed = out.failed === true;
       if (io.env['OORT_HOOK_TIMING'] === '1' && out.timings !== undefined) {
         io.err(timingLine('process', out.timings));
       }
@@ -336,14 +367,41 @@ export async function hookCommand(
       if (event === 'drain') await w.close();
     }
   } catch (e) {
+    failed = true;
+    const session = inputSession(input);
     if (isBusy(e)) {
       stdout = '';
-      log(ctx, w, event, 'degraded:busy', ['busy']);
+      log(ctx, w, event, 'degraded:busy', { session, degraded: ['busy'] });
     } else if (e instanceof StoreMigrationRequiredError) {
       // Fail open: no recall and no save this turn, the prompt goes on; any oort command migrates.
       if (event !== 'drain') io.err(MIGRATION_PENDING_NOTE);
-      log(ctx, w, event, 'degraded:migration-pending', ['migration-pending']);
-    } else log(ctx, w, event, 'cli-error');
+      failure = { reason: 'migration-pending' };
+      log(ctx, w, event, 'degraded:migration-pending', {
+        session,
+        degraded: ['migration-pending'],
+      });
+    } else if (e instanceof StoreNewerError) {
+      // No command of this Oort can read the store: only an update brings memory back.
+      failure = { reason: 'store-newer' };
+      log(ctx, w, event, 'degraded:store-newer', {
+        session,
+        degraded: ['store-newer'],
+        counts: { storeSchema: e.found, supportedSchema: e.supported },
+      });
+    } else {
+      const error = errorCode(e);
+      failure = { reason: 'error', code: error };
+      log(ctx, w, event, 'cli-error', { session, error });
+    }
+  }
+  if (event === 'SessionStart' || event === 'Stop' || (event === 'UserPromptSubmit' && failed)) {
+    stdout = await failureNotice(stdout, {
+      event,
+      stdin: input,
+      home: resolveHome(io.env),
+      current: VERSION,
+      failure,
+    });
   }
   exit(stdout);
 }
@@ -353,18 +411,24 @@ function log(
   w: Wired | undefined,
   event: string,
   outcome: string,
-  degraded?: string[],
+  more: {
+    session?: string | undefined;
+    counts?: Record<string, number>;
+    degraded?: string[];
+    error?: string;
+  } = {},
 ): void {
   try {
     const logger = w?.harnessLog ?? createHookLogger(resolveHome(ctx.io.env));
+    const { session, ...fields } = more;
     logger.write({
       event,
-      session: null,
+      session: session ?? null,
       project: null,
       outcome,
       counts: {},
       timings: {},
-      ...(degraded !== undefined && { degraded }),
+      ...fields,
     });
   } catch {
     // Logging is best effort; the session must go on.

@@ -31,6 +31,8 @@ import {
   sqliteSchemaVersion,
   sqliteVectorIndex,
   StoreMigrationRequiredError,
+  StoreNewerError,
+  vacuumSqliteStore,
   WRITER_GUARD,
   type SqliteStoreOptions,
 } from './index.js';
@@ -405,16 +407,53 @@ describe('schema migration 5 to 6', () => {
 
   it('migrate.newer-schema-is-refused-unchanged', async () => {
     const s = copy4();
+    const migrated: number[] = [];
+    const onMigrated = (from: number): void => void migrated.push(from);
+    await (await openSqliteStore(optsFor(s, { onMigrated }))).close();
+    // Told once, by the open that migrated it.
+    await (await openSqliteStore(optsFor(s, { onMigrated }))).close();
+    expect(migrated).toEqual([4]);
+    const found = SCHEMA_VERSION + 1;
+    const db = raw(s.dbPath);
+    db.function(WRITER_GUARD, () => 1);
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(found));
+    db.close();
+    const before = hashFile(s.dbPath);
+    const newer = {
+      name: 'StoreNewerError',
+      found,
+      supported: SCHEMA_VERSION,
+      message: expect.stringMatching(
+        new RegExp(
+          `schema version ${found} is not supported \\(expected ${SCHEMA_VERSION}\\).*\`oort update\``,
+        ),
+      ) as string,
+    };
+    await expect(openSqliteStore(optsFor(s, { vectorIndex: 'binary' }))).rejects.toMatchObject(
+      newer,
+    );
+    await expect(openSqliteStore(optsFor(s, { migrate: false }))).rejects.toMatchObject(newer);
+    expect(() => vacuumSqliteStore({ path: s.dbPath })).toThrow(StoreNewerError);
+    expect(hashFile(s.dbPath)).toBe(before);
+  });
+
+  it('migrate.newer-schema-is-named-while-another-process-writes', async () => {
+    const s = copy4();
     await (await openSqliteStore(optsFor(s))).close();
     const db = raw(s.dbPath);
     db.function(WRITER_GUARD, () => 1);
-    db.prepare("UPDATE meta SET value = '11' WHERE key = 'schema_version'").run();
-    db.close();
-    const before = hashFile(s.dbPath);
-    await expect(openSqliteStore(optsFor(s, { vectorIndex: 'binary' }))).rejects.toThrow(
-      /schema version 11 is not supported \(expected 10\)/,
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(
+      String(SCHEMA_VERSION + 1),
     );
-    expect(hashFile(s.dbPath)).toBe(before);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      await expect(
+        openSqliteStore(optsFor(s, { migrate: false, busyTimeoutMs: 20 })),
+      ).rejects.toBeInstanceOf(StoreNewerError);
+    } finally {
+      db.exec('ROLLBACK');
+      db.close();
+    }
   });
 
   it('migrate.writers-that-predate-v6-fail-loudly', async () => {

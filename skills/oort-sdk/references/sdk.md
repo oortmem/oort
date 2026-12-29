@@ -6,7 +6,7 @@ async (local mode opens SQLite and reads key sources) and never makes a network 
 ## Modes
 
 - **`local`** runs the engine in your process on a SQLite store in `home`. Model calls use your
-  own Voyage, TypeSafe and Anthropic keys, or the Oort key through the Oort Pro relay.
+  own Voyage, TypeSafe (or Nace.AI) and Anthropic keys, or the Oort key through the Oort Pro relay.
 - **`cloud`** calls Oort Cloud over HTTPS with the Oort key (`OORT_API_KEY`). It writes nothing
   to disk and loads no native module. Without a usable key it throws `OortNeedsLoginError`.
 - **`auto`** (the default) uses the store `oort setup` chose on this machine
@@ -55,11 +55,24 @@ Every option object is checked strictly: an unknown key, or an option the mode d
 **Keys.** Each model role (embed, rerank, decide, write) uses the first key found: `keys.<vendor>`,
 then `VOYAGE_API_KEY`, `TYPESAFE_API_KEY` or `ANTHROPIC_API_KEY`, then the Keychain (or
 `credentials.json` where there is no Keychain), then the Oort key through the Oort Pro relay
-(metered). With none, recall degrades to keyword search (warning `lexical-only`) and a write
-throws `OortNeedsKeyError`. A local model (`oort models pull`, or
-`config: { embed: { provider: 'local' } }`) is a config choice, never a fallback. Cloud mode
+(metered). With none, recall degrades to keyword search (warning `lexical-only`) and a write throws
+`OortNeedsKeyError`. A local model (`oort models pull`, or `config: { embed: { provider: 'local' } }`)
+is a config choice, never a fallback. Cloud mode
 needs only the Oort key. Passing `keys` with a `keySources` that leaves out `'explicit'` is a
 usage error.
+
+**Jev or Drex** (newer than 0.12.0). TypeSafe's Jev decides what is saved unless you choose Nace.AI's
+Drex: pass `keys.nace` without `keys.typesafe`, or set `decide.provider: 'drex'` in `config` or in
+the home config. A provider named in `config` outranks `keys.nace`, which outranks the home config. A
+Nace.AI key in the environment or the Keychain is used once Drex is chosen, and never chooses it.
+
+The choice is also which company receives the text. Nace.AI says, in its
+[privacy policy](https://www.nace.ai/policies/privacy-policy) and
+[data processing addendum](https://www.nace.ai/policies/data-processing-addendum) (dated November 6,
+2026, read on December 28, 2026), that it processes data in the United States and other countries
+where its service providers operate, that in Standard mode it keeps the text of decision requests for
+30 days, only to screen for misuse, and that Zero Retention is available. Read those pages before you
+tell your users where their text goes.
 
 ## Methods
 
@@ -251,7 +264,7 @@ missed. `rabitq` (0.10.0 or newer, opt-in) builds a RaBitQ index instead: 1-bit 
 only the memories that can still reach the top k are rescored (at most 10 × k); a native engine on
 macOS arm64 and Linux x64/arm64, TypeScript elsewhere, same results. `recall.adaptiveStop`: `rule` (default) leaves cold (archived) matches out, unread, when
 the top hot or warm memory holds every informative query word and no cold match comes close;
-`decide` asks the decision model instead (one TypeSafe call per `full` recall with cold matches);
+`decide` asks the decision model instead (one decision call per `full` recall with cold matches);
 `off` always returns them. A repository's `oort.config.json` cannot set either (nor
 `recall.sufficientAt`); `config` in code or the home config can. Python local mode reads them
 from `~/.oort/config.json`.

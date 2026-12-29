@@ -1,5 +1,11 @@
 export type { HookDeps, RemoteMemory } from './deps.js';
-export { createHookLogger, HOOK_LOG_MAX_BYTES, type HookLogEntry, type HookLogger } from './log.js';
+export {
+  createHookLogger,
+  errorCode,
+  HOOK_LOG_MAX_BYTES,
+  type HookLogEntry,
+  type HookLogger,
+} from './log.js';
 export {
   HARNESS_TAGS,
   OORT_MEMORY_TAG,
@@ -19,6 +25,7 @@ export {
   handleUserPromptSubmit,
   RECALL_TIMEOUT_MS,
   runHook,
+  STOP_MAX_CATCH_UP,
   STOP_MAX_OBSERVATIONS,
   type HookEvent,
   type HookOutput,
@@ -35,6 +42,7 @@ export {
   HOOK_TIMEOUTS,
   hookStatus,
   installHooks,
+  isOortHook,
   uninstallHooks,
   type HookEventStatus,
 } from './install.js';

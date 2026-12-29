@@ -1,4 +1,3 @@
-import * as fs from 'node:fs';
 import { scrub, type Observation } from '@oortmem/core';
 
 /**
@@ -16,6 +15,8 @@ export interface Turn {
   role: 'user' | 'assistant';
   text: string;
   toolSummaries: string[];
+  /** What the user answered to the questions this assistant turn asked (`answerOf`). */
+  answers?: string[];
   /** The last row's timestamp. */
   timestamp: string;
   sessionId: string;
@@ -178,6 +179,8 @@ type Row = Record<string, unknown>;
 type Block = Record<string, unknown>;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const objectOf = (v: unknown): Row | undefined =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Row) : undefined;
 
 function blocksOf(content: unknown): Block[] | string | undefined {
   if (typeof content === 'string') return content;
@@ -246,7 +249,117 @@ function toolResultSummary(b: Block): string {
   return `result: ${scrubThenCut(resultText(b['content']), TOOL_RESULT_CHARS)}`;
 }
 
-/** A row that is conversation: a user or assistant message on the main chain, not injected. */
+/**
+ * Whether a user row is a message from somebody else. Claude Code names the sender in `origin`,
+ * which it does not for a caveat, a skill body or a summary. Its kinds (`SDKMessageOrigin` in the
+ * Agent SDK's types) are `human`, `peer` (a subagent or another session), `channel`,
+ * `task-notification` (also a scheduled prompt or an outside event), `coordinator`, `observer`,
+ * `observer-activity`, `auto-continuation` and `unclassified`. The user did not say these, and what
+ * Claude says next answers them. A kind that is new counts as somebody else.
+ *
+ * A plain row that is `unclassified` or has no `origin` counts as the user's. If it did not, a
+ * client that is older or unusual would save no words of the user at all. An injected row without
+ * `origin`, such as a report in older versions, is skipped like the other injected rows.
+ */
+function isFromOthers(row: Row): boolean {
+  const kind = objectOf(row['origin'])?.['kind'];
+  if (row['type'] !== 'user' || typeof kind !== 'string' || kind === 'human') return false;
+  return row['isMeta'] === true || kind !== 'unclassified';
+}
+
+/** Claude Code's own question tool. An MCP tool cannot take the name: it is `mcp__<server>__<tool>`. */
+const QUESTION_TOOL = 'AskUserQuestion';
+const QUESTION_CHARS = 500;
+
+/**
+ * The id of a call that asks the user something. A call that brings `answers` or notes along does
+ * not count: those are the model's.
+ */
+function askId(b: Block): string | undefined {
+  const input = objectOf(b['input']);
+  if (b['name'] !== QUESTION_TOOL || input === undefined) return undefined;
+  return 'answers' in input || 'annotations' in input ? undefined : str(b['id']);
+}
+
+/** A letter or digit. Not `ʼ` and `ꞌ`, which are quote marks here: of two in a row, one would stay. */
+const LETTER = String.raw`(?![Ꞌꞌ])[\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{N}]`;
+const EMOJI = String.raw`[\p{Extended_Pictographic}\p{Emoji_Modifier}]`;
+/** An apostrophe inside a word, and a joiner inside a word (Persian, Indic scripts) or an emoji. */
+const IN_A_WORD =
+  String.raw`['’ʻʼ׳״](?<=${LETTER}\p{M}*.)(?=${LETTER})|` +
+  String.raw`[\u200c\u200d](?<=(?:${LETTER}|${EMOJI})\p{M}*.)(?=${LETTER}|\p{M}|${EMOJI})`;
+/** Quote marks and brackets of every script but `()[]{}`, and characters that cannot be seen. */
+const MARKS = new RegExp(
+  String.raw`(?!${IN_A_WORD})(?:[\p{Quotation_Mark}\p{Pi}\p{Pf}´′-‷ʹ-ʽˮ˝Ꞌꞌ׳״〃❛-❠🙶🙷\p{Cc}\p{Cf}]|` +
+    String.raw`(?![()[\]{}（）［］｛｝])[\p{Ps}\p{Pe}])`,
+  'gu',
+);
+
+const oneLine = (s: string): string => s.replace(/[\s\u0085]+/g, ' ').trim();
+/** The assistant's words, without what could look like the end of a quote. */
+const unquoted = (s: string): string => oneLine(oneLine(s).replace(MARKS, ''));
+
+/**
+ * One answer as it stands in the user's side of a turn. The answer comes first, as a JSON string.
+ * The question is the assistant's text: it comes last, and loses its quote marks, backslashes and
+ * backticks. It can still say in plain words that the user agreed: rule 4a of the writer is for that.
+ */
+function answerLine(question: string, answer: string, notes = ''): string {
+  const own = (s: string): string => JSON.stringify(oneLine(s));
+  return (
+    `The user answered ${own(answer)}${notes === '' ? '' : ` and noted ${own(notes)}`} ` +
+    `to the assistant's question "${unquoted(question.replace(/[\\`]/g, ''))}".`
+  );
+}
+
+/**
+ * What the user answered, from the data Claude Code keeps beside a result of its question tool
+ * (`AskUserQuestionOutput` in the Agent SDK's types). The result's text is not read: any tool can
+ * return the same words. Undefined when nobody answered (skipped, dismissed, timed out), and when
+ * the row does not say that a person decided: a rule or a hook may have, and older versions of
+ * Claude Code do not record it. A lost answer is better than an invented one.
+ */
+function answerOf(row: Row): string | undefined {
+  const out = objectOf(row['toolUseResult']);
+  if (out === undefined || out['afkTimeoutMs'] !== undefined) return undefined;
+  const by = objectOf(row['permissionDecision']);
+  const person = by?.['source'] === 'user_temporary' || by?.['source'] === 'user_permanent';
+  if (by?.['decision'] !== 'accept' || !person) return undefined;
+
+  const asked = Array.isArray(out['questions']) ? out['questions'].map(objectOf) : [];
+  const line = (question: string, answer: string, notes = ''): string =>
+    answerLine(scrubThenCut(question, QUESTION_CHARS), scrub(answer).text, scrub(notes).text);
+
+  const reply = str(out['response'])?.trim() ?? '';
+  if (reply !== '') return line(asked.map((q) => str(q?.['question']) ?? '').join(' '), reply);
+
+  /**
+   * An answer to a question. The labels of the choices are the assistant's text. When one of them is
+   * in it and has marks, all of the answer loses its marks: one label can hold a part of another, or
+   * of two others and the comma between them. Without the choices, all of it may be a label.
+   */
+  const chosen = (question: string, answer: string): string => {
+    const options = asked.find((q) => q?.['question'] === question)?.['options'];
+    const labels = Array.isArray(options)
+      ? options.map((o) => str(objectOf(o)?.['label'])?.trim() ?? '')
+      : [answer];
+    const marked = labels.some((l) => answer.includes(l) && unquoted(l) !== l);
+    return marked ? unquoted(answer) : answer;
+  };
+  const lines: string[] = [];
+  for (const [question, value] of Object.entries(objectOf(out['answers']) ?? {})) {
+    const about = objectOf(objectOf(out['annotations'])?.[question]);
+    const given = (
+      Array.isArray(value) ? value.filter((v) => str(v)).join(', ') : str(value)
+    )?.trim();
+    if (!given || given === '[No preference]' || about?.['unanswered'] !== undefined) continue;
+    const answer = chosen(question, given);
+    if (answer !== '') lines.push(line(question, answer, str(about?.['notes'])?.trim()));
+  }
+  return lines.length === 0 ? undefined : lines.join('\n');
+}
+
+/** A row that is conversation: a user or assistant message on the main chain, or a message to it. */
 function messageRow(line: string): Row | undefined {
   if (!MESSAGE_ROW.test(line)) return undefined;
   let r: unknown;
@@ -261,7 +374,7 @@ function messageRow(line: string): Row | undefined {
   if (row['isSidechain'] === true) return undefined;
   // Injected rows: caveats, skill bodies, compaction summaries, synthetic API errors.
   if (
-    row['isMeta'] === true ||
+    (row['isMeta'] === true && !isFromOthers(row)) ||
     row['isCompactSummary'] === true ||
     row['isVisibleInTranscriptOnly'] === true ||
     row['isApiErrorMessage'] === true
@@ -275,7 +388,102 @@ function messageRow(line: string): Row | undefined {
 }
 
 /**
- * Parses a transcript into alternating user and assistant turns, keeping the
+ * For a string cut from a longer one: V8 keeps all of that alive for the part, and a tool result
+ * can be megabytes. JSON keeps a lone surrogate, which UTF-8 would not.
+ */
+const copy = (s: string): string => JSON.parse(JSON.stringify(s)) as string;
+
+/** What one message row adds to the conversation, reduced to what a turn keeps. */
+export interface MessageRow {
+  role: 'user' | 'assistant';
+  uuid: string;
+  parentUuid: string | null;
+  timestamp: string | undefined;
+  sessionId: string;
+  cwd: string;
+  text: string;
+  /** Whether the row had any text before harness blocks were stripped, or is not the user's. */
+  hadText: boolean;
+  /** `tool_use` summaries. */
+  summaries: string[];
+  /** `tool_result` summaries: they belong to the turn before. */
+  results: string[];
+  /** The ids of its calls that ask the user something. */
+  asks: string[];
+  /** What the user answered to the call `to`: of the turn before, like the results. */
+  answer?: { to: string; text: string };
+  offset: number;
+}
+
+/** The row at byte `offset`, or undefined when it is not conversation. */
+export function readMessageRow(line: string, offset: number): MessageRow | undefined {
+  const row = messageRow(line);
+  if (row === undefined) return undefined;
+  const role = row['type'] as 'user' | 'assistant';
+  const content = blocksOf((row['message'] as Row)['content']);
+  if (content === undefined) return undefined;
+  const texts: string[] = [];
+  const summaries: string[] = [];
+  const results: string[] = [];
+  const asks: string[] = [];
+  let answer: MessageRow['answer'];
+  if (typeof content === 'string') {
+    texts.push(content);
+  } else {
+    for (const b of content) {
+      const type = b['type'];
+      if (type === 'text') {
+        const t = str(b['text']);
+        if (t !== undefined) texts.push(t);
+      } else if (type === 'tool_use') {
+        summaries.push(copy(toolUseSummary(b)));
+        const id = askId(b);
+        if (role === 'assistant' && id !== undefined) asks.push(copy(id));
+      } else if (type === 'tool_result') {
+        results.push(copy(toolResultSummary(b)));
+        const to = str(b['tool_use_id']);
+        const said = to === undefined || b['is_error'] === true ? undefined : answerOf(row);
+        if (to !== undefined && said !== undefined) answer = { to: copy(to), text: copy(said) };
+      }
+    }
+  }
+  // The row's data is of one result. With several, whose it is cannot be told.
+  if (results.length > 1) answer = undefined;
+  const raw = texts.filter((t) => t.length > 0).join('\n');
+  const others = isFromOthers(row);
+  const text = others ? '' : stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
+  return {
+    role,
+    uuid: row['uuid'] as string,
+    parentUuid: str(row['parentUuid']) ?? null,
+    timestamp: str(row['timestamp']),
+    sessionId: str(row['sessionId']) ?? '',
+    cwd: str(row['cwd']) ?? '',
+    text: text.length < raw.length ? copy(text) : text,
+    hadText: raw.length > 0 || others,
+    summaries,
+    results,
+    asks,
+    ...(answer !== undefined && { answer }),
+    offset,
+  };
+}
+
+export const isTime = (at: string): boolean => at !== '' && !Number.isNaN(Date.parse(at));
+
+/** Turns, and the first of them that does not depend on the rows before it. */
+export interface MergedTurns {
+  turns: DetailedTurn[];
+  /**
+   * Index of the first turn from which on these turns are the same whatever rows came before, or
+   * -1: a user turn after an assistant turn (so no pair spans it), that gives the turn before it
+   * no tool results and has a time of its own (`nearestKnownTimestamps` looks no further back).
+   */
+  cut: number;
+}
+
+/**
+ * Merges message rows into alternating user and assistant turns, keeping the
  * uuids of the rows behind each turn. Rules:
  * - only `user`/`assistant` rows; sidechain, meta and malformed rows are skipped;
  * - consecutive assistant rows (Claude Code writes one row per content block)
@@ -284,94 +492,78 @@ function messageRow(line: string): Row | undefined {
  * - a user row holding only `tool_result` blocks merges into the previous
  *   turn's summaries as `"result: <first 200 chars>"`; mixed rows contribute
  *   their results to the previous turn and their text to a new user turn;
+ * - the user's answer to a question the turn asked (`answerOf`) is kept in its `answers`, matched to
+ *   the call by id. The call must be in that same turn, so a read that starts later cannot differ;
  * - `HARNESS_TAGS` blocks and `<oort-memory>` are stripped from user text, and
- *   `<oort-memory>` from assistant text; a user row holding only harness output
- *   becomes a user turn with empty text, so the reply to it is a turn of its own.
+ *   `<oort-memory>` from assistant text; a user row holding only harness output,
+ *   or a message from somebody else (`isFromOthers`), becomes a user turn with
+ *   empty text, so the reply to it is a turn of its own.
  */
-export function parseTranscriptDetailed(jsonl: string, base = 0): DetailedTurn[] {
-  const out: DetailedTurn[] = [];
-  let pos = base;
-  for (const line of jsonl.split('\n')) {
-    const offset = pos;
-    pos += Buffer.byteLength(line, 'utf8') + 1;
-    const row = messageRow(line);
-    if (row === undefined) continue;
-    const role = row['type'] as 'user' | 'assistant';
-    const uuid = row['uuid'] as string;
-    const content = blocksOf((row['message'] as Row)['content']);
-    if (content === undefined) continue;
-
-    const texts: string[] = [];
-    const summaries: string[] = [];
-    const results: string[] = [];
-    if (typeof content === 'string') {
-      texts.push(content);
-    } else {
-      for (const b of content) {
-        const type = b['type'];
-        if (type === 'text') {
-          const t = str(b['text']);
-          if (t !== undefined) texts.push(t);
-        } else if (type === 'tool_use') {
-          summaries.push(toolUseSummary(b));
-        } else if (type === 'tool_result') {
-          results.push(toolResultSummary(b));
-        }
+export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
+  const turns: DetailedTurn[] = [];
+  let cut = -1;
+  /** The questions of the last turn, by the id of the call: whether they still have no answer. */
+  let open = new Map<string, boolean>();
+  for (const r of rows) {
+    const prev = turns.at(-1);
+    if (r.role === 'user') {
+      if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
+      if (r.answer !== undefined && prev !== undefined && open.get(r.answer.to) === true) {
+        open.set(r.answer.to, false);
+        (prev.turn.answers ??= []).push(r.answer.text);
       }
-    }
-    const tags = role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS;
-    const raw = texts.filter((t) => t.length > 0).join('\n');
-    const text = stripBlocks(raw, tags);
-    const prev = out.at(-1);
-
-    if (role === 'user') {
-      if (results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...results);
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
-      if (text.length === 0 && (raw.length === 0 || results.length > 0)) continue;
-      // A row of only harness output becomes an empty user turn: what Claude says
-      // next answers the harness, not the previous prompt.
-      out.push({
-        turn: {
-          uuid,
-          parentUuid: str(row['parentUuid']) ?? null,
-          role,
-          text,
-          toolSummaries: [],
-          timestamp: str(row['timestamp']) ?? '',
-          sessionId: str(row['sessionId']) ?? '',
-          cwd: str(row['cwd']) ?? '',
-        },
-        rowUuids: [uuid],
-        offset,
-      });
-      continue;
-    }
-
-    if (prev?.turn.role === 'assistant') {
+      if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
+      // A row of only harness output, or not from the user, becomes an empty user turn: what Claude
+      // says next answers that, not the previous prompt.
+      if (
+        cut < 0 &&
+        prev?.turn.role === 'assistant' &&
+        r.results.length === 0 &&
+        isTime(r.timestamp ?? '')
+      ) {
+        cut = turns.length;
+      }
+    } else if (prev?.turn.role === 'assistant') {
       const t = prev.turn;
-      if (text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${text}` : text;
-      t.toolSummaries.push(...summaries);
-      t.uuid = uuid;
-      t.timestamp = str(row['timestamp']) ?? t.timestamp;
-      prev.rowUuids.push(uuid);
+      if (r.text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${r.text}` : r.text;
+      t.toolSummaries.push(...r.summaries);
+      // A resumed session can write a call and its result again: the first answer stands.
+      for (const id of r.asks) if (!open.has(id)) open.set(id, true);
+      t.uuid = r.uuid;
+      t.timestamp = r.timestamp ?? t.timestamp;
+      prev.rowUuids.push(r.uuid);
       continue;
     }
-    out.push({
+    open = new Map(r.asks.map((id) => [id, true]));
+    turns.push({
       turn: {
-        uuid,
-        parentUuid: str(row['parentUuid']) ?? null,
-        role,
-        text,
-        toolSummaries: summaries,
-        timestamp: str(row['timestamp']) ?? '',
-        sessionId: str(row['sessionId']) ?? '',
-        cwd: str(row['cwd']) ?? '',
+        uuid: r.uuid,
+        parentUuid: r.parentUuid,
+        role: r.role,
+        text: r.text,
+        toolSummaries: r.role === 'user' ? [] : [...r.summaries],
+        timestamp: r.timestamp ?? '',
+        sessionId: r.sessionId,
+        cwd: r.cwd,
       },
-      rowUuids: [uuid],
-      offset,
+      rowUuids: [r.uuid],
+      offset: r.offset,
     });
   }
-  return out;
+  return { turns, cut };
+}
+
+/** The turns of a transcript, or of its text from byte `base` on (`mergeRows`). */
+export function parseTranscriptDetailed(jsonl: string, base = 0): DetailedTurn[] {
+  const rows: MessageRow[] = [];
+  let pos = base;
+  for (const line of jsonl.split('\n')) {
+    const row = readMessageRow(line, pos);
+    if (row !== undefined) rows.push(row);
+    pos += Buffer.byteLength(line, 'utf8') + 1;
+  }
+  return mergeRows(rows).turns;
 }
 
 export function parseTranscript(jsonl: string): Turn[] {
@@ -390,8 +582,7 @@ export interface PairedObservation {
  * Linear: one pass each way.
  */
 function nearestKnownTimestamps(turns: Turn[]): string[] {
-  const known = (t: Turn | undefined): boolean =>
-    t !== undefined && t.timestamp !== '' && !Number.isNaN(Date.parse(t.timestamp));
+  const known = (t: Turn | undefined): boolean => t !== undefined && isTime(t.timestamp);
   const prev: number[] = [];
   let last = -1;
   turns.forEach((t, i) => {
@@ -415,8 +606,10 @@ function nearestKnownTimestamps(turns: Turn[]): string[] {
  * Consecutive user turns (an interrupted prompt and its retry) are joined; an
  * assistant turn without a user turn before it, and a trailing unanswered user
  * turn, yield nothing. A reply to harness-only rows (a background task report,
- * say) is observed with `userText: ""`: no text is invented for the user. When
- * both sides are empty after stripping, the pair yields nothing.
+ * say) or to a subagent's report is observed with `userText: ""`: no text is
+ * invented for the user. What the user answered to the turn's questions comes after
+ * what they typed. When both sides are empty after stripping, the pair
+ * yields nothing.
  */
 export function pairTurns(turns: Turn[]): PairedObservation[] {
   const at = nearestKnownTimestamps(turns);
@@ -428,8 +621,7 @@ export function pairTurns(turns: Turn[]): PairedObservation[] {
       return;
     }
     if (pending.length === 0) return;
-    const userText = pending
-      .map((u) => u.text)
+    const userText = [...pending.map((u) => u.text), ...(t.answers ?? [])]
       .filter((x) => x.length > 0)
       .join('\n');
     if (userText.length === 0 && t.text.length === 0) {
@@ -489,35 +681,46 @@ export function selectAfterCursor(
   return { fresh: paired.map((p) => p.obs), cursorFound: false };
 }
 
-/** What `readTranscriptFrom` read. */
-export interface TranscriptRead {
-  text: string;
-  /** Byte offset of `text` in the file: the offset asked for, or 0 when the file is shorter. */
-  base: number;
-  bytes: number;
+/** Turns behind a session's cursor that nothing saved: after `after` (null: the start) up to `last`. */
+export interface TurnGap {
+  after: string | null;
+  last: string;
+  /** When its first and last turns were (ISO): what tells them apart once `after` or `last` is gone. */
+  from?: string;
+  to?: string;
+}
+
+/** A session's gaps as `gapKey` keeps them, oldest first; a damaged value says nothing is missing. */
+export function parseGaps(raw: string | null): TurnGap[] {
+  try {
+    const v = JSON.parse(raw ?? '[]') as unknown;
+    return (Array.isArray(v) ? (v as Partial<TurnGap>[]) : []).filter(
+      (g): g is TurnGap =>
+        (g?.after === null || typeof g?.after === 'string') && typeof g.last === 'string',
+    );
+  } catch {
+    return [];
+  }
 }
 
 /**
- * The transcript from byte `offset` to its end. A file shorter than `offset` (truncated, or a new
- * file at the same path) is read whole, with `base: 0`. A row still being written at the end is
- * returned as is; it fails to parse and is skipped, and the next read starts before it.
+ * The observations in `gap` that the transcript still has, oldest first. A rewrite (compaction) can
+ * remove `after` or `last`: the turns are then placed by time, and one that cannot be is left out,
+ * since it may be saved already.
  */
-export function readTranscriptFrom(file: string, offset: number): TranscriptRead {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const base = offset > 0 && offset <= size ? offset : 0;
-    const buf = Buffer.allocUnsafe(size - base);
-    let n = 0;
-    while (n < buf.length) {
-      const r = fs.readSync(fd, buf, n, buf.length - n, base + n);
-      if (r === 0) break;
-      n += r;
-    }
-    return { text: buf.toString('utf8', 0, n), base, bytes: n };
-  } finally {
-    fs.closeSync(fd);
-  }
+export function selectGap(detailed: DetailedTurn[], gap: TurnGap): Observation[] {
+  const { fresh, cursorFound } = selectAfterCursor(detailed, gap.after);
+  const time = (at: string | undefined): number => Date.parse(at ?? '');
+  const start =
+    cursorFound || gap.from === undefined
+      ? 0
+      : fresh.findIndex((o) => time(o.at) >= time(gap.from));
+  if (start < 0) return [];
+  const rest = fresh.slice(start);
+  const last = rest.findIndex((o) => o.turnRef === gap.last);
+  if (last >= 0) return rest.slice(0, last + 1);
+  const beyond = rest.findIndex((o) => !(time(o.at) < time(gap.to)));
+  return beyond < 0 ? rest : rest.slice(0, beyond);
 }
 
 /**

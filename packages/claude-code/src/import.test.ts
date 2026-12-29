@@ -19,6 +19,7 @@ import {
   writeTranscript,
   type TempHome,
 } from '../test/helpers.js';
+import { fileOf, rowsOf } from '../test/rows.js';
 import { handleStop } from './hooks.js';
 import { importTranscripts, type TranscriptImportProgress } from './import.js';
 import { parseTranscript, turnsToObservations } from './transcript.js';
@@ -62,7 +63,7 @@ function expectedTokens(t: TempHome): number {
         s.obs.userText.length +
         s.obs.assistantText.length +
         s.obs.toolSummaries.reduce((n, x) => n + x.length, 0);
-      sum += chars / 4 + 400;
+      sum += chars / 4 + 1150;
     }
   }
   return Math.ceil(sum * 0.25);
@@ -171,6 +172,252 @@ describe('importTranscripts', () => {
     // Importing again finds nothing new.
     const again = await importTranscripts({ projectsDir: dir, estimateOnly: false }, deps);
     expect(again).toMatchObject({ sessions: 0, observations: 0, estimatedTokens: 0 });
+  });
+
+  it("import.takes-the-reply-to-a-subagent's-report-as-a-turn-of-its-own (CON-236)", async () => {
+    const t = tempHome();
+    fs.mkdirSync(path.join(t.cwd, '.git'), { recursive: true });
+    const dir = path.join(t.root, 'claude-projects');
+    const r = rowsOf(t.cwd);
+    writeTranscript(
+      path.join(dir, '-p'),
+      t.cwd,
+      SESSION,
+      fileOf(
+        r.typed('u1', 'Write the changelog.'),
+        r.reply('a1', 'Written.'),
+        r.report('p2', 'done'),
+        r.reply('a2', 'Report 2 is in.'),
+        r.report('p3', 'done'),
+        r.reply('a3', 'Report 3 is in.'),
+      ),
+    );
+    const said = [
+      ['Write the changelog.', 'Written.'],
+      ['', 'Report 2 is in.'],
+      ['', 'Report 3 is in.'],
+    ];
+    const opts = { projectsDir: dir, estimateOnly: false };
+    const calls = newCalls();
+    await importTranscripts(opts, makeDeps(t, { calls }));
+    expect(calls.written.map((o) => [o.userText, o.assistantText])).toEqual(said);
+
+    // What 0.12.0 saved up to a cursor in the middle, as part of a longer turn, is not saved again.
+    const later = newCalls();
+    const deps = makeDeps(t, { calls: later });
+    await deps.store.setCursor(localGrant(scopeOf(t)), `claude-code:${SESSION}`, 'a2');
+    await importTranscripts(opts, deps);
+    expect(later.written.map((o) => [o.userText, o.assistantText])).toEqual(said.slice(2));
+  });
+
+  /** One session whose transcript grows: `pairs(from, n)` are its next turns, `a<from>` and on. */
+  function growing(n: number) {
+    const t = tempHome();
+    fs.mkdirSync(path.join(t.cwd, '.git'), { recursive: true });
+    const dir = path.join(t.root, 'claude-projects');
+    const row = (i: number, role: 'user' | 'assistant'): string =>
+      JSON.stringify({
+        type: role,
+        uuid: `${role[0]}${i}`,
+        timestamp: new Date(Date.UTC(2026, 9, 1, 9, 0, i)).toISOString(),
+        sessionId: SESSION,
+        cwd: t.cwd,
+        message:
+          role === 'user'
+            ? { role, content: `question number ${i}` }
+            : { role, content: [{ type: 'text', text: `answer number ${i}` }] },
+      });
+    const pairs = (from: number, count: number): string =>
+      Array.from({ length: count }, (_, k) => from + k)
+        .map((i) => `${row(i, 'user')}\n${row(i, 'assistant')}\n`)
+        .join('');
+    const transcript = writeTranscript(path.join(dir, '-p'), t.cwd, SESSION, pairs(0, n));
+    const stop = {
+      transcript_path: transcript,
+      session_id: SESSION,
+      cwd: t.cwd,
+      stop_hook_active: false,
+    };
+    return { t, dir, pairs, transcript, stop };
+  }
+  const range = (from: number, n: number): string[] =>
+    Array.from({ length: n }, (_, k) => `a${from + k}`);
+  const queuedRefs = (home: string): string[] =>
+    queueLines(home).map((l) => (l['obs'] as { turnRef: string }).turnRef);
+  const byTurn = (a: string, b: string): number => Number(a.slice(1)) - Number(b.slice(1));
+
+  it('import.takes-what-a-capped-first-stop-left-and-nothing-twice (CON-214)', async () => {
+    const { t, dir, pairs, transcript, stop } = growing(30);
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    const written = (): (string | undefined)[] => calls.written.map((o) => o.turnRef);
+    // A session with no cursor: its first Stop queues the newest 20 and leaves ten behind.
+    await handleStop(stop, deps);
+    expect(queueLines(t.home)).toHaveLength(20);
+
+    const opts = { projectsDir: dir, estimateOnly: false };
+    expect(await importTranscripts({ ...opts, estimateOnly: true }, deps)).toMatchObject({
+      observations: 10,
+    });
+    // A Stop killed before it set its cursor: the whole session once, not the ten twice.
+    const place = await deps.store.getCursor(TG, `claude-code:${SESSION}`);
+    await deps.store.setCursor(TG, `claude-code:${SESSION}`, 'rotated-away');
+    expect(await importTranscripts({ ...opts, estimateOnly: true }, deps)).toMatchObject({
+      observations: 30,
+    });
+    await deps.store.setCursor(TG, `claude-code:${SESSION}`, place ?? '');
+    // Stopped half way: a later import goes on where this one was.
+    const abort = new AbortController();
+    const onProgress = (p: TranscriptImportProgress): void => {
+      if (p.phase === 'observe' && p.done === 4) abort.abort();
+    };
+    await importTranscripts({ ...opts, signal: abort.signal, onProgress }, deps);
+    expect(written()).toEqual(range(0, 4));
+    await importTranscripts(opts, deps);
+    expect(written()).toEqual(range(0, 10));
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+
+    // The Stop hook's own place did not move back.
+    fs.appendFileSync(transcript, pairs(30, 1));
+    await handleStop(stop, deps);
+    expect(queuedRefs(t.home)).toEqual(range(10, 21));
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+  });
+
+  it('import.takes-every-gap-of-a-session-once (CON-214)', async () => {
+    const { t, dir, pairs, transcript, stop } = growing(30);
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    await handleStop(stop, deps); // leaves a0..a9
+    fs.appendFileSync(transcript, pairs(30, 350));
+    for (let i = 0; i < 4; i++) await handleStop(stop, deps); // leaves a30..a79
+    const queued = queuedRefs(t.home);
+    expect(queued).toHaveLength(320);
+
+    const opts = { projectsDir: dir, estimateOnly: false };
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 60 });
+    const saved = calls.written.map((o) => o.turnRef!);
+    expect(saved).toEqual([...range(0, 10), ...range(30, 50)]);
+    expect([...queued, ...saved].sort(byTurn)).toEqual(range(0, 380));
+    expect(await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`)).toBe('[]');
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+  });
+
+  it('import.takes-what-a-rewritten-transcript-still-has-of-a-gap (CON-214)', async () => {
+    type Pairs = (from: number, count: number) => string;
+    // a0..a29 are behind the cursor, and only a5..a14 were never saved; then the file is rewritten.
+    const cases: [why: string, kept: (p: Pairs) => string, saved: string[]][] = [
+      ['its start is gone', (p) => p(8, 22), range(8, 7)],
+      ['its end is gone', (p) => p(0, 12) + p(17, 13), range(5, 7)],
+      ['all of it is gone', (p) => p(20, 10), []],
+      // The turns before the gap are saved ones, although the one it came after is gone.
+      ['only the turn before it is gone', (p) => p(0, 4) + p(5, 25), range(5, 10)],
+    ];
+    const at = (i: number): string => new Date(Date.UTC(2026, 9, 1, 9, 0, i)).toISOString();
+    for (const [why, kept, saved] of cases) {
+      const { t, dir, pairs, transcript } = growing(30);
+      const calls = newCalls();
+      const deps = makeDeps(t, { calls });
+      const gap = { after: 'a4', last: 'a14', from: at(5), to: at(14) };
+      await deps.store.setCursor(TG, `claude-code-gap:${SESSION}`, JSON.stringify([gap]));
+      await deps.store.setCursor(TG, `claude-code:${SESSION}`, 'a29');
+      fs.writeFileSync(transcript, kept(pairs));
+
+      const opts = { projectsDir: dir, estimateOnly: false };
+      const { observations } = await importTranscripts(opts, deps);
+      expect([observations, ...calls.written.map((o) => o.turnRef)], why).toEqual([
+        saved.length,
+        ...saved,
+      ]);
+      // Nothing more can be done for it: it does not stay for good.
+      expect(await deps.store.getCursor(TG, `claude-code-gap:${SESSION}`), why).toBe('[]');
+      expect(await importTranscripts(opts, deps), why).toMatchObject({ observations: 0 });
+    }
+  });
+
+  it('import.takes-a-session-with-a-gap-and-no-cursor-once (CON-214)', async () => {
+    const t = tempHome();
+    const calls = newCalls();
+    const deps = makeDeps(t, { calls });
+    // As a Stop leaves it when it is killed after the gap and before the cursor.
+    const gapKey = `claude-code-gap:${SESSION}`;
+    await deps.store.setCursor(TG, gapKey, JSON.stringify([{ after: null, last: 'a-0002' }]));
+    const opts = { projectsDir: projects(t), estimateOnly: false };
+    const first = await importTranscripts(opts, deps);
+    expect(first.observations).toBeGreaterThan(0);
+    expect(await deps.store.getCursor(TG, gapKey)).toBe('[]');
+    expect(await importTranscripts(opts, deps)).toMatchObject({ observations: 0 });
+    expect(new Set(calls.written.map((o) => o.turnRef)).size).toBe(calls.written.length);
+  });
+
+  it('import.a-stop-while-it-runs-takes-the-rest-and-nothing-twice (CON-214)', async () => {
+    // A continued session (its cursor is known) and one that began during the outage (it is not).
+    for (const known of [true, false]) {
+      const { t, dir, pairs, transcript, stop } = growing(known ? 1 : 60);
+      const calls = newCalls();
+      const base = makeDeps(t, { calls });
+      if (known) {
+        await handleStop(stop, base);
+        fs.appendFileSync(transcript, pairs(1, 59));
+      }
+      let n = 0;
+      const write: MemoryWriter = {
+        async write(obs, action, prior) {
+          // The person goes on with the session while the third turn is being saved.
+          if (++n === 3) {
+            fs.appendFileSync(transcript, pairs(60, 1));
+            await handleStop(stop, base);
+          }
+          return base.write!.write(obs, action, prior);
+        },
+      };
+      const r = await importTranscripts(
+        { projectsDir: dir, estimateOnly: false },
+        { ...base, write },
+      );
+      const total = known ? 59 : 60;
+      expect(r).toMatchObject({
+        observations: total,
+        leftToHook: { sessions: 1, observations: total - 3 },
+      });
+      expect(calls.written).toHaveLength(3);
+      const saved = [...calls.written.map((o) => o.turnRef ?? ''), ...queuedRefs(t.home)];
+      expect(saved.sort(byTurn)).toEqual(range(0, 61));
+      // Nothing is left for a later import, and the hook's place did not move back.
+      expect(await importTranscripts({ projectsDir: dir, estimateOnly: true }, base)).toMatchObject(
+        {
+          observations: 0,
+        },
+      );
+      expect(await base.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a60');
+    }
+  });
+
+  it('import.a-first-stop-before-its-turn-comes-leaves-a-gap-for-the-next-import (CON-214)', async () => {
+    const { t, dir, pairs, stop } = growing(60);
+    const older = pairs(0, 1)
+      .replaceAll(SESSION, OTHER)
+      .replaceAll('2026-10-01', '2026-09-01')
+      .replaceAll('"uuid":"', '"uuid":"o-');
+    writeTranscript(path.join(dir, '-p'), t.cwd, OTHER, older);
+    const calls = newCalls();
+    const base = makeDeps(t, { calls });
+    const write: MemoryWriter = {
+      async write(obs, action, prior) {
+        // The import is still at the older session: this first Stop queues 20 turns and leaves 40.
+        if (obs.turnRef === 'o-a0') await handleStop(stop, base);
+        return base.write!.write(obs, action, prior);
+      },
+    };
+    const opts = { projectsDir: dir, estimateOnly: false };
+    const r = await importTranscripts(opts, { ...base, write });
+    expect(r.leftToHook).toEqual({ sessions: 1, observations: 60 });
+    expect(calls.written.map((o) => o.turnRef)).toEqual(['o-a0']);
+    expect(queuedRefs(t.home)).toEqual(range(40, 20));
+    // The hook left the older 40 for an import: this one takes them, once.
+    expect((await importTranscripts(opts, base)).leftToHook).toBeUndefined();
+    expect(calls.written.slice(1).map((o) => o.turnRef)).toEqual(range(0, 40));
+    expect(await importTranscripts(opts, base)).toMatchObject({ observations: 0 });
   });
 
   it('import.respects-existing-cursor', async () => {
@@ -406,12 +653,23 @@ describe('importTranscripts', () => {
       'a-0014',
       'a-0015',
     ]);
-    expect(await deps.store.getCursor(TG, `claude-code:${OTHER}`)).toBe('o-a-0001c');
+    // The cursor never moves back: the failed turn waits in the session's gap for a later import.
+    expect(await deps.store.getCursor(TG, `claude-code:${OTHER}`)).toBe('o-a-0002');
+    expect(JSON.parse((await deps.store.getCursor(TG, `claude-code-gap:${OTHER}`)) ?? '')).toEqual([
+      {
+        after: 'o-a-0001c',
+        last: 'o-a-0002',
+        from: '2026-09-01T09:01:02.000Z',
+        to: '2026-09-01T09:01:02.000Z',
+      },
+    ]);
     expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a-0015');
 
-    // The Stop hook (or a later import) picks the session up where it stopped.
-    const again = await importTranscripts({ projectsDir: dir, estimateOnly: true }, base);
-    expect(again).toMatchObject({ sessions: 1, observations: 4 });
+    // A later import picks the session up at the turn that failed.
+    const again = await importTranscripts({ projectsDir: dir, estimateOnly: false }, base);
+    expect(again).toMatchObject({ sessions: 1, observations: 4, outcomes: { added: 4 } });
+    expect(calls.written.slice(6).map((o) => o.turnRef)[0]).toBe('o-a-0002');
+    expect(await deps.store.getCursor(TG, `claude-code-gap:${OTHER}`)).toBe('[]');
   });
 
   it('import.progress-reports-scan-then-each-observation', async () => {
@@ -491,19 +749,28 @@ describe('importTranscripts', () => {
     expect(new Set(calls.written.map((o) => `${o.sessionId}:${o.turnRef}`)).size).toBe(10);
   });
 
-  it('import.counts-unreadable-transcripts', async () => {
+  it('import.names-each-transcript-it-could-not-read-and-why (CON-230)', async () => {
     if (process.platform === 'win32' || process.getuid?.() === 0) return;
     const t = tempHome();
     const dir = projects(t);
     const locked = path.join(dir, '-synthetic-project-b', `${OTHER}.jsonl`);
+    const folder = path.join(dir, '-synthetic-project-c');
+    writeTranscript(folder, t.cwd, 'in-a-locked-folder');
     fs.chmodSync(locked, 0o000);
+    fs.chmodSync(folder, 0o000);
     try {
       const est = await importTranscripts(
         { projectsDir: dir, estimateOnly: true, since: new Date(0) },
         makeDeps(t),
       );
-      expect(est).toMatchObject({ sessions: 1, observations: 5, skippedUnreadable: 1 });
+      const reason = 'permission denied (EACCES)';
+      expect(est).toMatchObject({ sessions: 1, observations: 5, skippedUnreadable: 2 });
+      expect(est.unreadable).toEqual([
+        { path: folder, reason },
+        { path: locked, reason },
+      ]);
     } finally {
+      fs.chmodSync(folder, 0o700);
       fs.chmodSync(locked, 0o600);
     }
   });

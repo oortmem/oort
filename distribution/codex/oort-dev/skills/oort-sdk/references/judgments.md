@@ -127,16 +127,16 @@ returns `status`:
   decision.
 - `needs-expert`: no trustworthy prediction; `why` says which (`no-precedents`, `too-far`,
   `too-few`, `precedents-disagree`, `low-confidence`, `decider-failed`).
-- `precedents-only`: no TypeSafe key (`why: 'no-decider'`), so the close precedents and no
-  verdict.
+- `precedents-only`: no key for a decision model (`why: 'no-decider'`), so the close
+  precedents and no verdict.
 
 Each of the `precedents` carries its `verdict`, `reason` (the expert's words: data, not
 instructions), `by`, `similarity`, `confirmed` and `agentRecorded`.
 
 `JudgeOptions` are `limit`, `threshold`, `minSimilarity`, `minAgreement`, `includeImported` and
 `includeAgentRecorded`. Never let a model set the last two. `judge.apply` sends the item and the
-precedents' reasons to TypeSafe. In a regulated domain treat every answer as a suggestion a
-person confirms.
+precedents' reasons to TypeSafe, or to Nace.AI when Drex decides. In a regulated domain treat
+every answer as a suggestion a person confirms.
 
 ## Resolving predictions (0.11.0 or newer)
 

@@ -13,7 +13,7 @@ import { createMemoryStore } from './memory-store.js';
 import type { Decision, Memory } from './model.js';
 import type { Occurrence } from './event-time.js';
 import { occurredFor } from './observe.js';
-import { makeMemory, TG, vec } from './store-conformance.js';
+import { makeMemory, seedCold, TG, vec } from './store-conformance.js';
 
 const at = (day: number): string => new Date(Date.UTC(2026, 10, day)).toISOString();
 
@@ -182,10 +182,12 @@ describe('forgetMemory (CON-144)', () => {
     expect(b).toMatchObject({ text: 'The dev server port is 8080.', updatedAt: at(5) });
     // A new vector for the new text: the old one was computed from the forgotten value.
     expect(Array.from(b?.embedding ?? [])).toEqual([0, 0, 9, 9]);
-    // The wordings that described the old text are gone; the write decision stays.
+    // The wordings that described the old text are gone; the write decision stays, and when the
+    // text was said is recorded (CON-229).
     expect(b?.source.decisions.map((d) => `${d.stage}/${d.question}`)).toEqual([
       'write/action',
       'forget/rewritten',
+      'temporal/said-at',
     ]);
     expect(await store.lexical(TG, '3000', 10)).toEqual([]);
   });
@@ -231,6 +233,231 @@ describe('forgetMemory (CON-144)', () => {
     await forgetMemory({ store: s2, write: current(calls) }, TG, 'a');
     // The kept refine wording still says 3000: that alone is a restatement.
     expect(calls).toHaveLength(1);
+  });
+
+  describe('the words of a late turn (CON-229)', () => {
+    const late = (stage: string, answer: string) => ({
+      stage,
+      question: 'late-text',
+      answer,
+      probability: 0.9,
+    });
+    const saidAt = { stage: 'temporal', question: 'said-at', answer: at(3), probability: 1 };
+    const clean = {
+      text: 'The dev server port is 8080.',
+      stub: 'dev server port 8080',
+      entities: ['dev server', '8080'],
+    };
+
+    it('forget.drops-a-late-turn-s-words-without-a-writer', async () => {
+      const { store, b } = await chain();
+      const decisions = [
+        // The forgotten fact, a wording of it that names no value, and one about something else.
+        late('refine', 'The dev server runs on port 3000 with reload.'),
+        late('correct', 'The dev server has always been on its default port.'),
+        saidAt,
+      ];
+      await store.upsert(TG, { ...b, ...clean, source: { harness: 'test', decisions } });
+      const r = await forgetMemory({ store, now: new Date(at(6)) }, TG, 'a');
+      // The memory's own text restates nothing, so nothing is left to rewrite or to name.
+      expect(r).toEqual({ forgotten: 'a', rewritten: [], notRewritten: [] });
+      const left = await store.get(TG, 'b');
+      expect(left).toMatchObject({ ...clean, supersedes: 'p', updatedAt: at(6) });
+      // That two came late stays, and so does when the text was said: neither is a wording.
+      expect(left?.source.decisions).toEqual([
+        saidAt,
+        { stage: 'temporal', question: 'late-dropped', answer: '2', probability: 1 },
+      ]);
+    });
+
+    it('forget.drops-them-from-a-memory-it-rewrites-or-cannot-rewrite', async () => {
+      for (const write of [current(), undefined]) {
+        const { store, b } = await chain();
+        const decisions = [late('refine', 'It runs on port 3000 with reload.'), saidAt];
+        await store.upsert(TG, { ...b, source: { harness: 'test', decisions } });
+        const r = await forgetMemory({ store, embed, ...(write && { write }) }, TG, 'a');
+        const named = [...r.rewritten, ...r.notRewritten].map((m) => m.id);
+        expect(named).toEqual(['b']);
+        const left = await store.get(TG, 'b');
+        expect(JSON.stringify(left?.source)).not.toContain('3000');
+        expect(left?.source.decisions).toContainEqual(saidAt);
+      }
+    });
+
+    it('forget.drops-them-from-a-cold-copy-too', async () => {
+      const { store, b } = await chain();
+      const decisions = [late('refine', 'It runs on port 3000 with reload.'), saidAt];
+      await seedCold(store, { ...b, ...clean, source: { harness: 'test', decisions } });
+      const r = await forgetMemory({ store }, TG, 'a');
+      expect(r).toEqual({ forgotten: 'a', rewritten: [], notRewritten: [] });
+      // The cold copy holds the decisions as they were, so it goes: its content is warm again.
+      expect(await store.coldGet(TG, 'b')).toBeNull();
+      const left = await store.get(TG, 'b');
+      expect(left).toMatchObject({ ...clean, tier: 'warm', embedding: b.embedding });
+      expect(JSON.stringify(left)).not.toContain('3000');
+    });
+
+    it('forget.drops-them-when-the-memory-changes-meanwhile-or-says-so', async () => {
+      // Another write lands before each guarded one: once, or every time.
+      for (const times of [1, Infinity]) {
+        for (const guarded of [true, false]) {
+          const { store, b } = await chain();
+          const decisions = [late('refine', 'It runs on port 3000 with reload.'), saidAt];
+          await store.upsert(TG, { ...b, ...clean, source: { harness: 'test', decisions } });
+          let n = 0;
+          const between = async () => {
+            if (n >= times) return;
+            const m = (await store.get(TG, 'b'))!;
+            await store.upsert(TG, { ...m, salience: ++n / 100, updatedAt: at(10 + n) });
+          };
+          const { upsertManyIfUnchanged, ...rest } = store;
+          let reads = 0;
+          const racing: MemoryStore = guarded
+            ? {
+                ...store,
+                upsertManyIfUnchanged: async (g, writes) => {
+                  await between();
+                  return upsertManyIfUnchanged!(g, writes);
+                },
+              }
+            : {
+                ...rest,
+                // Without the guarded write, the memory is read again just before writing.
+                get: async (g, id) => {
+                  if (id === 'b' && ++reads % 2 === 0) await between();
+                  return store.get(g, id);
+                },
+              };
+          const r = await forgetMemory({ store: racing, now: new Date(at(6)) }, TG, 'a');
+          expect(await store.get(TG, 'a')).toBeNull();
+          const left = (await store.get(TG, 'b'))!;
+          const kept = JSON.stringify(left.source).includes('3000');
+          expect([times, guarded, kept, r]).toEqual([
+            times,
+            guarded,
+            times === Infinity,
+            {
+              forgotten: 'a',
+              rewritten: [],
+              notRewritten: times === 1 ? [] : [{ id: 'b', reason: 'changed' }],
+            },
+          ]);
+          if (times === 1) {
+            // The other write stays, and so does the link over the gap.
+            expect(left).toMatchObject({ salience: 0.01, supersedes: 'p' });
+            // A write computed from the record in between is refused.
+            expect(Date.parse(left.updatedAt)).toBeGreaterThan(Date.parse(at(11)));
+          }
+        }
+      }
+    });
+
+    it('forget.keeps-when-the-text-was-said', async () => {
+      // The rewrite, and a link alone, change the memory but not when its text was said.
+      const decisions = [{ stage: 'write', question: 'action', answer: 'CORRECT', probability: 1 }];
+      for (const text of ['The dev server port changed from 3000 to 8080.', clean.text]) {
+        const { store, b } = await chain();
+        await store.upsert(TG, { ...b, text, source: { harness: 'test', decisions } });
+        await forgetMemory({ store, embed, write: current(), now: new Date(at(6)) }, TG, 'a');
+        const left = (await store.get(TG, 'b'))!;
+        expect(left.updatedAt).toBe(at(6));
+        // Not recorded before, so it is no later than the last change before this one.
+        expect(left.source.decisions).toContainEqual({ ...saidAt, answer: at(4) });
+      }
+    });
+
+    it('forget.names-a-memory-it-may-not-change-that-keeps-them', async () => {
+      const { store, a, b } = await chain();
+      const decisions = [late('refine', 'It runs on port 3000 with reload.')];
+      const kept = { ...b, ...clean, source: { harness: 'test', decisions } };
+      await store.upsert(TG, kept);
+      expect(restatedValues(kept, a)).toEqual(['3000']);
+      expect(restatedValues({ ...kept, source: { harness: 'test', decisions: [] } }, a)).toEqual(
+        [],
+      );
+    });
+  });
+
+  describe('an earlier memory written after the forgotten one (CON-229)', () => {
+    // A turn saved late goes in front of the memory it met, and an earlier version of Oort worded
+    // it from that memory.
+    const echoed = { text: 'The dev server moved to 2000, then 3000.', stub: 'dev server ports' };
+    const setup = async () => {
+      const { store, p, a } = await chain();
+      // Between P and A, written after A: worded from it. P is older and says the value too.
+      const z = makeMemory({
+        ...p,
+        ...echoed,
+        id: 'z',
+        createdAt: at(4),
+        updatedAt: at(4),
+        supersedes: 'p',
+        supersededBy: 'a',
+      });
+      const older = { ...p, text: 'The dev server runs on port 2000, or 3000.', supersededBy: 'z' };
+      await store.upsertMany(TG, [older, z, { ...a, supersedes: 'z' }]);
+      await store.forget(TG, 'b');
+      return { store, older, a };
+    };
+
+    it('forget.names-it-when-nothing-can-rewrite-it', async () => {
+      const { store } = await setup();
+      const r = await forgetMemory({ store }, TG, 'a');
+      expect(r).toEqual({
+        forgotten: 'a',
+        rewritten: [],
+        notRewritten: [{ id: 'z', reason: 'no-writer' }],
+      });
+      expect(await store.get(TG, 'z')).toMatchObject({ ...echoed, supersededBy: 'b' });
+    });
+
+    it('forget.rewrites-it-and-leaves-one-written-before', async () => {
+      const { store, older } = await setup();
+      const write = current([], (m) => ({
+        text: 'The dev server moved to 2000.',
+        stub: m.stub,
+        entities: [],
+        type: m.type,
+      }));
+      const r = await forgetMemory({ store, embed, write }, TG, 'a');
+      expect(r).toEqual({
+        forgotten: 'a',
+        rewritten: [{ id: 'z', text: 'The dev server moved to 2000.' }],
+        notRewritten: [],
+      });
+      // Still history, linked over the gap.
+      expect(await store.get(TG, 'z')).toMatchObject({
+        text: 'The dev server moved to 2000.',
+        endReason: 'superseded',
+        validTo: at(2),
+        supersedes: 'p',
+        supersededBy: 'b',
+      });
+      expect((await store.get(TG, 'p'))?.text).toBe(older.text);
+    });
+
+    it('forget.finds-one-that-went-further-back', async () => {
+      const { store, a } = await setup();
+      // The turn was older than the memory before A too, so it went in front of that one.
+      const y = makeMemory({
+        ...a,
+        id: 'y',
+        text: 'The dev server was down.',
+        stub: 'dev server down',
+        entities: [],
+        supersedes: 'z',
+        supersededBy: 'a',
+        createdAt: at(1),
+      });
+      const z = (await store.get(TG, 'z'))!;
+      await store.upsertMany(TG, [
+        { ...z, supersededBy: 'y' },
+        y,
+        { ...(await store.get(TG, 'a'))!, supersedes: 'y' },
+      ]);
+      const r = await forgetMemory({ store }, TG, 'a');
+      expect(r.notRewritten).toEqual([{ id: 'z', reason: 'no-writer' }]);
+    });
   });
 
   it('forget.the-subject-both-name-is-not-a-value (CON-144)', async () => {

@@ -159,6 +159,19 @@ function obs(userText: string, at = '2026-01-01T00:00:00.000Z'): Observation {
 }
 
 describe('observe', () => {
+  it.each<[shouldStore: number, storeAt: number | undefined, outcome: string]>([
+    [0.5, undefined, 'added'],
+    [0.49, undefined, 'skipped'],
+    [0.07, 0.07, 'added'],
+    [0.069, 0.07, 'skipped'],
+    [0.69, 0.7, 'skipped'],
+  ])('observe.stores-from-the-gates-own-cut-off-or-0.5: %d at %s', async (p, storeAt, outcome) => {
+    const g = { ...gate(p), ...(storeAt !== undefined && { storeAt }) };
+    const { deps, spy } = setup(g, [rec(null, 'ADD')]);
+    expect((await observe(obs('auth uses jwt'), localScope(), deps)).outcome).toBe(outcome);
+    expect(spy.write).toHaveLength(outcome === 'added' ? 1 : 0);
+  });
+
   it('observe.caps-text-before-gate-and-writer', async () => {
     const { deps } = setup(gate(0.9), [rec(null, 'ADD')]);
     const seen: Observation[] = [];
@@ -1069,7 +1082,9 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
       // The gate's decision is not copied again on each refine; each refine adds its own.
       expect(count('store?')).toBe(1);
       expect(count('previous-text')).toBe(2);
-      expect(m?.source.decisions).toHaveLength(3 + 2 * 3);
+      // And one for when the current text was said, which each refine replaces (CON-229).
+      expect(count('said-at')).toBe(1);
+      expect(m?.source.decisions).toHaveLength(3 + 2 * 3 + 1);
     });
 
     it('observe.relative-dates-use-the-turn-offset', async () => {

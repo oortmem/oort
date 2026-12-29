@@ -11,6 +11,7 @@ import {
   type Scope,
 } from '@oortmem/core';
 import type { HookDeps } from './deps.js';
+import { errorCode } from './log.js';
 import { unlinkQuietly, withShortLock, writeFileAtomic } from './fsutil.js';
 
 /**
@@ -200,11 +201,26 @@ export function turnRefOf(line: {
     : line.id;
 }
 
+/** A queue file as this run read it. A line changes only in its own place, so the order stays. */
+interface OpenFile {
+  name: string;
+  /** Where the last complete line ends; what follows is left for later. */
+  end: number;
+  /** Empty where the line is done with. */
+  lines: string[];
+  dead: string[];
+}
+
 /**
  * Observes queued lines, oldest file first, at most 50 per run, under the
  * drain lock. A line that observed is removed; one whose observe threw keeps
  * its place with `attempts + 1`, and moves to `dead/` at the third failure.
  * Without embed, decide and write adapters the queue is left untouched.
+ *
+ * A failure with `holdQueue` says that nothing can be saved right now: the run
+ * stops and no line changes. A timeout with it can also be that turn's own
+ * fault, and the next turn tells. Answered, the slow one failed; without an
+ * answer, or with no next turn, nothing is counted.
  */
 export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   const t0 = performance.now();
@@ -265,42 +281,87 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
   let consecutive = 0;
   let deadCount = 0;
   let held = false;
+  let lastError: string | undefined;
   const deadIds: string[] = [];
+  /** The turn that timed out, until another one tells whose fault it was. */
+  let slow: { file: OpenFile; at: number; line: QueueLine; error: string } | undefined;
+  /** Files whose lines are read but not yet written back: more than one only while `slow` waits. */
+  let open: OpenFile[] = [];
+
+  const countFailure = (file: OpenFile, at: number, line: QueueLine): void => {
+    failed++;
+    const next = JSON.stringify({ ...line, attempts: line.attempts + 1 });
+    if (line.attempts + 1 >= MAX_ATTEMPTS) {
+      file.dead.push(next);
+      deadIds.push(line.id);
+      file.lines[at] = '';
+    } else {
+      file.lines[at] = next;
+    }
+  };
+  const commit = ({ name, end, lines, dead }: OpenFile): void => {
+    if (dead.length > 0) {
+      deadCount += dead.length;
+      appendPrivateFile(path.join(dir, 'dead', name), dead.map((l) => `${l}\n`).join(''));
+    }
+    const file = path.join(dir, name);
+    const committed = withShortLock(`${file}.lock`, COMMIT_LOCK_WAIT_MS, () => {
+      let current: Buffer;
+      try {
+        current = fs.readFileSync(file);
+      } catch {
+        current = Buffer.alloc(0);
+      }
+      // Appends only ever grow the file; everything past `end` arrived during this run.
+      const tail = current.subarray(Math.min(end, current.length));
+      const kept = lines.filter((l) => l !== '').map((l) => `${l}\n`);
+      const out = Buffer.concat([Buffer.from(kept.join(''), 'utf8'), tail]);
+      if (out.length === 0) unlinkQuietly(file);
+      else writeFileAtomic(file, out, 0o600);
+    });
+    if (!committed.ok) {
+      // Lines stay queued and are observed again next run; a duplicate is reconciled.
+      deps.log.write({ ...logBase, outcome: 'commit-lock-busy', counts: {}, timings: {} });
+    }
+  };
+  const commitOpen = (): void => {
+    for (const file of open) commit(file);
+    open = [];
+  };
+  const stopped = (): boolean => held || budget === 0 || consecutive >= CIRCUIT_BREAKER;
+
   try {
     fs.writeSync(lock, `${process.pid}\n`);
     for (const name of queueFiles(dir)) {
-      if (budget === 0 || consecutive >= CIRCUIT_BREAKER) break;
-      const file = path.join(dir, name);
+      if (stopped()) break;
       let buf: Buffer;
       try {
-        buf = fs.readFileSync(file);
+        buf = fs.readFileSync(path.join(dir, name));
       } catch {
         continue;
       }
       // Only complete lines; a trailing partial line is left for later.
       const end = buf.lastIndexOf(0x0a) + 1;
       const lines = buf.subarray(0, end).toString('utf8').split('\n');
-      lines.pop();
-      const keep: string[] = [];
-      const dead: string[] = [];
-      for (const raw of lines) {
-        if (raw.length === 0) continue;
-        if (budget === 0 || consecutive >= CIRCUIT_BREAKER) {
-          keep.push(raw);
-          continue;
-        }
+      const file: OpenFile = { name, end, lines, dead: [] };
+      for (const [at, raw] of lines.entries()) {
+        if (raw === '') continue;
+        if (stopped()) break;
         const line = parseLine(raw);
         if (line === undefined) {
-          dead.push(raw);
+          file.dead.push(raw);
+          lines[at] = '';
           failed++;
           continue;
         }
         budget--;
+        let answered = false;
         try {
           if (remote !== undefined) {
             await remote.observe(line.obs, line.scope.projectId, turnRefOf(line));
+            answered = true;
           } else {
-            await observe(line.obs, line.scope, {
+            const { decisions } = await observe(line.obs, line.scope, {
               store: deps.store,
               embed: embed as NonNullable<typeof embed>,
               decide: decide as NonNullable<typeof decide>,
@@ -310,27 +371,28 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
               harness: 'claude-code',
               ...(deps.home !== undefined && { home: deps.home }),
             });
+            answered = decisions.length > 0; // A turn that was all secret asks nobody.
           }
           processed++;
           consecutive = 0;
+          lines[at] = '';
         } catch (e) {
-          if ((e as { holdQueue?: unknown } | null)?.holdQueue === true) {
-            // The account cannot save right now (signed out, no plan, a limit, an outage): keep
-            // this line and the rest exactly as they are and try again on a later drain.
-            held = true;
-            keep.push(raw);
-            budget = 0;
-            continue;
-          }
-          failed++;
-          consecutive++;
-          const next = JSON.stringify({ ...line, attempts: line.attempts + 1 });
-          if (line.attempts + 1 >= MAX_ATTEMPTS) {
-            dead.push(next);
-            deadIds.push(line.id);
+          const error = errorCode(e);
+          lastError = error;
+          const { holdQueue, kind } = (e ?? {}) as { holdQueue?: unknown; kind?: unknown };
+          if (holdQueue !== true) {
+            consecutive++;
+            countFailure(file, at, line);
+          } else if (kind === 'timeout' && slow === undefined) {
+            slow = { file, at, line, error };
           } else {
-            keep.push(next);
+            held = true;
           }
+        }
+        if (answered && slow !== undefined) {
+          countFailure(slow.file, slow.at, slow.line);
+          slow = undefined;
+          commitOpen();
         }
         try {
           const now = new Date();
@@ -339,28 +401,16 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
           // Best effort: keeps a long run from looking stale.
         }
       }
-      if (dead.length > 0) {
-        deadCount += dead.length;
-        appendPrivateFile(path.join(dir, 'dead', name), dead.map((l) => `${l}\n`).join(''));
-      }
-      const committed = withShortLock(`${file}.lock`, COMMIT_LOCK_WAIT_MS, () => {
-        let current: Buffer;
-        try {
-          current = fs.readFileSync(file);
-        } catch {
-          current = Buffer.alloc(0);
-        }
-        // Appends only ever grow the file; everything past `end` arrived during this run.
-        const tail = current.subarray(Math.min(end, current.length));
-        const out = Buffer.concat([Buffer.from(keep.map((l) => `${l}\n`).join(''), 'utf8'), tail]);
-        if (out.length === 0) unlinkQuietly(file);
-        else writeFileAtomic(file, out, 0o600);
-      });
-      if (!committed.ok) {
-        // Lines stay queued and are observed again next run; a duplicate is reconciled.
-        deps.log.write({ ...logBase, outcome: 'commit-lock-busy', counts: {}, timings: {} });
-      }
+      open.push(file);
+      if (slow === undefined) commitOpen();
     }
+    if (slow !== undefined) {
+      // Unless something else stopped the run, it is held for the slow turn, not for what failed
+      // after it: that was counted.
+      if (!held && consecutive < CIRCUIT_BREAKER) lastError = slow.error;
+      held = true;
+    }
+    commitOpen();
   } finally {
     fs.closeSync(lock);
     unlinkQuietly(lockPath);
@@ -381,6 +431,7 @@ export async function drainQueue(deps: HookDeps): Promise<DrainResult> {
     outcome: held ? 'held' : 'ok',
     counts: { processed, failed, remaining },
     timings: { totalMs: performance.now() - t0 },
+    ...(lastError !== undefined && { error: lastError }),
   });
   return { processed, failed, remaining };
 }

@@ -1,6 +1,13 @@
-import { MissingCredentialError } from '@oortmem/core';
+import {
+  DECIDE_VENDORS,
+  MissingCredentialError,
+  decideVendorByEnv,
+  type DecideVendor,
+} from '@oortmem/core';
+import type { DecideErrorKind } from '@oortmem/decide-jev';
 import { OortCloudError } from '../cloud.js';
-import { describeError } from '../describe-error.js';
+import { describeError, isDrexError } from '../describe-error.js';
+import { ROLE_VENDOR, UnusedNaceKeyError } from '../credentials.js';
 import { PROVIDER_ENV } from '../keychain.js';
 import { OortRelayError } from '../relay.js';
 import { Refusal } from '../util.js';
@@ -122,12 +129,9 @@ export class OortInternalError extends OortError {
   }
 }
 
-const ROLE_ENV: Record<ModelRole, string> = {
-  embed: PROVIDER_ENV.voyage,
-  rerank: PROVIDER_ENV.voyage,
-  decide: PROVIDER_ENV.typesafe,
-  write: PROVIDER_ENV.anthropic,
-};
+/** The key variable for a role; `decider` is who decides (`decideVendorOf`). */
+const roleEnv = (role: ModelRole, decider: DecideVendor = DECIDE_VENDORS.jev): string =>
+  role === 'decide' ? decider.envVar : PROVIDER_ENV[ROLE_VENDOR[role]];
 
 /** The role a `MissingCredentialError` is for, from its config key (`writer.apiKey` is `write`). */
 function roleOf(configKey: string): ModelRole {
@@ -137,17 +141,17 @@ function roleOf(configKey: string): ModelRole {
 }
 
 /** The fix a role's missing key takes: free local models for embed and rerank, else a vendor key. */
-export function keyFix(role: ModelRole): string {
+export function keyFix(role: ModelRole, decider: DecideVendor = DECIDE_VENDORS.jev): string {
   if (role === 'embed' || role === 'rerank') return 'oort models pull';
-  return `oort keys set ${role === 'decide' ? 'typesafe' : 'anthropic'}`;
+  return `oort keys set ${role === 'decide' ? decider.key : ROLE_VENDOR[role]}`;
 }
 
-export function needsKey(role: ModelRole, what: string): OortNeedsKeyError {
+export function needsKey(role: ModelRole, what: string, decider?: DecideVendor): OortNeedsKeyError {
   return new OortNeedsKeyError(
     `${what} needs the ${role} model, and no key or local model serves it.`,
     role,
-    ROLE_ENV[role],
-    { fix: keyFix(role) },
+    roleEnv(role, decider),
+    { fix: keyFix(role, decider) },
   );
 }
 
@@ -157,6 +161,16 @@ function sdkFix(fix: string | null): string | null {
     return null;
   return fix;
 }
+
+/** The reasons Oort Cloud's failures have, for the same ones from Nace.AI. */
+const DREX_REASON: Partial<Record<DecideErrorKind, string>> = {
+  auth: 'key-rejected',
+  'no-credit': 'payment-required',
+  'rate-limit': 'rate-limit',
+  server: 'busy',
+  network: 'unreachable',
+  timeout: 'timeout',
+};
 
 /** A safe class name for a message: letters and digits only. */
 const safeName = (e: Error): string => e.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 64) || 'Error';
@@ -284,9 +298,9 @@ function fromCloud(e: OortCloudError): OortError {
 }
 
 /**
- * Any error as an `OortError`. An `OortError` passes through. Engine refusals keep their message
- * (it holds no input values); vendor and unknown errors keep their class name only, never a
- * message or cause that could echo an option or a key.
+ * Any error as an `OortError`. An `OortError` passes through. Engine refusals and Drex's failures
+ * keep their message (ours, with no input values); other vendor and unknown errors keep their class
+ * name only, never a message or cause that could echo an option or a key.
  */
 export function toOortError(e: unknown): OortError {
   if (e instanceof OortError) return e;
@@ -294,12 +308,22 @@ export function toOortError(e: unknown): OortError {
   const err = e instanceof Error ? e : new Error('non-error thrown');
   if (err instanceof MissingCredentialError) {
     const role = roleOf(err.configKey);
-    return new OortNeedsKeyError(err.message, role, err.envVar, { fix: keyFix(role) });
+    const fix =
+      err instanceof UnusedNaceKeyError
+        ? 'oort setup'
+        : keyFix(role, decideVendorByEnv(err.envVar));
+    return new OortNeedsKeyError(err.message, role, err.envVar, { fix });
   }
   if (err.name === 'StoreMigrationRequiredError') {
     return new OortRefusedError(
       'The store needs a migration and migrate is false; run `oort doctor`, or create the handle with migrate: true.',
       { fix: 'oort doctor', reason: 'migration-required' },
+    );
+  }
+  if (err.name === 'StoreNewerError') {
+    return new OortRefusedError(
+      'A newer Oort upgraded the store, and this version of oortmem cannot read it. The memories are safe; update oortmem to at least that version.',
+      { fix: 'oort update', reason: 'store-newer' },
     );
   }
   if ((err as { code?: unknown }).code === 'SQLITE_BUSY') {
@@ -380,6 +404,19 @@ export function toOortError(e: unknown): OortError {
       ...(err.kind === 'rate-limit' && { retryable: true }),
     });
   }
+  if (isDrexError(err)) {
+    const { drex } = DECIDE_VENDORS;
+    const opts: OortErrorOptions = {
+      fix,
+      ...(DREX_REASON[err.kind] !== undefined && { reason: DREX_REASON[err.kind] }),
+      ...(err.status !== undefined && { status: err.status }),
+      ...(info.retryable === true && { retryable: true }),
+    };
+    if (info.code === 'needs-key')
+      return new OortNeedsKeyError(err.message, 'decide', drex.envVar, opts);
+    if (info.code === 'refused') return new OortRefusedError(err.message, opts);
+    if (info.code === 'network') return new OortNetworkError(err.message, opts);
+  }
   if (own) {
     const reason = err.message.startsWith('scope_denied') ? 'scope-denied' : undefined;
     const opts = { fix, ...(reason !== undefined && { reason }) };
@@ -401,7 +438,7 @@ export function toOortError(e: unknown): OortError {
       case 'refused':
         return new OortRefusedError(err.message, opts);
       case 'needs-key':
-        return new OortNeedsKeyError(err.message, 'write', ROLE_ENV.write, opts);
+        return new OortNeedsKeyError(err.message, 'write', roleEnv('write'), opts);
       case 'internal':
         return new OortInternalError(err.message, opts);
     }
