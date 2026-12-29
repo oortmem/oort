@@ -551,15 +551,30 @@ export function rewrittenValidity(
 }
 
 /**
+ * Where a memory that starts at `start` ends when one that starts at `next` follows it, as
+ * `observe` closes it: never before its own start, or after the end a text gave it (`end`).
+ */
+const closedBy = (start: string, end: string | null, next: string): string =>
+  endBy({ validTo: endAfter(start, end) }, Date.parse(next) > Date.parse(start) ? next : start);
+
+/**
  * `next` for a memory whose own text did not change, only a date it took from another: what held
  * at the forget still does, until the end a text gave it (`end`, null for none), and what did not
- * still does not (`staysEnded`).
+ * still does not (`staysEnded`). It ends at the latest where the next one after it starts
+ * (`after`, null when there is none): both would else be current from then on.
  */
-function asItHeld(m: Memory, next: Validity, end: string | null, now: Date): Dates {
+function asItHeld(
+  m: Memory,
+  next: Validity,
+  end: string | null,
+  after: string | null,
+  now: Date,
+): Dates {
   const said = rewriteTurnOf(m).at;
   const t = now.getTime();
   if (!holdsAt(m, t) || holdsAt(next, t)) return staysEnded(m, next, said.getTime(), t);
   const validFrom = Date.parse(next.validFrom) <= t ? next.validFrom : said.toISOString();
+  if (after !== null) return { validFrom, validTo: closedBy(validFrom, end, after) };
   if (!isCurrent(m, now)) return { validFrom, validTo: now.toISOString() };
   // No other fact ends it any more, and neither does a text whose end has passed.
   const isAhead = end !== null && Date.parse(end) > t;
@@ -596,13 +611,15 @@ interface Change {
  * The validity of a correction whose prior went from `was` to `to`. It took each bound its own
  * text does not set from the prior (`observe`'s CORRECT), and the start too when the prior was
  * current and its own still ahead. What it still has as it took it becomes the prior's new one.
- * `end` is the end a text gives it now, `next` where the fact that superseded it starts.
+ * `end` is the end a text gives it now, `next` where the fact that superseded it starts, and
+ * `after` where the next one that keeps a start does (`redateAround`).
  */
 function correctedValidity(
   m: Memory,
   { was, to, ends }: Change,
   end: string | null,
   next: string | null,
+  after: string | null,
   now: Date,
 ): Dates {
   const own = carriedInterval(m.source.decisions);
@@ -622,23 +639,29 @@ function correctedValidity(
   if (took && !isOwnStart) until = ends.get(m.validTo) ?? null;
   // One with a start of its own does not end with the prior, which a forget can end (`staysEnded`).
   else if (took) until = end === m.validTo ? end : endAfter(start, end);
-  return asItHeld(m, between(m, start, until, closedAt(m, isStated, next)), end, now);
+  return asItHeld(m, between(m, start, until, closedAt(m, isStated, next)), end, after, now);
 }
 
 /**
  * The validity of a memory whose successor `was` now starts at `to`, when it was closed where that
- * started, or did before a refine. It ends where the successor now starts, as `observe` closes it,
- * so never after the end a text gave it (`end`); there too when the change was still ahead and went
- * with its date (`asItHeld`).
+ * started, or did before a refine. As `observe` closes it (`closedBy`), it ends where the next one
+ * after it starts (`after`). One that had ended, or that nothing follows any more (null), ends
+ * where the successor now starts; at `end` when it held and that change was still ahead, so it
+ * went with its date (`asItHeld`).
  */
-function closedValidity(m: Memory, was: Memory, to: string, end: string | null, now: Date): Dates {
+function closedValidity(
+  m: Memory,
+  was: Memory,
+  to: string,
+  end: string | null,
+  after: string | null,
+  now: Date,
+): Dates {
   if (m.validTo === null) return m;
   if (![was.validFrom, ...statedBounds(was, 'validFrom')].includes(m.validTo)) return m;
   if (ownBounds(m, 'validTo', rewriteTurnOf(m)).includes(m.validTo)) return m;
-  const at = Date.parse(to) > Date.parse(m.validFrom) ? to : m.validFrom;
-  const stated = { validTo: endAfter(m.validFrom, end) };
-  const next = { validFrom: m.validFrom, validTo: endBy(stated, at) };
-  return asItHeld(m, next, end, now);
+  const next = { validFrom: m.validFrom, validTo: closedBy(m.validFrom, end, after ?? to) };
+  return asItHeld(m, next, end, after, now);
 }
 
 /** Runs `fn` over `items`, at most `limit` at once, results in order. */
@@ -672,8 +695,9 @@ const slottedIn = (m: Memory): boolean =>
  * Those are the ones before it that were closed where it started (`closedValidity`), and the one
  * that corrected it (`correctedValidity`), whose own neighbours follow. One that slotted in
  * between is passed over. Only their validity changes, no text and no vector, each as it is now
- * (`changeMemory`). `gone` is the forgotten one, still stored: no end comes from its text. Returns
- * the ones that keep an old date, with the reason.
+ * (`changeMemory`). `gone` is the forgotten one, still stored: no end comes from its text. `begun`
+ * are the ones that had begun before the forget changed any. Returns the ones that keep an old
+ * date, with the reason.
  */
 async function redateAround(
   store: MemoryStore,
@@ -681,6 +705,7 @@ async function redateAround(
   was: Memory,
   to: Memory,
   gone: Memory,
+  begun: ReadonlySet<string>,
   now: Date,
 ): Promise<ForgetOutcome['notRewritten']> {
   const kept: ForgetOutcome['notRewritten'] = [];
@@ -694,6 +719,22 @@ async function redateAround(
       if (x.id === gone.supersededBy && gone.endReason !== 'corrected') break;
       x = x.supersedes === null ? null : await store.get(grant, x.supersedes);
       if (x?.endReason !== 'corrected') break;
+    }
+    return null;
+  };
+  /**
+   * Where the next one after `m` starts, once linked past the forgotten one; null when none does,
+   * or when `m` had ended. A corrected one is passed over, and so is one that was still to begin
+   * and lost its start: it went to the history with the forgotten text.
+   */
+  const nextStart = async (m: Memory): Promise<string | null> => {
+    const t = now.getTime();
+    if (m.validTo === null || m.expiredAt !== null || Date.parse(m.validTo) <= t) return null;
+    let x: Memory | null = m;
+    for (let n = 0; x !== null && x.supersededBy !== null && n <= MAX_CHAIN; n++) {
+      x = await store.get(grant, x.supersededBy);
+      if (x === null || x.id === gone.id || x.endReason === 'corrected') continue;
+      if (begun.has(x.id) || Date.parse(x.validFrom) > t) return x.validFrom;
     }
     return null;
   };
@@ -723,18 +764,11 @@ async function redateAround(
     kept.push({ id, reason: writable ? 'changed' : 'not-writable' });
     return undefined;
   };
-  const [back, on] = [new Set([was.id]), new Set([was.id])];
-  const queue: Change[] = [{ was, to, ends: endsOf(was, to, new Map()) }];
-  for (let change = queue.shift(); change !== undefined; change = queue.shift()) {
-    const { was, to, ends } = change;
-    for (let id = was.supersedes; id !== null && !back.has(id);) {
-      back.add(id);
-      const x = await redate(id, async (m) =>
-        closedValidity(m, was, to.validFrom, await statedEnd(m), now),
-      );
-      if (x === undefined || (x.to === x.was && !slottedIn(x.was))) break;
-      id = x.was.supersedes;
-    }
+  // First the ones after it: the ones before it end where those start now.
+  const changes: Change[] = [{ was, to, ends: endsOf(was, to, new Map()) }];
+  const on = new Set([was.id]);
+  for (const change of changes) {
+    const { was, ends } = change;
     if (was.endReason !== 'corrected') continue;
     for (let id = was.supersededBy; id !== null && !on.has(id);) {
       on.add(id);
@@ -746,13 +780,25 @@ async function redateAround(
               change,
               await statedEnd(m),
               await startOfNext(store, grant, m),
+              await nextStart(m),
               now,
             ),
       );
       id = x !== undefined && slottedIn(x.was) ? x.was.supersededBy : null;
       if (x !== undefined && !slottedIn(x.was)) {
-        queue.push({ ...x, ends: endsOf(x.was, x.to, ends) });
+        changes.push({ ...x, ends: endsOf(x.was, x.to, ends) });
       }
+    }
+  }
+  const back = new Set([was.id]);
+  for (const { was, to } of changes) {
+    for (let id = was.supersedes; id !== null && !back.has(id);) {
+      back.add(id);
+      const x = await redate(id, async (m) =>
+        closedValidity(m, was, to.validFrom, await statedEnd(m), await nextStart(m), now),
+      );
+      if (x === undefined || (x.to === x.was && !slottedIn(x.was))) break;
+      id = x.was.supersedes;
     }
   }
   return kept;
@@ -867,6 +913,9 @@ export async function forgetMemory(
     changed.set(m.id, { next, was: changed.get(m.id)?.was ?? m });
   const seen = new Set<string>([id]);
   let walked = 0;
+  /** The memories around it that had begun, by their dates as they are before any changes. */
+  const begun = new Set<string>();
+  const hasBegun = (m: Memory) => Date.parse(m.validFrom) <= now.getTime();
   /** The later memories whose late texts go. */
   const later = new Set<string>();
   for (let next = target.supersededBy; next !== null && !seen.has(next);) {
@@ -877,6 +926,7 @@ export async function forgetMemory(
       if (next === target.supersededBy) over.supersededBy = null;
       break;
     }
+    if (hasBegun(m)) begun.add(m.id);
     if (walked < MAX_CHAIN && grantWrites(grant, m)) {
       later.add(m.id);
       if (m.source.decisions.some(isLateText)) {
@@ -901,6 +951,7 @@ export async function forgetMemory(
   let back = 0;
   for (let m = prior; m !== null && !apart(m) && !seen.has(m.id); back++) {
     seen.add(m.id);
+    if (hasBegun(m)) begun.add(m.id);
     const after = !(Date.parse(m.createdAt) <= born);
     if (!isJudgment(m) && after && restated(forgotten, m).length > 0) {
       if (back < MAX_CHAIN) candidates.push(m);
@@ -1025,7 +1076,7 @@ export async function forgetMemory(
   for (const { was, to } of moved) {
     const at = was.id === id ? to : ((await store.get(grant, was.id)) ?? to);
     // Linked past the forgotten one: it is about to go, so nothing is written to it.
-    for (const x of await redateAround(store, grant, relinked(was), at, target, now)) {
+    for (const x of await redateAround(store, grant, relinked(was), at, target, begun, now)) {
       if (!outcome.notRewritten.some((n) => n.id === x.id)) outcome.notRewritten.push(x);
     }
   }

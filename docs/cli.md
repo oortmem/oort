@@ -3020,9 +3020,11 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    would then become current, or what replaced it now starts before that end. One that corrected it
    and took its start or end gets the new one, but no end from before a start of its own. One that
    ended where it started now ends where it was said, or at the end its own text states when that is
-   earlier, so a recall as of a day in between finds the earlier memory. One that was current until
-   a start still ahead stays current. One that kept changing meanwhile, or that this agent may not
-   change, keeps its date and is named like a memory that was not rewritten.
+   earlier, so a recall as of a day in between finds the earlier memory. One that was to end at a
+   start still ahead now ends where the next memory in the chain starts, whether that has passed or
+   is still ahead. With no next one, a current memory stays current, and one that was itself still
+   to begin never does. One that kept changing meanwhile, or that this agent may not change, keeps
+   its date and is named like a memory that was not rewritten.
 
 A later memory is one written after the forgotten one. A turn saved late can have put it in front
 in the chain, as history; it is checked in the same way.
