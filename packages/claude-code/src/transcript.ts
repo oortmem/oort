@@ -289,10 +289,10 @@ const quoted = (s: string): string => JSON.stringify(s.replace(/[\s\u0085]+/g, '
 function answerOf(row: Row): string | undefined {
   const out = objectOf(row['toolUseResult']);
   if (out === undefined || out['afkTimeoutMs'] !== undefined) return undefined;
-  const by = objectOf(row['permissionDecision']);
-  if (by !== undefined) {
-    const person = by['source'] === 'user_temporary' || by['source'] === 'user_permanent';
-    if (by['decision'] !== 'accept' || !person) return undefined;
+  if (row['permissionDecision'] !== undefined) {
+    const by = objectOf(row['permissionDecision']);
+    const person = by?.['source'] === 'user_temporary' || by?.['source'] === 'user_permanent';
+    if (by?.['decision'] !== 'accept' || !person) return undefined;
   }
   const line = (question: string, answer: string, notes = ''): string =>
     `The assistant asked ${quoted(scrubThenCut(question, QUESTION_CHARS))} and the user answered ` +

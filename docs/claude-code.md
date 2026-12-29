@@ -315,10 +315,15 @@ it. Skill texts, compaction summaries and other rows that Claude Code adds by it
 split a turn.
 
 Your side of a turn holds what you typed and what you answered when Claude asked with its question
-tool (`AskUserQuestion`), by choosing or in your own words. The question is marked as Claude's. A
-question that you skipped or closed, that timed out, or that a rule or a hook answered has no answer
-from you (Claude Code versions that do not record who answered: Oort takes the answer as yours). What any other tool returns is never yours, also when its text says that you approved
-something.
+tool (`AskUserQuestion`), by choosing or in your own words. The question is marked as Claude's. What
+any other tool returns is never yours, also when its text says that you approved something.
+
+Oort reads such an answer from the data that Claude Code keeps beside the tool's result, as its
+published types describe it, never from the text. A question has no answer from you when that data
+says that it was skipped or closed, that it timed out, or that a rule or a hook decided. A version
+that keeps the data in another form gives no answer. Two answers can count as yours that are not:
+one from a hook, on versions that do not record who decided, and one from a program that runs Claude
+Code through the Agent SDK and answers in your place without saying so.
 
 The writer is told what follows from that:
 
