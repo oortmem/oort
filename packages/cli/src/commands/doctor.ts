@@ -300,7 +300,7 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       name: 'decide model',
       status: 'warn',
       detail: otherModelText(other),
-      fix: `run oort update: a newer Oort may have a cut-off for ${other.answered}. oort inspect lists what was saved meanwhile`,
+      fix: `run oort update: a newer Oort may have a cut-off for ${other.answered}`,
     });
   }
   const unused = isDecideProvider(named)

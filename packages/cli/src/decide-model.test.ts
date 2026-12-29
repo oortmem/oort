@@ -3,13 +3,16 @@
  * (CON-216), as it does once a model is retired. Turns are still saved, and the person is told.
  */
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enqueueObservations } from '@oortmem/claude-code';
-import { localScope } from '@oortmem/core';
+import { VERSION, localScope } from '@oortmem/core';
 import { KEY, answering, embedder, machine, writer } from '../test/fake-nace.js';
 import { data, tmpdir } from '../test/helpers.js';
 import { createOortWith } from './sdk/create.js';
+import { startDaemon } from './serve-daemon.js';
+import { wire } from './wire.js';
 
 const ASKED = 'drex-max-v2.5';
 const OTHER = 'drex-max-v3';
@@ -123,41 +126,91 @@ describe('doctor.says-when-another-drex-model-answers', () => {
   });
 });
 
-it('sdk.a-save-warns-while-another-drex-model-answers', async () => {
-  const home = path.join(tmpdir('oort-decide-model-'), 'oort-home');
+describe('a save warns while another Drex model answers', () => {
   let reply = from(OTHER);
-  vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
-    const body = String(init?.body);
-    const { questions } = JSON.parse(body) as { questions: Parameters<typeof reply>[0] };
-    return reply(questions, { body, signal: init!.signal! });
-  });
-  const oort = await createOortWith(
-    {
-      mode: 'local',
-      home,
-      cwd: path.dirname(home),
-      env: { HOME: path.dirname(home) },
-      keys: { nace: KEY },
-      keySources: ['explicit'],
-    },
-    { adapters: { embed: embedder, write: writer } },
-  );
-  const turn = (fact: string) => ({ user: `Remember this: ${fact}`, assistant: `Noted: ${fact}` });
   const warning = {
     code: 'decide-model-changed',
     message: expect.stringMatching(/drex-max-v3.*drex-max-v2\.5/) as string,
   };
-  try {
-    const observed = await oort.observe(turn(FACT));
-    expect(observed).toMatchObject({ outcome: 'added', warnings: [warning] });
-    const remembered = await oort.remember('The team deploys on Tuesdays.');
-    expect(remembered).toMatchObject({ results: [{ outcome: 'added' }], warnings: [warning] });
-    // `oort doctor` on the same home says it too.
-    expect(fs.existsSync(noteFile(home))).toBe(true);
+  const adapters = { embed: embedder, write: writer };
 
-    reply = from(ASKED);
-    expect((await oort.observe(turn('The office is in Lund.'))).warnings).toEqual([]);
-  } finally {
-    await oort.close();
+  function home(config?: unknown): string {
+    const dir = path.join(tmpdir('oort-decide-model-'), 'oort-home');
+    fs.mkdirSync(dir, { mode: 0o700 });
+    if (config !== undefined)
+      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
+    reply = from(OTHER);
+    vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+      const body = String(init?.body);
+      const { questions } = JSON.parse(body) as { questions: Parameters<typeof reply>[0] };
+      return reply(questions, { body, signal: init!.signal! });
+    });
+    return dir;
   }
+
+  it('in the SDK, from the next reply on', async () => {
+    const dir = home();
+    const cwd = path.dirname(dir);
+    const oort = await createOortWith(
+      {
+        mode: 'local',
+        home: dir,
+        cwd,
+        env: { HOME: cwd },
+        keys: { nace: KEY },
+        keySources: ['explicit'],
+      },
+      { adapters },
+    );
+    const turn = (fact: string) => ({
+      user: `Remember this: ${fact}`,
+      assistant: `Noted: ${fact}`,
+    });
+    try {
+      const observed = await oort.observe(turn(FACT));
+      expect(observed).toMatchObject({ outcome: 'added', warnings: [warning] });
+      const remembered = await oort.remember('The team deploys on Tuesdays.');
+      expect(remembered).toMatchObject({ results: [{ outcome: 'added' }], warnings: [warning] });
+      reply = from(ASKED);
+      expect((await oort.observe(turn('The office is in Lund.'))).warnings).toEqual([]);
+    } finally {
+      await oort.close();
+    }
+  });
+
+  it('over HTTP from `oort serve`, which notes it for doctor too', async () => {
+    const dir = home({ decide: { provider: 'drex' } });
+    const cwd = path.dirname(dir);
+    const daemon = await startDaemon({
+      home: dir,
+      env: { HOME: cwd, OORT_HOME: dir, OORT_NO_KEYCHAIN: '1', NACE_API_KEY: KEY },
+      wire,
+      version: VERSION,
+      idleMs: 600_000,
+      spawnDrain: () => {},
+      log: () => {},
+      warmCwd: cwd,
+      createHandle: (o) => createOortWith(o, { adapters }),
+    });
+    try {
+      const body = await new Promise<string>((resolve, reject) => {
+        const headers = { 'content-type': 'application/json', 'oort-cwd': cwd };
+        const where = { socketPath: daemon.socket, method: 'POST', path: '/v1/remember', headers };
+        const req = http.request(where, (res) => {
+          let text = '';
+          res.on('data', (c: Buffer) => (text += c.toString('utf8')));
+          res.on('end', () => resolve(text));
+        });
+        req.on('error', reject);
+        req.end(JSON.stringify({ facts: [FACT] }));
+      });
+      expect(JSON.parse(body)).toMatchObject({
+        ok: true,
+        data: { results: [{ outcome: 'added' }], warnings: [warning] },
+      });
+      expect(JSON.parse(fs.readFileSync(noteFile(dir), 'utf8'))).toMatchObject({ answered: OTHER });
+    } finally {
+      await daemon.stop('test');
+    }
+  });
 });
