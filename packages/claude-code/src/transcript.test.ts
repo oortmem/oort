@@ -918,6 +918,13 @@ describe('what the user types while Claude works (CON-237)', () => {
         r.reply('a2', 'Skipped.'),
       ),
     ).toEqual([['Skip the second file.', 'a2']]);
+    // A turn whose start the file does not have counts from the first thing the user says in it.
+    const [reply, end] = [r.reply('a1', 'Reading.'), r.reply('a2', 'Skipped.')];
+    expect(said(reply, r.queued('q1', 'Skip the second file.'), end)).toEqual([
+      ['Skip the second file.', 'a2'],
+    ]);
+    const nothing = r.queued('q1', '<system-reminder>hidden</system-reminder>');
+    expect(said(reply, nothing, end)).toEqual([]);
   });
 
   it('parser.a-message-that-claude-did-not-get-to-goes-with-what-is-answered-next', () => {
@@ -1002,9 +1009,10 @@ describe('what the user types while Claude works (CON-237)', () => {
     ['that-is-a-shell-command', { commandMode: 'bash' }],
     ['without-a-mode', { commandMode: undefined }],
     ['that-is-injected', { isMeta: true }],
+    ['that-is-injected-in-another-shape', { isMeta: 'true' }],
     ['in-an-injected-row', {}, { isMeta: true }],
     ['of-a-subagents-chain', {}, { isSidechain: true }],
-    ['of-another-type', { type: 'hook_success', of: 'queued_command' }],
+    ['of-another-type', { type: 'hook_success', of: { type: 'queued_command' } }],
     ['without-text', { prompt: undefined }],
     ['with-text-of-another-shape', { prompt: { text: 'Merge it now.' } }],
     ['without-an-id', {}, { uuid: undefined }],

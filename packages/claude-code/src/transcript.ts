@@ -2,9 +2,9 @@ import { scrub, type Observation } from '@oortmem/core';
 
 /**
  * Claude Code session transcripts (`~/.claude/projects/<project>/<session>.jsonl`).
- * Only `user` and `assistant` rows carry conversation; every other row type
- * (`attachment`, `system`, `api-request`, `file-history-snapshot`,
- * `queue-operation`, titles, cost state, ...) is skipped.
+ * `user` and `assistant` rows carry conversation, and so does one kind of `attachment` row: a
+ * message typed while Claude works (`queuedMessage`). Every other row (`system`, `api-request`,
+ * `file-history-snapshot`, `queue-operation`, titles, cost state, ...) is skipped.
  */
 
 export interface Turn {
@@ -15,8 +15,11 @@ export interface Turn {
   role: 'user' | 'assistant';
   text: string;
   toolSummaries: string[];
-  /** What the user answered to the questions this assistant turn asked (`answerOf`). */
-  answers?: string[];
+  /**
+   * What the user said while this assistant turn ran, in order: answers to its questions
+   * (`answerOf`) and messages that reached Claude between two calls (`queuedMessage`).
+   */
+  said?: string[];
   /** The last row's timestamp. */
   timestamp: string;
   sessionId: string;
@@ -169,11 +172,12 @@ export function scrubThenCut(s: string, n: number): string {
 
 /**
  * Cheap pre-filter: a message row always carries a top-level `"type":"user"` or
- * `"type":"assistant"`. Lines without either (the bulky `api-request` rows, for
- * one) are never handed to `JSON.parse`. Nested occurrences inside strings are
- * escaped (`\"type\"`), so they never match.
+ * `"type":"assistant"`, or an attachment with `"type":"queued_command"`. Lines
+ * without any (the bulky `api-request` rows, for one) are never handed to
+ * `JSON.parse`. Nested occurrences inside strings are escaped (`\"type\"`), so
+ * they never match.
  */
-const MESSAGE_ROW = /"type":\s*"(?:user|assistant)"/;
+const MESSAGE_ROW = /"type":\s*"(?:user|assistant|queued_command)"/;
 
 type Row = Record<string, unknown>;
 type Block = Record<string, unknown>;
@@ -359,6 +363,49 @@ function answerOf(row: Row): string | undefined {
   return lines.length === 0 ? undefined : lines.join('\n');
 }
 
+/** The type `queuedMessage` gives a row: no row of a transcript has it. */
+const QUEUED = 'queued';
+
+/**
+ * The row of a message that a person typed while Claude worked, with the message where a `user` row
+ * has it. Claude Code hands such a message to Claude between two calls, in the same turn. It uses the
+ * same rows for what background tasks and other agents send, so every flag has to say that a person
+ * typed this one. The row's `rendered` text is not read: it has Claude Code's own words around it.
+ */
+function queuedMessage(row: Row): Row | undefined {
+  const own = objectOf(row['attachment']);
+  if (
+    own?.['type'] !== 'queued_command' ||
+    own['commandMode'] !== 'prompt' ||
+    own['humanTurn'] !== true ||
+    !!own['isMeta'] ||
+    objectOf(own['origin'])?.['kind'] !== 'human'
+  ) {
+    return undefined;
+  }
+  const id = str(own['source_uuid']) ?? row['uuid'];
+  return { ...row, type: QUEUED, id, message: { content: own['prompt'] } };
+}
+
+/** The row of a slash command: its name and a message, in either order, then what follows the name. */
+const COMMAND =
+  /^\s*(?:<command-(?:name|message)>[^<]*<\/command-(?:name|message)>\s*){1,2}<command-args>([\s\S]*)<\/command-args>\s*$/;
+const COMMAND_NAME = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/;
+/** How the row starts that holds what a command printed that only changes Claude Code itself. */
+const COMMAND_OUTPUT = /^\s*<local-command-stdout>/;
+
+/**
+ * A slash command as the person typed it (`/ship merge PR 12`), when there is text after its name.
+ * The row must name a person as its sender: the model can call a command too, and then the text is
+ * the model's.
+ */
+function commandText(row: Row, raw: string): string | undefined {
+  if (row['type'] !== 'user' || objectOf(row['origin'])?.['kind'] !== 'human') return undefined;
+  const args = stripBlocks(COMMAND.exec(raw)?.[1] ?? '', USER_BLOCKS).trim();
+  const name = COMMAND_NAME.exec(raw)?.[1];
+  return args === '' || name === undefined ? undefined : `/${name} ${args}`;
+}
+
 /** A row that is conversation: a user or assistant message on the main chain, or a message to it. */
 function messageRow(line: string): Row | undefined {
   if (!MESSAGE_ROW.test(line)) return undefined;
@@ -369,8 +416,10 @@ function messageRow(line: string): Row | undefined {
     return undefined;
   }
   if (typeof r !== 'object' || r === null || Array.isArray(r)) return undefined;
-  const row = r as Row;
-  if (row['type'] !== 'user' && row['type'] !== 'assistant') return undefined;
+  const parsed = r as Row;
+  const row = parsed['type'] === 'attachment' ? queuedMessage(parsed) : parsed;
+  if (row === undefined) return undefined;
+  if (row === parsed && row['type'] !== 'user' && row['type'] !== 'assistant') return undefined;
   if (row['isSidechain'] === true) return undefined;
   // Injected rows: caveats, skill bodies, compaction summaries, synthetic API errors.
   if (
@@ -412,6 +461,10 @@ export interface MessageRow {
   asks: string[];
   /** What the user answered to the call `to`: of the turn before, like the results. */
   answer?: { to: string; text: string };
+  /** Set for a message typed while Claude worked: the uuid it has, or would have, as a `user` row. */
+  queued?: string;
+  /** Whether `text` is a slash command, or the row is what such a command printed. */
+  command?: 'typed' | 'output';
   offset: number;
 }
 
@@ -419,7 +472,8 @@ export interface MessageRow {
 export function readMessageRow(line: string, offset: number): MessageRow | undefined {
   const row = messageRow(line);
   if (row === undefined) return undefined;
-  const role = row['type'] as 'user' | 'assistant';
+  const role = row['type'] === 'assistant' ? 'assistant' : 'user';
+  const queued = row['type'] === QUEUED ? (row['id'] as string) : undefined;
   const content = blocksOf((row['message'] as Row)['content']);
   if (content === undefined) return undefined;
   const texts: string[] = [];
@@ -451,7 +505,12 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
   if (results.length > 1) answer = undefined;
   const raw = texts.filter((t) => t.length > 0).join('\n');
   const others = isFromOthers(row);
-  const text = others ? '' : stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS);
+  const typed = commandText(row, raw);
+  const text = others
+    ? ''
+    : (typed ?? stripBlocks(raw, role === 'user' ? USER_BLOCKS : ASSISTANT_BLOCKS));
+  if (queued !== undefined && text === '') return undefined;
+  const command = typed !== undefined ? 'typed' : COMMAND_OUTPUT.test(raw) ? 'output' : undefined;
   return {
     role,
     uuid: row['uuid'] as string,
@@ -465,6 +524,8 @@ export function readMessageRow(line: string, offset: number): MessageRow | undef
     results,
     asks,
     ...(answer !== undefined && { answer }),
+    ...(queued !== undefined && { queued }),
+    ...(role === 'user' && command !== undefined && { command }),
     offset,
   };
 }
@@ -485,15 +546,23 @@ export interface MergedTurns {
 /**
  * Merges message rows into alternating user and assistant turns, keeping the
  * uuids of the rows behind each turn. Rules:
- * - only `user`/`assistant` rows; sidechain, meta and malformed rows are skipped;
+ * - only `user`/`assistant` rows and messages typed while Claude works; sidechain, meta and
+ *   malformed rows are skipped;
  * - consecutive assistant rows (Claude Code writes one row per content block)
  *   merge into one assistant turn; `thinking` blocks are ignored;
  * - `tool_use` blocks become `"<name>(<first 120 chars of input>)"` summaries;
  * - a user row holding only `tool_result` blocks merges into the previous
  *   turn's summaries as `"result: <first 200 chars>"`; mixed rows contribute
  *   their results to the previous turn and their text to a new user turn;
- * - the user's answer to a question the turn asked (`answerOf`) is kept in its `answers`, matched to
+ * - the user's answer to a question the turn asked (`answerOf`) is kept in its `said`, matched to
  *   the call by id. The call must be in that same turn, so a read that starts later cannot differ;
+ * - a message typed while Claude works (`queuedMessage`) is kept in the `said` of the turn it reaches,
+ *   which is the one that goes on after it. The turn is not split: its first half would be a turn
+ *   with a new id, and an import would save again what it holds. When Claude does not go on (the user
+ *   interrupts it), the message is a user turn of its own before the next one. With no row after it,
+ *   which of the two it is cannot be told yet, and it is left out until the next read;
+ * - of a queued message that is also the next user turn, that turn keeps the text;
+ * - a slash command that only prints something is no message: its text is taken back;
  * - `HARNESS_TAGS` blocks and `<oort-memory>` are stripped from user text, and
  *   `<oort-memory>` from assistant text; a user row holding only harness output,
  *   or a message from somebody else (`isFromOthers`), becomes a user turn with
@@ -504,28 +573,78 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
   let cut = -1;
   /** The questions of the last turn, by the id of the call: whether they still have no answer. */
   let open = new Map<string, boolean>();
+  /**
+   * Queued messages: those that no row has shown the turn of yet, with their place `at` among what
+   * was said in the last turn, and those the last turn has. Only what comes after a message decides
+   * where it goes, never an answer: a read that starts after the question cannot match that.
+   */
+  let waiting: { row: MessageRow; at: number }[] = [];
+  let taken: MessageRow[] = [];
+  /** The last turn, when a slash command started it. */
+  let command: Turn | undefined;
+
+  const start = (r: MessageRow): void => {
+    if (
+      cut < 0 &&
+      r.role === 'user' &&
+      turns.at(-1)?.turn.role === 'assistant' &&
+      r.results.length === 0 &&
+      isTime(r.timestamp ?? '')
+    ) {
+      cut = turns.length;
+    }
+    open = new Map(r.asks.map((id) => [id, true]));
+    taken = [];
+    const turn: Turn = {
+      uuid: r.uuid,
+      parentUuid: r.parentUuid,
+      role: r.role,
+      text: r.text,
+      toolSummaries: r.role === 'user' ? [] : [...r.summaries],
+      timestamp: r.timestamp ?? '',
+      sessionId: r.sessionId,
+      cwd: r.cwd,
+    };
+    command = r.command === 'typed' ? turn : undefined;
+    turns.push({ turn, rowUuids: [r.uuid], offset: r.offset });
+  };
+  const startWaiting = (): void => {
+    for (const q of waiting) start(q.row);
+    waiting = [];
+  };
+  /** The turn went on after what waits, so that reached Claude in it. */
+  const take = (t: Turn): void => {
+    for (const q of [...waiting].reverse()) (t.said ??= []).splice(q.at, 0, q.row.text);
+    taken.push(...waiting.map((q) => q.row));
+    waiting = [];
+  };
+
   for (const r of rows) {
     const prev = turns.at(-1);
-    if (r.role === 'user') {
+    if (r.queued !== undefined) {
+      // A resumed session can write a row again.
+      if ([...taken, ...waiting.map((q) => q.row)].some((q) => q.queued === r.queued)) continue;
+      waiting.push({ row: r, at: prev?.turn.said?.length ?? 0 });
+    } else if (r.role === 'user') {
       if (r.results.length > 0 && prev !== undefined) prev.turn.toolSummaries.push(...r.results);
       if (r.answer !== undefined && prev !== undefined && open.get(r.answer.to) === true) {
         open.set(r.answer.to, false);
-        (prev.turn.answers ??= []).push(r.answer.text);
+        (prev.turn.said ??= []).push(r.answer.text);
       }
+      if (r.command === 'output' && command !== undefined) command.text = '';
       // A tool-result row (even one carrying a system reminder) stays part of the turn.
       if (r.text.length === 0 && (!r.hadText || r.results.length > 0)) continue;
       // A row of only harness output, or not from the user, becomes an empty user turn: what Claude
       // says next answers that, not the previous prompt.
-      if (
-        cut < 0 &&
-        prev?.turn.role === 'assistant' &&
-        r.results.length === 0 &&
-        isTime(r.timestamp ?? '')
-      ) {
-        cut = turns.length;
-      }
+      const same = (q: MessageRow): boolean => q.queued === r.uuid || q.text === r.text;
+      for (const q of taken.filter(same))
+        prev?.turn.said?.splice(prev.turn.said.indexOf(q.text), 1);
+      waiting = waiting.filter((q) => !same(q.row));
+      startWaiting();
+      start(r);
     } else if (prev?.turn.role === 'assistant') {
       const t = prev.turn;
+      take(t);
       if (r.text.length > 0) t.text = t.text.length > 0 ? `${t.text}\n${r.text}` : r.text;
       t.toolSummaries.push(...r.summaries);
       // A resumed session can write a call and its result again: the first answer stands.
@@ -533,23 +652,10 @@ export function mergeRows(rows: readonly MessageRow[]): MergedTurns {
       t.uuid = r.uuid;
       t.timestamp = r.timestamp ?? t.timestamp;
       prev.rowUuids.push(r.uuid);
-      continue;
+    } else {
+      startWaiting();
+      start(r);
     }
-    open = new Map(r.asks.map((id) => [id, true]));
-    turns.push({
-      turn: {
-        uuid: r.uuid,
-        parentUuid: r.parentUuid,
-        role: r.role,
-        text: r.text,
-        toolSummaries: r.role === 'user' ? [] : [...r.summaries],
-        timestamp: r.timestamp ?? '',
-        sessionId: r.sessionId,
-        cwd: r.cwd,
-      },
-      rowUuids: [r.uuid],
-      offset: r.offset,
-    });
   }
   return { turns, cut };
 }
@@ -604,11 +710,12 @@ function nearestKnownTimestamps(turns: Turn[]): string[] {
  * One observation per user→assistant pair, at the assistant turn's timestamp
  * (or the nearest known one when it has none, see `nearestKnownTimestamps`).
  * Consecutive user turns (an interrupted prompt and its retry) are joined; an
- * assistant turn without a user turn before it, and a trailing unanswered user
- * turn, yield nothing. A reply to harness-only rows (a background task report,
- * say) or to a subagent's report is observed with `userText: ""`: no text is
- * invented for the user. What the user answered to the turn's questions comes after
- * what they typed. When both sides are empty after stripping, the pair
+ * assistant turn without a user turn before it, in which the user said nothing
+ * either, and a trailing unanswered user turn, yield nothing. A reply to
+ * harness-only rows (a background task report, say) or to a subagent's report is
+ * observed with `userText: ""`: no text is invented for the user. What the user
+ * said while the turn ran comes after what they typed before it, and all of the
+ * turn's text is the reply. When both sides are empty after stripping, the pair
  * yields nothing.
  */
 export function pairTurns(turns: Turn[]): PairedObservation[] {
@@ -620,8 +727,9 @@ export function pairTurns(turns: Turn[]): PairedObservation[] {
       pending.push(t);
       return;
     }
-    if (pending.length === 0) return;
-    const userText = [...pending.map((u) => u.text), ...(t.answers ?? [])]
+    const said = t.said ?? [];
+    if (pending.length === 0 && said.length === 0) return;
+    const userText = [...pending.map((u) => u.text), ...said]
       .filter((x) => x.length > 0)
       .join('\n');
     if (userText.length === 0 && t.text.length === 0) {
