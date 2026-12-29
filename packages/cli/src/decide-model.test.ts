@@ -184,7 +184,7 @@ describe('a save warns while another Drex model answers', () => {
   const adapters = { embed: embedder, write: writer };
 
   function home(config?: unknown): string {
-    const dir = path.join(tmpdir('oort-decide-model-'), 'oort-home');
+    const dir = path.join(tmpdir('oort-decide-'), 'oort-home');
     fs.mkdirSync(dir, { mode: 0o700 });
     if (config !== undefined)
       fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
