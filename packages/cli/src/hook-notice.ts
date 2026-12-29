@@ -50,8 +50,27 @@ const REASONS: readonly (readonly [code: RegExp, because: string, next: string])
   [/^deadline$/, 'they took too long', FIND_MORE],
 ];
 
-function reasonFor(code: string): Reason {
-  const known = REASONS.find(([pattern]) => pattern.test(code));
+/**
+ * For a held queue only: Drex's failures hold it, Jev's never do, and both log the same codes. A
+ * literal address, since `DECIDE_VENDORS` would load the core.
+ */
+const HELD_BY_NACE: typeof REASONS = [
+  [
+    /^DecideError:auth\b/,
+    'Nace.AI refused your key',
+    'Check NACE_API_KEY where it is set, or run: oort keys set nace',
+  ],
+  [
+    /^DecideError:no-credit\b/,
+    'your Nace.AI account has no credit or an unpaid invoice',
+    'To check your account, go to: https://console.nace.ai',
+  ],
+  [/^DecideError:rate-limit\b/, 'Nace.AI is limiting your requests', FIND_MORE],
+  [/^DecideError:(server|network|timeout)\b/, 'Nace.AI is busy or cannot be reached', FIND_MORE],
+];
+
+function reasonFor(code: string, reasons = REASONS): Reason {
+  const known = reasons.find(([pattern]) => pattern.test(code));
   if (known === undefined) return { because: `of an error (${code})`, next: FIND_OUT };
   return { because: known[1], next: known[2] };
 }
@@ -253,7 +272,8 @@ export function heldQueue(home: string, lines = newestLines(home)): HeldQueue | 
   const since = new Date(oldest);
   if (Number.isNaN(since.getTime())) return undefined;
   const { error } = l;
-  return { since, ...(error !== undefined && { error }), ...reasonFor(error ?? 'held') };
+  const reason = reasonFor(error ?? 'held', [...HELD_BY_NACE, ...REASONS]);
+  return { since, ...(error !== undefined && { error }), ...reason };
 }
 
 /** The newest Stop or drain, when it could not open memory. */

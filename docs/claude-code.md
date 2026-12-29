@@ -5,13 +5,14 @@
 
 ## Provider keys
 
-Oort reads three provider keys. For each, an environment variable wins when it
+Oort needs a key for each of three jobs: embed and rerank, decide, and write. For each key, an environment variable wins when it
 is set and non-empty; otherwise Oort reads the macOS Keychain.
 
 | Provider    | Environment variable | Keychain item      | Used for              |
 | ----------- | -------------------- | ------------------ | --------------------- |
 | `voyage`    | `VOYAGE_API_KEY`     | `oort.voyage`      | embed and rerank      |
-| `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide                |
+| `typesafe`  | `TYPESAFE_API_KEY`   | `oort.typesafe`    | decide, with Jev      |
+| `nace`      | `NACE_API_KEY`       | `oort.nace`        | decide, if you [chose Drex](cli.md#who-decides-jev-or-drex) |
 | `anthropic` | `ANTHROPIC_API_KEY`  | `oort.anthropic`   | write                 |
 
 The Keychain is the recommended place (macOS only for now; Linux and Windows
@@ -73,7 +74,7 @@ make Claude continue.
 | A newer Oort upgraded your memory store, and the Oort your hooks run cannot read it | `oort update` |
 | The store waits for its upgrade (the hooks never do it themselves) | `oort doctor` |
 | The store or the config does not open for another reason, named by a short code such as `SQLITE_NOTADB` | `oort doctor` |
-| The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, else `oort doctor` |
+| The last three prompts, session starts or saves all failed, within a day, or nothing has been saved for over a day | what fits the reason it names: `oort login` when you are not signed in to Oort Cloud, your account page when your plan is not active or has reached a limit, your Nace.AI key or account when it refuses one of them and [Drex decides](cli.md#who-decides-jev-or-drex), else `oort doctor` |
 | The transcript of one session could not be read at its last three saves, whatever other sessions do. Only that session says so, and `oort doctor` names it | `oort import claude-code` when it takes too long to read (`TRANSCRIPT_TOO_SLOW`), else `oort doctor`. The import does not work with Oort Cloud: there a new session is saved as usual, and the turns of this one stay in its transcript |
 
 Your memories stay in the store in each case. `~/.oort/logs/hooks.log` has every run with its
@@ -137,7 +138,7 @@ With a labelled eval file for your own store it also suggests `minDenseScore`:
 ## Hook latency
 
 The `UserPromptSubmit` hook loads only the embed and rerank adapters, so it reads one key and
-imports no TypeSafe or Anthropic SDK. Full recall gets 1.5 s before the hook falls back to
+loads no decision or writer adapter. Full recall gets 1.5 s before the hook falls back to
 lexical-only recall. Each hook log line records `wireMs` (config, store and keys) and the recall
 stages (`embedMs`, `lexicalMs`, `denseMs`, `hydrateMs`, `fuseMs`, `rerankMs`), as numbers only, and
 counts `embedSkipped` and `rerankSkipped` when recall saved a round trip.
@@ -323,8 +324,8 @@ Each memory is then handled on its own:
    They are the five nearest current ones. A nearer one that has ended leads to
    the current memory that replaced it, which is looked at too (up to seven in
    all), so a fact that has changed many times is normally still found.
-3. Jev judges each memory against its own related memories. Through the Jev
-   adapter this is one call for the whole turn (`reconcileMany`), split only if
+3. The decision model (Jev or Drex) judges each memory against its own related
+   memories. This is one call for the whole turn (`reconcileMany`), split only if
    the request would pass 48 KB or the 32 questions the relay takes.
 4. A memory whose related memories are all unrelated is added as new. A prior
    memory is ended by at most one memory of the turn.
@@ -339,12 +340,12 @@ per memory, not per turn. `oort observe` lists them under `memories`.
 
 ## Facts that change over time (CON-34, CON-49)
 
-Jev answers one question per related memory, as before, now with six choices: unrelated,
+The decision model answers one question per related memory, as before, now with six choices: unrelated,
 reinforce, refine (same fact, more detail), supersede (the situation changed), correct (the old
 fact was never right) and add. The call count does not change: one reconcile call per turn
 (`reconcileMany` on the split path), and the gate gains one question (`volatile`).
 
-| Jev's choice | What happens to the old memory | Outcome |
+| The model's choice | What happens to the old memory | Outcome |
 | --- | --- | --- |
 | refine | Rewritten in place; its earlier text is kept in its decisions (`refine` / `previous-text`). | `updated` |
 | supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |

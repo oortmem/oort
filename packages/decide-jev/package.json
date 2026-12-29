@@ -1,7 +1,7 @@
 {
   "name": "@oortmem/decide-jev",
-  "version": "0.11.0",
-  "description": "Oort decisions: add, update, supersede or skip, using TypeSafe Jev.",
+  "version": "0.12.0",
+  "description": "Oort decisions: add, update, supersede or skip, using TypeSafe Jev or Nace.AI Drex.",
   "keywords": [
     "oort",
     "agent-memory",
@@ -9,6 +9,8 @@
     "llm-memory",
     "typesafe",
     "jev",
+    "nace",
+    "drex",
     "decision"
   ],
   "homepage": "https://oortcloud.dev",

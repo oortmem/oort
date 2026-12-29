@@ -178,7 +178,7 @@ A place is an `oortmem.types.Place` (`node_id`, `map_id`, `map_version`, `frame`
 to the memory's region on the same map and frame only, and recalled memories carry `place`,
 `why.place_path` and `why.distance_m`.
 
-From the next release, cloud mode sends places, `within` and `near` to Oort Cloud as well (in
+In 0.12.0 or newer, cloud mode sends places, `within` and `near` to Oort Cloud as well (in
 0.11.0 and earlier it refuses them with `OortRefusedError`, `local-only`). The rules are the same
 in both modes:
 
@@ -211,7 +211,7 @@ from oortmem import Oort
 from oortmem.types import NearQuery, Place, Pose
 
 # A robot's memory of a site: each fact is remembered with where it was seen. The same code runs
-# on the local engine (0.9.0 or newer) and, from the next release, on Oort Cloud.
+# on the local engine (0.9.0 or newer) and on Oort Cloud (0.12.0 or newer).
 with Oort() as oort:
     seen = [
         ("The red toolbox is on shelf A1.", Place(node_id="site:hq/room:A/shelf:A1", map_id="hq", pose=Pose(x=1, y=1))),

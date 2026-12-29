@@ -298,7 +298,11 @@ export function harness(
     },
     async run(args, ioOpts = {}, keychain = createKeychain({ platform: 'none' }), deps = {}) {
       // HOME is the temp root too, so nothing can reach the real ~/.claude or ~/.oort.
-      const io = fakeIo({ cwd, env: { HOME: root, OORT_HOME: home }, ...ioOpts });
+      const io = fakeIo({
+        cwd,
+        ...ioOpts,
+        env: { HOME: root, OORT_HOME: home, ...ioOpts.env },
+      });
       const code = await runCli(args, io, h.wire, keychain, deps);
       return { code, io };
     },
@@ -457,18 +461,26 @@ export function data<T = any>(stdout: string, command?: string): T {
   return env.data as T;
 }
 
+interface FailedError {
+  code: string;
+  message: string;
+  fix: string | null;
+  exitCode: number;
+  retryable?: boolean;
+}
+
 /** An `oort.v1` failure envelope on stdout: its `error`, checked against `code` and `exitCode`. */
 export function failed(
   r: { code: number; io: { stdout: string } } | { code: number; stdout: string },
   code: string,
   command?: string,
-): { code: string; message: string; fix: string | null; exitCode: number } {
+): FailedError {
   const stdout = 'io' in r ? r.io.stdout : r.stdout;
   const env = JSON.parse(stdout) as {
     schema: unknown;
     ok: unknown;
     command: unknown;
-    error: { code: string; message: string; fix: string | null; exitCode: number };
+    error: FailedError;
   };
   expect(env.schema).toBe('oort.v1');
   expect(env.ok).toBe(false);

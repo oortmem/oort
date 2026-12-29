@@ -44,6 +44,7 @@ import {
   type Prediction,
   type RecordJudgmentResult,
 } from '@oortmem/core';
+import { decideVendorOf } from '../credentials.js';
 import { emit, jsonMode, rawOut } from '../output.js';
 import { DASHBOARD_JUDGMENTS_URL, cloudJudgeResult, cloudJudgmentView } from '../sdk/cloud.js';
 import type { JudgmentView } from '../sdk/types.js';
@@ -458,16 +459,25 @@ function judgeOptions(o: {
   };
 }
 
-const WHY: Record<NonNullable<JudgeResult['why']>, string> = {
+const WHY: Record<Exclude<NonNullable<JudgeResult['why']>, 'no-decider'>, string> = {
   'no-precedents': 'no judgments are recorded for this domain or expert yet',
   'too-far': 'no recorded judgment is close enough to this item',
   'too-few': 'fewer than two close judgments back an answer',
   'precedents-disagree': 'the closest judgments disagree',
   'low-confidence': 'the prediction is below the confidence threshold',
-  'no-decider':
-    'no TypeSafe key, so no prediction (set TYPESAFE_API_KEY or run `oort keys set typesafe`)',
   'decider-failed': 'the prediction call failed',
 };
+
+/** Why nothing is predicted; without a decider, the key that is missing is the one in effect. */
+function whyText(
+  why: NonNullable<JudgeResult['why']>,
+  w: Wired,
+  so = ', so no prediction',
+): string {
+  if (why !== 'no-decider') return WHY[why];
+  const { company, envVar, key } = decideVendorOf(w.routes?.decide);
+  return `no ${company} key${so} (set ${envVar} or run \`oort keys set ${key}\`)`;
+}
 
 /** `oort judge apply <item>`: the expert's likely verdict, with the precedents behind it. */
 export async function judgeApplyCommand(
@@ -561,9 +571,9 @@ function printJudgeResult(ctx: Ctx, w: Wired, r: JudgeResult): void {
       `${ui.bold(`Prediction: ${shown(r.prediction.verdict)}`)} (probability ${fixed(r.prediction.probability)}), from ${n} precedent${n === 1 ? '' : 's'}. A prediction, not ${experts}'s decision.\n`,
     );
   } else if (r.status === 'precedents-only') {
-    ctx.io.out(`Precedents only: ${WHY['no-decider']}.\n`);
+    ctx.io.out(`Precedents only: ${whyText('no-decider', w)}.\n`);
   } else {
-    ctx.io.out(`${ui.bold('Needs the expert')}: ${WHY[r.why ?? 'low-confidence']}.\n`);
+    ctx.io.out(`${ui.bold('Needs the expert')}: ${whyText(r.why ?? 'low-confidence', w)}.\n`);
     if (r.why === 'low-confidence' && r.prediction !== undefined) {
       ctx.io.out(
         `It leans ${shown(r.prediction.verdict)} at ${fixed(r.prediction.probability)}, below ${fixed(r.threshold)}.\n`,
@@ -960,10 +970,10 @@ export async function judgeEvalCommand(
   return withWired(ctx, async (w) => {
     localOnly(w);
     if (w.decide?.judge === undefined) {
-      throw new Refusal(
-        `Evaluating needs predictions, and ${WHY['no-decider'].replace(', so no prediction', '')}.`,
-        { code: 'needs-key', fix: 'oort keys set typesafe' },
-      );
+      throw new Refusal(`Evaluating needs predictions, and ${whyText('no-decider', w, '')}.`, {
+        code: 'needs-key',
+        fix: `oort keys set ${decideVendorOf(w.routes?.decide).key}`,
+      });
     }
     const report = await refusing(() =>
       evaluateJudgments(

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import * as os from 'node:os';
-import { keyLookup, routeSummaries } from '../credentials.js';
+import { decideProviderIn, keyLookup, routeSummaries } from '../credentials.js';
 import type { Env } from '../io.js';
 import { emit, jsonMode } from '../output.js';
 import { ACCOUNT_URL, REVOKE_HINT } from '../relay.js';
@@ -339,7 +339,8 @@ async function keep(
         : 'Signed in to Oort Pro. The key is in the Keychain as oort.oort.',
     ),
   );
-  const routes = await routeSummaries(keyLookup(ctx.io.env, ctx.keychain.read));
+  const decider = decideProviderIn(ctx.io.env);
+  const routes = await routeSummaries(keyLookup(ctx.io.env, ctx.keychain.read), decider);
   const relayed = Object.values(routes).filter((r) => r.via === 'oort');
   const own = Object.values(routes).filter((r) => r.via === 'vendor');
   say(
@@ -359,6 +360,9 @@ async function keep(
       { indent: 2 },
     ),
   );
+  if (decider === 'drex') {
+    say(ui.info('Decisions stay with Drex and your own Nace.AI key: decide.provider is "drex".'));
+  }
   if (ctx.io.env['OORT_API_KEY']) {
     say(
       ui.warn(

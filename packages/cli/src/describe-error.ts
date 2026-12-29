@@ -1,5 +1,7 @@
-import { MissingCredentialError } from '@oortmem/core';
+import { DECIDE_VENDORS, MissingCredentialError } from '@oortmem/core';
+import type { DecideError, DecideErrorKind } from '@oortmem/decide-jev';
 import { OortCloudError, type CloudErrorKind } from './cloud.js';
+import { UnusedNaceKeyError } from './credentials.js';
 import { OortRelayError } from './relay.js';
 import { PROVIDER_ENV, type Provider } from './keychain.js';
 import { Refusal, shown, type ErrorCode } from './util.js';
@@ -61,6 +63,23 @@ const CLOUD_CODE: Record<CloudErrorKind, ErrorCode> = {
   network: 'network',
 };
 
+const DREX_CODE: Record<DecideErrorKind, ErrorCode> = {
+  auth: 'needs-key',
+  'no-credit': 'refused',
+  'rate-limit': 'refused',
+  server: 'network',
+  network: 'network',
+  timeout: 'network',
+  'bad-response': 'internal',
+};
+
+/**
+ * A failed call to Nace.AI. Jev's failures are the same class and stay `internal`. Told by name, so
+ * that this module does not load the adapter.
+ */
+export const isDrexError = (e: Error): e is DecideError =>
+  e.name === 'DecideError' && (e as DecideError).provider === 'drex';
+
 const NETWORK_CODES = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -96,9 +115,9 @@ const REFUSED_ERRORS = new Set(['GrantError', 'ScopeDeniedError']);
 
 /**
  * Every error but commander's (output.ts handles those) as its `oort.v1` code, fix and exit code:
- * the CLI's refusals (`Refusal` and its `code`), Oort Cloud and relay refusals by kind, a missing
- * key, network failures, and anything else as `internal`. `rerun` gives the "again with --yes"
- * fix for the command that ran. No terminal, no commander: the SDK builds its errors on this.
+ * the CLI's refusals (`Refusal` and its `code`), Oort Cloud, relay and Drex refusals by kind, a
+ * missing key, network failures, and anything else as `internal`. `rerun` gives the "again with
+ * --yes" fix for the command that ran. No terminal, no commander: the SDK builds its errors on this.
  */
 export function describeError(e: unknown, rerun: (flag: string) => string): ErrorInfo {
   const err = e instanceof Error ? e : new Error(String(e));
@@ -145,12 +164,20 @@ export function describeError(e: unknown, rerun: (flag: string) => string): Erro
     return make(
       'needs-key',
       err.message,
-      provider === 'voyage'
-        ? 'oort models pull'
-        : provider !== undefined
-          ? `oort keys set ${provider}`
-          : undefined,
+      err instanceof UnusedNaceKeyError
+        ? 'oort setup'
+        : provider === 'voyage'
+          ? 'oort models pull'
+          : provider !== undefined
+            ? `oort keys set ${provider}`
+            : undefined,
     );
+  }
+  if (isDrexError(err)) {
+    const fix = err.kind === 'auth' ? `oort keys set ${DECIDE_VENDORS.drex.key}` : undefined;
+    return make(DREX_CODE[err.kind], err.message, fix, undefined, {
+      retryable: err.kind === 'rate-limit',
+    });
   }
   if (USAGE_ERRORS.has(err.name)) return make('usage', err.message);
   if (REFUSED_ERRORS.has(err.name)) return make('refused', err.message);
