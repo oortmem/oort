@@ -21,6 +21,7 @@ import {
 } from '../engine/recall.js';
 import { rememberFacts } from '../remember.js';
 import { UnusedNaceKeyError, decideVendorOf } from '../credentials.js';
+import { otherModelText } from '../decide-model.js';
 import { adapterProblem, shapeLinks } from '../util.js';
 import { LOCAL_PROVIDER } from '../local-models.js';
 import { storeOf, target, viewOf, type Ctx } from './context.js';
@@ -199,6 +200,13 @@ export function observation(turn: Turn, now: Date): Observation {
   };
 }
 
+/** A save's warnings: the wiring's, and while another Drex model answers, that it does. */
+function saveWarnings(ctx: Ctx): Warning[] {
+  const other = ctx.engine.otherModel;
+  if (other === undefined) return [...ctx.warnings];
+  return [...ctx.warnings, { code: 'decide-model-changed', message: `${otherModelText(other)}.` }];
+}
+
 export async function observe(ctx: Ctx, turn: Turn): Promise<ObserveResult> {
   const adapters = writePathOf(ctx, 'observe');
   const store = storeOf(ctx);
@@ -229,7 +237,7 @@ export async function observe(ctx: Ctx, turn: Turn): Promise<ObserveResult> {
     outcome: r.outcome as Outcome,
     memories,
     counts: { ...r.counts } as Partial<Record<MemoryOutcomeKind, number>>,
-    warnings: [...ctx.warnings],
+    warnings: saveWarnings(ctx),
   };
 }
 
@@ -262,7 +270,7 @@ export async function remember(
       ...(place !== undefined && { place }),
     },
   );
-  return { results, warnings: [...ctx.warnings] };
+  return { results, warnings: saveWarnings(ctx) };
 }
 
 export async function forget(ctx: Ctx, id: string, everywhere: boolean): Promise<ForgetResult> {
