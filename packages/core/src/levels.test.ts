@@ -373,6 +373,44 @@ describe('levels: observe writes to the home node', () => {
     expect(rr.memories.map((x) => x.id)).toEqual([r.memoryId, 'planet-tabs']);
     expect(rr.memories[1]!.origin?.overriddenBy?.node).toBe('Star cursor');
   });
+
+  it('levels.a-change-that-starts-later-overrides-the-planet-only-then', async () => {
+    const store = createMemoryStore({ now: () => NOW });
+    const tabs = at('planet-tabs', planet as Address, 'claude-code', 'indent with tabs', {
+      embedding: vec(1, 1, 1, 1),
+    });
+    await store.upsert(nodesGrant(planet), tabs);
+    const r = await observe(
+      {
+        ...obs,
+        userText: 'from 2026-12-01 until 2026-12-31 indent with spaces',
+        at: NOW.toISOString(),
+      },
+      { ...localScope(), agentId: 'cursor' },
+      {
+        store,
+        embed,
+        write: {
+          async write(o) {
+            return { text: o.userText, stub: o.userText, entities: [], type: 'semantic' };
+          },
+        },
+        decide: decide('SUPERSEDE', 'planet-tabs'),
+        config,
+        now: NOW,
+        home: 'star',
+      },
+    );
+    const read = async (now: Date) =>
+      (await recall({ text: 'indent', scope: as('cursor'), home: 'star' }, { store, config, now }))
+        .memories;
+    const before = await read(NOW);
+    expect(before.map((x) => x.id)).toEqual(['planet-tabs']);
+    expect(before[0]!.origin?.overriddenBy).toBeUndefined();
+    const after = await read(new Date('2026-12-02T00:00:00.000Z'));
+    expect(after.map((x) => x.id)).toEqual([r.memoryId, 'planet-tabs']);
+    expect(after[1]!.origin?.overriddenBy?.node).toBe('Star cursor');
+  });
 });
 
 describe('agents file', () => {
