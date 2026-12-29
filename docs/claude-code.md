@@ -327,7 +327,7 @@ says that you approved something.
 
 Oort reads an answer from the data that Claude Code keeps beside the tool's result, as its published
 types describe it, never from the text. Your answer comes first, then the question, marked as
-Claude's and without quote marks, so that a question cannot pass for an answer. A question has no
+Claude's. The question loses its quote marks, and so does a choice that you pick. A question has no
 answer from you when that data says that it was skipped or closed, that it timed out, or that a rule
 or a hook decided, and also when it does not say who decided. Claude Code versions that do not record
 that lose the answers you give through the question tool, and the question can be saved as open: say
