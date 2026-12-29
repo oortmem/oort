@@ -549,6 +549,24 @@ describe('observe: what happens to the turn itself (CON-231)', () => {
   );
 
   it.each(cases(PATHS, STORES, [0]))(
+    'meanwhile.nor-when-it-is-forgotten-right-before-it-is-confirmed (%s, %s)',
+    async (path, kind) => {
+      const turn = { facts: 'auth on port 3000', at: day(5), action: 'REINFORCE', path } as const;
+      const dry = world(kind);
+      await dry.save({ facts: 'auth on port 3000', at: day(0) });
+      const { storeCalls } = await dry.save(turn);
+      const write = storeCalls.findLastIndex((c) => c.startsWith('upsert'));
+      const w = world(kind);
+      const { memoryId } = await w.save({ facts: 'auth on port 3000', at: day(0) });
+      // Without a guarded write, the read before it is the last moment that is seen.
+      const n = kind === 'none' ? write - 1 : write;
+      const r = await w.save({ ...turn, atCall: { n, run: () => w.forget(memoryId!) } });
+      expect(r).toMatchObject({ outcome: 'skipped', reason: 'forgotten', memoryId });
+      expect(await w.all()).toEqual([]);
+    },
+  );
+
+  it.each(cases(PATHS, STORES, [0]))(
     'meanwhile.a-turn-does-not-confirm-a-text-it-did-not-say (%s, %s)',
     async (path, kind) => {
       // The newest turn repeats port 3000, while an older one that says 4000 is saved.

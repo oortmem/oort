@@ -418,7 +418,8 @@ async function attempt(
     if (!elsewhere(obs.place, target.place)) {
       const m = await store.get(grant, target.id);
       // The turn said no more than a memory that was forgotten meanwhile: it stays forgotten.
-      if (m === null) return { outcome: 'skipped', memoryId: target.id, reason: 'forgotten' };
+      const gone = { outcome: 'skipped', memoryId: target.id, reason: 'forgotten' } as const;
+      if (m === null) return gone;
       if (a.claimed?.has(m.id) !== true && claimOf(m) !== claimOf(target)) {
         clock.saw(m);
         return undefined;
@@ -427,7 +428,9 @@ async function attempt(
       // Planet memory's activation but never edits it).
       if (grantWrites(grant, m)) {
         const confirmed = { ...m, lastConfirmedAt: now.toISOString() };
-        if (!(await writeAllUnchanged(store, grant, [confirmed], [m]))) return undefined;
+        if (!(await writeAllUnchanged(store, grant, [confirmed], [m]))) {
+          return (await store.get(grant, m.id)) === null ? gone : undefined;
+        }
       }
       await store.recordAccess(grant, [m.id], now);
       return { outcome: 'reinforced', memoryId: m.id };

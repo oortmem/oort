@@ -374,8 +374,9 @@ what the decision was made on (an Oort Cloud does so once it runs a version that
   is kept. It can then be current beside the memory it was about.
 - What you said in the turn itself is a new statement and is saved, on its own, even when it repeats
   a value you forgot while it was being saved. Forget the new memory too if you do not want it.
-- A turn that only repeated the forgotten memory is not saved, and neither is an older turn that
-  would only have refined or corrected it. The outcome is `skipped`, with the reason `forgotten`.
+- When Oort had already decided that the turn only repeats the memory you then forgot, the turn is
+  not saved, and neither is an older turn that would only have refined or corrected it. The outcome
+  is `skipped`, with the reason `forgotten`.
 
 When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
 already says it. It is never later than the save, so a clock that runs ahead does not hold back the

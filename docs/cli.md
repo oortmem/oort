@@ -2900,8 +2900,8 @@ A turn can be on its way into memory while you forget something: a hook is savin
 takes seconds. The forgotten memory does not come back when that save finishes, and neither do its
 words from another memory. What you said in that turn is a new statement, so it is saved as a memory
 of its own, even when it says a forgotten value again; `oort forget` that one too if you do not want
-it. A turn that only repeated the forgotten memory is not saved. See
-[Facts that change over time](claude-code.md#facts-that-change-over-time-con-34-con-49).
+it. When Oort had already decided that the turn only repeats the forgotten memory, it is not saved
+(see [Facts that change over time](claude-code.md#facts-that-change-over-time-con-34-con-49)).
 
 The other way round is not covered: a turn that finishes saving while `oort forget` itself waits for
 the writer is not checked for the forgotten values.
