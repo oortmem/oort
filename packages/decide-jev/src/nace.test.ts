@@ -184,7 +184,7 @@ describe('drexDecider', () => {
       return names;
     }
 
-    it('by the name in each reply', async () => {
+    it('by the name in the reply', async () => {
       expect(await told('drex-max-v2.5', 'drex-max-v3')).toEqual(['drex-max-v2.5', 'drex-max-v3']);
     });
 

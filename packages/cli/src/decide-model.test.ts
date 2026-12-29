@@ -19,6 +19,11 @@ const OTHER = 'drex-max-v3';
 const FACT = 'The auth service listens on port 5582.';
 const from = (model: string | null) =>
   answering((_id, labels) => labels.find((l) => /^add/i.test(l)) ?? labels[0]!, 0.95, model);
+/** One model says whether the turn is worth keeping, another answers what is asked next. */
+const mixed =
+  (gate: string, next: string): ReturnType<typeof from> =>
+  (q, request) =>
+    from('should_store' in q ? gate : next)(q, request);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -69,7 +74,7 @@ describe('doctor.says-when-another-drex-model-answers', () => {
     [ASKED, OTHER, false],
   ])('by the gate: it was %s, and the next question %s', async (gate, next, warns) => {
     const m = machine();
-    m.answer((q, request) => from('should_store' in q ? gate : next)(q, request));
+    m.answer(mixed(gate, next));
     await remember(m);
     expect(m.requests).toHaveLength(2);
     expect((await row(m)) !== undefined).toBe(warns);
@@ -212,11 +217,12 @@ describe('a save warns while another Drex model answers', () => {
       assistant: `Noted: ${fact}`,
     });
     try {
+      reply = mixed(OTHER, ASKED);
       const observed = await oort.observe(turn(FACT));
       expect(observed).toMatchObject({ outcome: 'added', warnings: [warning] });
       const remembered = await oort.remember('The team deploys on Tuesdays.');
       expect(remembered).toMatchObject({ results: [{ outcome: 'added' }], warnings: [warning] });
-      reply = from(ASKED);
+      reply = mixed(ASKED, OTHER);
       expect((await oort.observe(turn('The office is in Lund.'))).warnings).toEqual([]);
     } finally {
       await oort.close();
