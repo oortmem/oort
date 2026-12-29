@@ -502,12 +502,16 @@ describe('request size caps', () => {
     expect(state.user).not.toContain('\uFFFD');
   });
 
-  it('keeps a reconcile request under 56 KB with five 20 KB candidates', async () => {
+  it('keeps a reconcile request under 56 KB with the seven candidates a turn has at most', async () => {
     const { client, calls } = stub((req) =>
       Object.fromEntries(Object.keys(req.questions).map((k) => [k, choiceA('NOOP', { NOOP: 1 })])),
     );
-    const cands = Array.from({ length: 5 }, (_, i) => mem(`m${i}`, big.slice(0, 20_000)));
-    await jevDecider({ client }).reconcile({ ...obs, userText: big, assistantText: big }, cands);
+    const cands = Array.from({ length: 7 }, (_, i) => mem(`m${i}`, big.slice(0, 20_000)));
+    const toolSummaries = Array.from({ length: 20 }, () => big.slice(0, 1_000));
+    await jevDecider({ client }).reconcile(
+      { ...obs, userText: big, assistantText: big, toolSummaries },
+      cands,
+    );
     expect(bytes(calls[0])).toBeLessThan(56 * 1024);
     const state = calls[0]!.state as { candidates: { text: string }[] };
     for (const c of state.candidates) {
@@ -555,6 +559,22 @@ describe('reconcileMany (CON-56)', () => {
     const s = stub(() => ({}));
     expect(await jevDecider({ client: s.client }).reconcileMany!([])).toEqual([]);
     expect(s.calls).toHaveLength(0);
+  });
+
+  it('reconcileMany.sends-at-most-32-questions-a-call-as-the-relay-takes (CON-233)', async () => {
+    const s = stub((req) =>
+      Object.fromEntries(Object.keys(req.questions).map((k) => [k, choiceA('NOOP', { NOOP: 1 })])),
+    );
+    // Five facts, a turn's default most, with the seven candidates each has at most.
+    const items = Array.from({ length: 5 }, (_, j) => ({
+      obs: fact(`Fact ${j}.`),
+      candidates: Array.from({ length: 7 }, (_, i) => mem(`m${j}-${i}`, `Memory ${i}.`)),
+    }));
+    const out = await jevDecider({ client: s.client }).reconcileMany!(items);
+    expect(s.calls.map((c) => Object.keys(c.questions).length)).toEqual([28, 7]);
+    expect(out.map((ds) => ds.map((d) => d.candidateId))).toEqual(
+      items.map((it) => it.candidates.map((m) => m.id)),
+    );
   });
 
   it('reconcileMany.splits-a-request-that-would-pass-the-size-cap', async () => {
