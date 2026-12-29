@@ -9,7 +9,8 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { describe, expect, it, vi } from 'vitest';
-import { recordJudgment } from '@oortmem/core';
+import { enqueueObservations } from '@oortmem/claude-code';
+import { localScope, recordJudgment } from '@oortmem/core';
 import {
   CHOSE_DREX,
   KEY,
@@ -79,6 +80,33 @@ describe('Drex chosen, with a Nace key and no other', () => {
         authorization: `Bearer ${KEY}`,
       });
     }
+  });
+
+  it.each([
+    ['remember', 0.07, true],
+    ['remember', 0.069, false],
+    ['hook drain', 0.07, true],
+    ['hook drain', 0.069, false],
+  ])('nace-only.%s-saves-from-the-cut-off-of-drex: %d', async (how, p, saved) => {
+    const m = machine();
+    const fact = 'The auth service listens on port 5582.';
+    m.answer(answering((_id, labels) => labels[0]!, p));
+    if (how === 'remember') await m.run(['remember', fact]);
+    else {
+      const turn = { userText: fact, assistantText: `Noted: ${fact}`, toolSummaries: [] };
+      enqueueObservations(m.oortHome, 'session-1', localScope(), [
+        { ...turn, at: '2026-11-03T10:00:00.000Z' },
+      ]);
+      await m.run(['hook', 'drain']);
+    }
+    m.answer(answering((_id, labels) => labels[0]!));
+    const [found] = data((await m.run(['recall', 'port', '--json'])).stdout)['memories'] as {
+      id: string;
+    }[];
+    expect(found !== undefined).toBe(saved);
+    if (found === undefined) return;
+    // What is shown is what was done.
+    expect((await m.run(['inspect', found.id])).stdout).toMatch(/should_store +yes +0\.070/);
   });
 
   it.each([

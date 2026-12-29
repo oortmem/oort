@@ -171,6 +171,66 @@ describe('drexDecider', () => {
     expect(g.salience).toBeCloseTo(0.7);
   });
 
+  describe('drex.the-cut-off-for-saving-a-turn', () => {
+    /** Every yes or no question answered with `p`. */
+    const sure = (p: number, sent: { body?: string } = {}) =>
+      (async (_u: unknown, init?: RequestInit) => {
+        sent.body = String(init?.body);
+        const answers = answersTo((JSON.parse(sent.body) as { questions: Questions }).questions);
+        for (const a of Object.values(answers) as { type: string; noul?: number }[])
+          if (a.type === 'noul') a.noul = p;
+        return json({ answers });
+      }) as typeof fetch;
+
+    /**
+     * 0.07 was measured for one model, asked in one wording
+     * (packages/bench/baselines/2026-12-29-gate-threshold-drex.md). `asked` is the hash that the
+     * measured answers carry as `instructions`. When this fails, do not paste the new value: choose
+     * and judge a threshold again by the rule in packages/bench/eval/decisions/README.md.
+     */
+    it('holds for the model and the wording it was measured with', async () => {
+      const sent: { body?: string } = {};
+      const g = await drexDecider({ apiKey: KEY, fetch: sure(0.9, sent) }).gate(obs);
+      const { state, model, ...wording } = JSON.parse(sent.body!) as Record<string, unknown>;
+      const asked = createHash('sha256').update(JSON.stringify(wording)).digest('hex').slice(0, 16);
+      expect({ model, asked, state: Object.keys(state as object), storeAt: g.storeAt }).toEqual({
+        model: 'drex-max-v2.5',
+        asked: '19e84914380650e3',
+        state: ['user', 'assistant', 'tools', 'at'],
+        storeAt: 0.07,
+      });
+    });
+
+    it.each([
+      [0.2, 'yes'],
+      [0.07, 'yes'],
+      [0.069, 'no'],
+    ])('records %d as %s, and moves no other question', async (p, answer) => {
+      const g = await drexDecider({ apiKey: KEY, fetch: sure(p) }).gate(obs);
+      expect(g).toMatchObject({ shouldStore: p, storeAt: 0.07 });
+      const said = Object.fromEntries(g.decisions.map((d) => [d.question, d.answer]));
+      expect(said).toEqual({
+        should_store: answer,
+        salience: 'important',
+        type_semantic: 'no',
+        type_episodic: 'no',
+        type_procedural: 'no',
+        type_preference: 'no',
+        volatile: 'no',
+      });
+    });
+
+    it('is asked for with a model that was not measured', async () => {
+      const other = { apiKey: KEY, fetch: sure(0.2), model: 'drex-next' };
+      expect(() => drexDecider(other)).toThrow(/`storeAt`.*"drex-next".*drex-max-v2\.5 only/);
+      for (const storeAt of [0, -1, 1.1, NaN])
+        expect(() => drexDecider({ ...other, storeAt }), String(storeAt)).toThrow(/`storeAt`/);
+      const g = await drexDecider({ ...other, storeAt: 0.3 }).gate(obs);
+      expect(g.storeAt).toBe(0.3);
+      expect(g.decisions[0]).toMatchObject({ question: 'should_store', answer: 'no' });
+    });
+  });
+
   /** Two bad answers in a row: what each status becomes, how often it was asked, and the wait. */
   it.each([
     // status, headers, kind, requests, ms waited, holdQueue

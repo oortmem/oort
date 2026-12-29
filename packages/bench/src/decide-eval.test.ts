@@ -591,6 +591,16 @@ describe('saved answers', () => {
     expect(other).toContain('B may replace A by the rule');
   });
 
+  it('decisions.a-file-without-start-times-still-opens', async () => {
+    // Only the gate's verdict needs them.
+    const file = toSaved({ header: header(), answers: await answersOf(oracle) });
+    const old = parseSaved(file.replaceAll(/"startedAt":"[^"]*",/g, ''), 'f', rows);
+    expect(old.header.runs[0]).not.toHaveProperty('startedAt');
+    expect(renderReport(old, rows)).not.toContain('undefined');
+    const side = { ...(await sideOf('a', oracle)), answers: old.answers };
+    expect(compare(side, side)).toContain('B may replace A by the rule');
+  });
+
   it('decisions.unstable-rows', () => {
     const r = rows.find((x) => x.id === 'r121')!;
     const a = (run: number, action: Action, p: number): RowAnswer => ({
@@ -730,6 +740,12 @@ describe('deciders', () => {
     expect(sent.map((s) => [s.url, s.body.model])).toEqual([
       ['https://console.nace.ai/v1/systemone', drex.defaultModel],
     ]);
+  });
+
+  it('decisions.a-drex-model-without-a-cut-off-can-be-measured', async () => {
+    const fetch = async () => new Response('{}', { status: 400 });
+    const open = deciderNamed('drex').open({ apiKey: 'n', model: 'drex-next', fetch });
+    await expect(open).resolves.toHaveProperty('gate');
   });
 
   it('decisions.key-from-the-environment-then-the-keychain', async () => {

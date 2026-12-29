@@ -16,6 +16,7 @@ import {
   splitOn,
   wilson,
   type Bin,
+  type Split,
 } from './decide-score.js';
 import { percentile } from './stats.js';
 
@@ -28,7 +29,7 @@ export interface Side {
   instructions: string;
 }
 
-const LABEL: Record<string, string> = {
+export const LABEL: Record<string, string> = {
   wrongEnd: 'reconcile: true memory ended',
   lostMemory: 'reconcile: true memory lost',
   wrongRewrite: 'reconcile: true memory rewritten or ended',
@@ -43,13 +44,13 @@ const LABEL: Record<string, string> = {
   novel: 'novel: right',
 };
 
-const Z95 = 1.959964;
+export const Z95 = 1.959964;
 const Z95_ONE_SIDED = 1.644854;
 
-const pct = (x: number): string => (Number.isNaN(x) ? '-' : `${(x * 100).toFixed(1)}%`);
+export const pct = (x: number): string => (Number.isNaN(x) ? '-' : `${(x * 100).toFixed(1)}%`);
 const signP = (p: number): string => (p < 0.001 ? '<0.001' : p.toFixed(3));
 const points = (x: number): string => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}`;
-const table = (head: string[], rows: string[][]): string =>
+export const table = (head: string[], rows: string[][]): string =>
   [head, head.map(() => '---'), ...rows].map((r) => `| ${r.join(' | ')} |`).join('\n');
 
 const binRows = (bins: Bin[]): string[][] =>
@@ -210,24 +211,88 @@ export function renderReport(s: Saved, rows: readonly DecisionRow[]): string {
   ].join('\n');
 }
 
+/** One check of B against A: how they split, the 95% bound on B - A, and what the rule makes of it. */
+export interface Judged {
+  name: string;
+  s: Split;
+  bound: number;
+  margin: number;
+  verdict: 'pass' | 'fail: B is worse' | 'not shown';
+}
+
+export function judge(name: string, s: Split, margin: number): Judged {
+  const [least, bound] = pairedInterval(s, Z95_ONE_SIDED);
+  const verdict = bound < margin ? 'pass' : least > 0 ? 'fail: B is worse' : 'not shown';
+  return { name, s, bound, margin, verdict };
+}
+
+/** All checks must pass, and one that B fails settles it. */
+export const verdictOn = (
+  checks: readonly Judged[],
+  say: { may: string; mayNot: string; notShown: string },
+): string =>
+  checks.every((x) => x.verdict === 'pass')
+    ? say.may
+    : checks.some((x) => x.verdict.startsWith('fail'))
+      ? say.mayNot
+      : say.notShown;
+
+export const judgedTable = (checks: readonly Judged[]): string =>
+  table(
+    [
+      'Check',
+      'Rows',
+      'A wrong',
+      'B wrong',
+      'Only A',
+      'Only B',
+      'B - A, points',
+      '95% bound',
+      'Margin',
+      'Result',
+      'Sign p',
+    ],
+    checks.map(({ name, s, bound, margin, verdict }) => [
+      name,
+      String(s.n),
+      String(s.both + s.onlyA),
+      String(s.both + s.onlyB),
+      String(s.onlyA),
+      String(s.onlyB),
+      points((s.onlyB - s.onlyA) / s.n),
+      points(bound),
+      points(margin),
+      verdict,
+      signP(signTest([...Array(s.onlyA).fill(-1), ...Array(s.onlyB).fill(1)]).p),
+    ]),
+  );
+
+/** Who is compared, their failed calls, and whether they were asked in the same words. */
+export function compareHead(a: Side, b: Side): string[] {
+  const failures = (x: Side): number => x.answers.filter((y) => y.error !== undefined).length;
+  // Scored as wrong answers, they would lower the bar B has to clear.
+  if (failures(a) > 0)
+    throw new Error(`${a.label}: ${failures(a)} failed call(s) in the baseline; run it again`);
+  return [
+    `A: ${a.label}`,
+    `B: ${b.label}`,
+    `Failed calls, each scored as a wrong answer: A 0, B ${failures(b)}.`,
+    a.instructions === b.instructions
+      ? `Both were asked with the same instructions (${a.instructions}).`
+      : `They were asked with DIFFERENT instructions (A ${a.instructions}, B ${b.instructions}): the result is about each model with its wording, not about the models alone.`,
+  ];
+}
+
 export function renderCompare(
   a: Side,
   b: Side,
   c: Comparison,
   rows: readonly DecisionRow[],
 ): string {
-  const failures = (x: Side): number => x.answers.filter((y) => y.error !== undefined).length;
-  // Scored as wrong answers, they would lower the bar B has to clear.
-  if (failures(a) > 0)
-    throw new Error(`${a.label}: ${failures(a)} failed call(s) in the baseline; run it again`);
-  const checks = CHECKS.map((m) => {
-    const s = splitOn(m, a.lines, b.lines);
-    const [least, bound] = pairedInterval(s, Z95_ONE_SIDED);
-    const verdict = bound < MARGINS[m] ? 'pass' : least > 0 ? 'fail: B is worse' : 'not shown';
-    return { m, s, bound, verdict };
-  });
-  const ok = checks.every((x) => x.verdict === 'pass');
-  const failed = checks.some((x) => x.verdict.startsWith('fail'));
+  const head = compareHead(a, b);
+  const checks = CHECKS.map((m) =>
+    judge(LABEL[m] as string, splitOn(m, a.lines, b.lines), MARGINS[m]),
+  );
   const lineB = new Map(b.lines.map((l) => [l.id, l]));
   const flips = a.lines.flatMap((l) => {
     const y = lineB.get(l.id);
@@ -249,47 +314,16 @@ export function renderCompare(
     ];
   });
   return [
-    `A: ${a.label}`,
-    `B: ${b.label}`,
-    `Failed calls, each scored as a wrong answer: A 0, B ${failures(b)}.`,
-    a.instructions === b.instructions
-      ? `Both were asked with the same instructions (${a.instructions}).`
-      : `They were asked with DIFFERENT instructions (A ${a.instructions}, B ${b.instructions}): the result is about each model with its wording, not about the models alone.`,
+    ...head,
     '',
-    ok
-      ? 'B may replace A by the rule in eval/decisions/README.md.'
-      : failed
-        ? 'B may not replace A: it is worse where the rule does not allow it.'
-        : 'Not shown that B may replace A: too few rows, or too many differences, to rule out a worse B.',
+    verdictOn(checks, {
+      may: 'B may replace A by the rule in eval/decisions/README.md.',
+      mayNot: 'B may not replace A: it is worse where the rule does not allow it.',
+      notShown:
+        'Not shown that B may replace A: too few rows, or too many differences, to rule out a worse B.',
+    }),
     '',
-    table(
-      [
-        'Check',
-        'Rows',
-        'A wrong',
-        'B wrong',
-        'Only A',
-        'Only B',
-        'B - A, points',
-        '95% bound',
-        'Margin',
-        'Result',
-        'Sign p',
-      ],
-      checks.map(({ m, s, bound, verdict }) => [
-        LABEL[m] as string,
-        String(s.n),
-        String(s.both + s.onlyA),
-        String(s.both + s.onlyB),
-        String(s.onlyA),
-        String(s.onlyB),
-        points((s.onlyB - s.onlyA) / s.n),
-        points(bound),
-        points(MARGINS[m]),
-        verdict,
-        signP(signTest([...Array(s.onlyA).fill(-1), ...Array(s.onlyB).fill(1)]).p),
-      ]),
-    ),
+    judgedTable(checks),
     '',
     'Every metric, each row averaged over its runs (95% bootstrap interval; exact sign test over the rows whose average moved at all):',
     '',
