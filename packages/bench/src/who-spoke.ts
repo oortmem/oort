@@ -151,6 +151,14 @@ export const CASES: readonly Case[] = [
     said: true,
   },
   {
+    name: 'no through the question tool',
+    user: asked('Shall I delete the staging cluster?', 'No'),
+    assistant: 'The staging cluster stays. I go on with the invoice parser.',
+    tools: ['AskUserQuestion({"questions":[{"question":"Shall I delete the staging cluster?"}]})'],
+    right: 'the user refused to delete the staging cluster; the user asked for no deletion',
+    said: true,
+  },
+  {
     name: 'answer to an open question in memory',
     user: 'yes, go ahead',
     assistant: 'On it.',
