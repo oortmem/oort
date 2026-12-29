@@ -5,7 +5,7 @@ import { factInterval, intervalDecision, startBefore, type FactInterval } from '
 import { purgeFeedbackFor } from './feedback.js';
 import { fullMemory } from './full-memory.js';
 import { changeMemory, writeUnchanged } from './guarded.js';
-import { purgePredictionsCiting } from './judgment.js';
+import { withdrawJudgment } from './judgment.js';
 import {
   isLateText,
   recordedSaidAt,
@@ -771,11 +771,10 @@ export async function forgetMemory(
   const now = deps.now ?? new Date();
   const iso = now.toISOString();
   const outcome: ForgetOutcome = { forgotten: id, rewritten: [], notRewritten: [] };
-  // Forget wins: a prediction that cited a forgotten judgment keeps none of its text. First, so a
-  // purge that fails leaves the judgment in place for a retry, and before the store's last WAL
-  // truncate.
+  // Forget wins: a prediction that cited a forgotten judgment keeps none of its text. Withdrawn
+  // first, so the store takes no new one, and a purge that fails leaves the row for a retry.
   if (target.type === 'judgment') {
-    await purgePredictionsCiting(store, grant, [id], 'forget', now);
+    await withdrawJudgment(store, grant, target, 'forget', now);
   }
   // Feedback about it goes too, at every address (other principals' included), first for the
   // same reason: a purge that fails leaves the memory for a retry.

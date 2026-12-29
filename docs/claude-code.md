@@ -308,7 +308,7 @@ Open findings:
   superseding unrelated facts. Addressed by CON-56 (below); re-measure with the
   same re-run.
 
-## Whose words count (CON-236)
+## Whose words count (CON-236, CON-237)
 
 Claude also replies when you said nothing: a subagent sends its report, or a background task ends.
 Each such reply is a turn of its own, with your side of it empty. It is not added to the turn before
@@ -321,10 +321,27 @@ The same goes for every message that Claude Code marks as sent by somebody else 
 such as Telegram, is not counted as yours. A message without a sender, or with the sender
 `unclassified`, is.
 
-Your side of a turn holds what you typed and what you answered when Claude asked with its question
-tool (`AskUserQuestion`), by choosing or in your own words. It does not hold slash commands, what you
-write after them, or `!` commands. What any other tool returns is never yours, also when its text
-says that you approved something.
+Your side of a turn holds what you said in it, in the order you said it:
+
+- What you typed. After a slash command that is its name and the text after it, such as
+  `/ship merge PR 12 into main now`.
+- What you typed while Claude was still working, when it reached Claude in that turn.
+- What you answered when Claude asked with its question tool (`AskUserQuestion`), by choosing or in
+  your own words.
+
+A slash command alone, one that only changes Claude Code itself (such as `/add-dir` or `/model`) and
+`!` commands add nothing. The text of a skill or a command is never yours. Nor is what a tool other
+than the question tool returns, also when it says that you approved something.
+
+A message that you type while Claude works stays in the turn that it reaches. That turn is saved with
+all of Claude's reply, also the part from before your message: which part that is, the writer is not
+told. When you interrupt Claude before it goes on, the message is saved with the one you send next.
+A message that nothing has answered yet is not saved, and is read again at the next reply.
+
+Such a message, and the text after a slash command, count only when Claude Code records that a person
+typed them. It uses the same records for what other agents and background tasks send, and Claude can
+call a command itself. A version of Claude Code that does not record it loses them: say it in a
+message of its own when it should be remembered.
 
 Oort reads an answer from the data that Claude Code keeps beside the tool's result, as its published
 types describe it, never from the text. Your answer comes first, then the question, marked as
@@ -354,8 +371,9 @@ permission prompt. Claude Code's record of them does not always tell a person's 
 or a host program's, so Oort leaves them out. Say it in a message when it should be remembered.
 
 Oort 0.12.0 and older added the reply to a subagent's report to the turn before it, and did not tell
-the writer that your side was empty. Updating in the middle of a session saves no turn twice.
-Memories that are already saved do not change. Claude Code versions that do not record who sent a
+the writer that your side was empty. They also left out what you typed while Claude worked and after a
+slash command. Updating in the middle of a session saves no turn twice. Turns and memories that are
+already saved do not change. Claude Code versions that do not record who sent a
 report leave Oort no way to see it: its reply is then still added to the turn before.
 
 ## One turn, several memories (CON-56)
@@ -371,9 +389,12 @@ Each memory is then handled on its own:
    embedding of its own text, not the whole turn's.
 2. Related memories are looked up per memory, all before anything from the
    turn is stored, so two facts from one turn never replace each other.
+   They are the five nearest current ones. A nearer one that has ended leads to
+   the current memory that replaced it, which is looked at too (up to seven in
+   all), so a fact that has changed many times is normally still found.
 3. The decision model (Jev or Drex) judges each memory against its own related
    memories. This is one call for the whole turn (`reconcileMany`), split only if
-   the request would pass the relay's size limit.
+   the request would pass 48 KB or the 32 questions the relay takes.
 4. A memory whose related memories are all unrelated is added as new. A prior
    memory is ended by at most one memory of the turn.
 
@@ -395,7 +416,7 @@ fact was never right) and add. The call count does not change: one reconcile cal
 | The model's choice | What happens to the old memory | Outcome |
 | --- | --- | --- |
 | refine | Rewritten in place; its earlier text is kept in its decisions (`refine` / `previous-text`). | `updated` |
-| supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |
+| supersede | Closed at the new fact's start, or at its own end when that comes first: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then; a plan that is moved before it has begun is replaced at once. | `superseded` |
 | correct | Retracted: `expiredAt` (now) and `endReason: corrected`. The correction takes its valid interval. | `corrected` |
 
 A turn can still arrive late (an import, a save tried again, a queued drain). A memory keeps the
@@ -410,6 +431,22 @@ text of the newest turn, by when each turn was said:
   writes keep changing the memory meanwhile, the save fails: the hooks' queue tries the turn up to three times, and
   an import tries it again each time you run it.
 
+Saving a turn takes seconds, and a memory can change in that time: you forget it, or another session
+saves a turn about it. Oort reads the memory again before it writes, and writes only if it still says
+what the decision was made on (an Oort Cloud does so once it runs a version that has this):
+
+- If it changed, nothing is written and that one fact is decided again, once, from the memories as
+  they are now (`write` / `changed-meanwhile` in the decisions: `decided-again`). So a forgotten
+  memory stays forgotten, and a newer turn's text stays current. The other facts of the turn are not
+  asked about again.
+- If it changes a second time, the fact becomes a memory of its own (`add-instead`), so what you said
+  is kept. It can then be current beside the memory it was about.
+- What you said in the turn itself is a new statement and is saved, on its own, even when it repeats
+  a value you forgot while it was being saved. Forget the new memory too if you do not want it.
+- When Oort had already decided that the turn only repeats the memory you then forgot, the turn is
+  not saved, and neither is an older turn that would only have refined or corrected it. The outcome
+  is `skipped`, with the reason `forgotten`.
+
 When the text was said is a decision too (`temporal` / `said-at`), except where the memory's start
 already says it. It is never later than the save, so a clock that runs ahead does not hold back the
 turns after it. Turns said at the same time apply in the order they are saved, and a turn with no
@@ -423,6 +460,13 @@ Dates are resolved in code, never by the writer model. "Until Friday", "starting
 own time (see [Time](cli.md#time-recall-modes) for each cue). When the turn says "yesterday" and
 the writer's day is one or two off, it is fixed; a date the user stated is never rewritten. Both
 are logged as `temporal` / `writer-date`.
+
+A new fact that states both a start that lies ahead and an end ("I am on vacation from December 20
+until January 5") is current from when it is said, so a question about it is answered before then.
+Its `validFrom` is the turn's time, its end stays, and the start it states is kept in its text and
+in its decisions (`temporal` / `interval`). A fact that states only a start ("starting 1 April")
+waits for it, and so does one that supersedes another. A refine never moves the start of a current
+memory to a later day, and a correction only to one that has passed.
 
 A refine rewrites the memory in place, records the refining turn, and appends only that turn's own
 decisions. A cold memory that is refined moves back to warm.

@@ -78,7 +78,7 @@ export function buildWriterPrompt(
 
 /**
  * Whether the turn holds no words of the user. The reason is not known here: a reply to a
- * subagent's report, a slash command, or an SDK caller with nothing to pass on.
+ * subagent's report, a slash command alone, or an SDK caller with nothing to pass on.
  */
 export const noUserWords = (obs: Observation): boolean => obs.userText.trim() === '';
 

@@ -351,7 +351,7 @@ export function toOortError(e: unknown): OortError {
     });
   }
   if (err.name === 'PredictionPurgeError') {
-    // The judgment was left as it was; the same call purges again.
+    // The same call again finishes the purge.
     return new OortInternalError(err.message, {
       reason: 'predictions-not-purged',
       retryable: true,
@@ -376,7 +376,8 @@ export function toOortError(e: unknown): OortError {
     });
   }
   if (err.name === 'FeedbackPurgeError') {
-    // The memory was left as it was; the same forget removes its feedback again.
+    // The memory is still there (a judgment is withdrawn by then); the same forget removes its
+    // feedback again.
     return new OortInternalError(err.message, { reason: 'feedback-not-purged', retryable: true });
   }
   if (err.name === 'JudgmentInputError' || err.name === 'ExportFormatError') {

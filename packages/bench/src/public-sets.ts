@@ -257,7 +257,7 @@ export async function runPublicSet(opts: RunPublicOptions): Promise<PublicRun> {
         const frozenStore: MemoryStore = {
           ...store,
           recordAccess: async () => {},
-          upsert: async () => {},
+          upsertAllIfUnchanged: async () => true,
         };
         for (const q of h.questions) {
           const r = await recall(

@@ -159,6 +159,12 @@ export interface PendingCaps {
   addressPendingCap?: number;
 }
 
+/** What a new prediction must pass, checked in the write's transaction. */
+export interface PredictionInsertChecks extends PendingCaps {
+  /** Refuse it when a judgment it cites was withdrawn, purged or forgotten. */
+  citedStand?: true;
+}
+
 export interface MemoryStore {
   /**
    * True when the store keeps `Memory.place` and applies `SearchOptions.spatial` (spatial memory,
@@ -234,18 +240,20 @@ export interface MemoryStore {
    * Writes the prediction `p` (insert or replace). With `expect`, only when the stored record's
    * `revision` is `expect.revision` (`null`: only when no record has `p.id`). Resolves to false,
    * writing nothing, when that guard fails, or when a record with `p.id` exists at another
-   * address or outside the grant. With `caps`, a new unresolved prediction is not written, and
-   * the call resolves to `'pending-cap'`, when its author already keeps `caps.pendingCap`
-   * unresolved predictions at `p`'s node (any project), or all authors together keep
-   * `caps.addressPendingCap` there; both are counted in the same transaction as the write.
-   * Without `caps` it resolves to a boolean only. Rejects with `GrantError` when `p`'s address
-   * and author are outside `grant.write`.
+   * address or outside the grant. `checks` are made in the same transaction as the write. A new
+   * unresolved prediction is not written, and the call resolves to `'pending-cap'`, when its
+   * author already keeps `checks.pendingCap` unresolved predictions at `p`'s node (any project),
+   * or all authors together keep `checks.addressPendingCap` there; without either cap it resolves
+   * to a boolean only. With `checks.citedStand`, a new prediction is not written, and the call
+   * resolves to false, when one of its `precedentIds` is withdrawn or not held here: the purge
+   * that removes such a prediction's text has been and gone. Rejects with `GrantError` when `p`'s
+   * address and author are outside `grant.write`.
    */
   putPrediction?(
     grant: Grant,
     p: Prediction,
     expect?: { revision: number | null },
-    caps?: PendingCaps,
+    checks?: PredictionInsertChecks,
   ): Promise<boolean | 'pending-cap'>;
   /** The prediction `id`, or null when it is unknown or outside the grant. */
   getPrediction?(grant: Grant, id: string): Promise<Prediction | null>;
@@ -268,8 +276,9 @@ export interface MemoryStore {
    * `resolution.judgmentId`), at every address, with `purgedPrediction(p, by, at)`, leaving none
    * of the old text in a log or journal. Not limited to `grant`: the caller is withdrawing,
    * purging or forgetting that judgment under its own grant, and derived copies go with it, as a
-   * memory's links do on forget. Returns the ids purged and those it could not purge
-   * (`leftover`, which callers treat as a failure).
+   * memory's links do on forget. So it rejects with `GrantError`, changing nothing, when the
+   * store holds the judgment and it is outside `grant.write`. Returns the ids purged and those it
+   * could not purge (`leftover`, which callers treat as a failure).
    */
   purgePredictionsCiting?(
     grant: Grant,
@@ -436,13 +445,32 @@ export interface MemoryStore {
    * `upsert` for each `next`, applied only while the record still matches `was` (the snapshot it
    * was computed from: same `updatedAt` and `tier`, see `GuardedWriteResult`); one that does
    * not, or is gone, is skipped and listed. The writes that apply land in one transaction.
-   * Optional; `forgetMemory` and a turn saved late use it, so neither overwrites a change made
-   * meanwhile.
+   * Optional; `forgetMemory`, a turn saved late, and withdrawing, purging or confirming a
+   * judgment use it, so none of them overwrites a change made meanwhile.
    */
   upsertManyIfUnchanged?(
     grant: Grant,
     writes: { next: Memory; was: Pick<Memory, 'id' | 'updatedAt' | 'tier'> }[],
   ): Promise<GuardedWriteResult>;
+  /**
+   * `upsertMany(grant, ms)`, only while every record in `was` still matches the snapshot it was
+   * read as (see `GuardedWriteResult`). True when `ms` was written; false, with nothing written,
+   * when one record does not match, is gone or is outside `grant.write`. `ms` can hold memories
+   * that are new. The check and the writes are one transaction, so no write of another process
+   * comes between them. The conformance suite cannot prove that part: it calls the store from one
+   * place, and nothing it does lands between a check and a write.
+   * It sees only a write that changes `updatedAt` or `tier`. An access record or an expiry
+   * (`expireMany`) does neither, and is overwritten by what `ms` says; a write that changes what a
+   * memory says must change its `updatedAt`.
+   * Optional; `observe` uses it, so a save never undoes a forget or another save, and `recall` to
+   * restore a cold memory. Without it, and for one memory without `upsertManyIfUnchanged`, the
+   * records are compared just before `upsertMany`, and a write that lands between the two is undone.
+   */
+  upsertAllIfUnchanged?(
+    grant: Grant,
+    ms: Memory[],
+    was: Pick<Memory, 'id' | 'updatedAt' | 'tier'>[],
+  ): Promise<boolean>;
   /**
    * The cold copy written by `coldPut` (a snapshot, embedding included), or
    * null, including for a record outside `grant.read`. Fields that changed

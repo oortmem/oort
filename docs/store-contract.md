@@ -207,7 +207,23 @@ rejects it, and every store rejects it at run time with a `TypeError`.
 - **`upsertManyIfUnchanged`** (optional, CON-144): `upsert` for each write whose record still
   has the `updatedAt` and `tier` of the snapshot it was computed from, in one transaction; the
   others (changed, gone, or outside the grant) are skipped and listed. `forgetMemory` uses it so a
-  rewrite never overwrites a change made while the writer answered.
+  rewrite never overwrites a change made while the writer answered, and `observe` for a turn saved
+  late.
+- **`upsertAllIfUnchanged`** (optional, CON-231): `upsertMany` for a list that can hold new
+  memories, only while every record it was computed from still has the `updatedAt` and `tier` it was
+  read with. Returns `true` when the list was written, and `false` with nothing written when one
+  record changed, is gone or is outside the grant. The check and the writes are one transaction: a
+  check in an earlier one lets a forget by another process land in between, and the write then
+  brings the memory back. The conformance suite cannot prove this: it checks that all or nothing is
+  written, but nothing it does lands between the check and the write, so a store that checks first
+  and writes in a second transaction passes it. Test that with a second connection.
+  The guard sees only a write that changes `updatedAt` or `tier`. An access record and an expiry
+  (`expireMany`) change neither, so the list overwrites them, and a write that changes what a memory
+  says must give it a new `updatedAt`.
+  `observe` uses the method for a change to a stored memory, and `recall` to restore a cold one. A
+  late turn, which only adds a decision to a memory, goes through `upsertManyIfUnchanged`.
+  Without it a change to one memory goes through `upsertManyIfUnchanged`, and a change to several is
+  compared just before `upsertMany`, which leaves that short gap.
 
 ## Links
 
@@ -380,19 +396,29 @@ and the memory methods never see it. It carries an address like a memory (`scope
 - `forgetPrediction(grant, id, expect?)` deletes the record when it is inside `grant.write`, and
   returns whether it did. With `expect: { revision: n }` it deletes only a record whose
   `revision` is still `n`, so an agent never deletes a prediction a person resolved meanwhile.
-- `purgePredictionsCiting(grant, judgmentId, by, at)` replaces every record that cites the
-  judgment with `purgedPrediction(p, by, at)`, at every address, not only the grant's: the caller
-  is withdrawing, purging or forgetting that judgment, and derived copies go with it, as a
-  memory's links do on forget. It returns `{ purged, leftover }`; core fails the withdraw, purge
-  or forget when `leftover` is not empty, before it changes the judgment.
+- `purgePredictionsCiting(grant, judgmentId, by, at)` replaces every record that cites the judgment
+  with `purgedPrediction(p, by, at)`, at every address, not only the grant's: the caller is
+  withdrawing, purging or forgetting that judgment, and derived copies go with it, as a memory's
+  links do on forget. So it rejects with `GrantError`, changing nothing, when the store holds the
+  judgment and it is outside `grant.write` (newer than 0.12.0). For a judgment that is gone it
+  purges what still cites it. It returns `{ purged, leftover }`; core fails the withdraw, purge or
+  forget when `leftover` is not empty. Core calls it before it changes the judgment and once more
+  after, for a prediction that judging kept in between, and again when a failed call is repeated. It
+  makes the change through `upsertManyIfUnchanged`, so a forget or purge that lands in between is
+  not undone (newer than 0.12.0). A forget withdraws the judgment before it deletes the row, so
+  there is always a record to repeat it on.
 - `pruneExpiredPredictions(now, limit)` deletes up to `limit` unresolved records whose
   `expiresAt` is at or before `now`, at every address. Resolved records are never pruned.
   It is not limited to a grant because an expired pending prediction can no longer be resolved by anyone.
 - `countPendingPredictions(p)` counts the unresolved records `p`'s author keeps at `p`'s node,
-  across every project. Judging passes `caps` to `putPrediction` (5,000 per author and 50,000 for
-  all authors at the node): the store counts both in the write's transaction and resolves to
-  `'pending-cap'`, writing nothing, when a new unresolved prediction would pass either. Without
-  `caps`, `putPrediction` resolves to a boolean as before.
+  across every project. Judging passes caps to `putPrediction` as its `checks` (5,000 per author
+  and 50,000 for all authors at the node): the store counts both in the write's transaction and
+  resolves to `'pending-cap'`, writing nothing, when a new unresolved prediction would pass either.
+  Without caps, `putPrediction` resolves to a boolean as before.
+- `checks.citedStand` (newer than 0.12.0): a new prediction is not written, and `putPrediction`
+  resolves to `false`, when the store holds no judgment by one of its `precedentIds`, or holds it
+  withdrawn. A judgment can be withdrawn while judging waits for its model. Without this check, in
+  the write's transaction, the prediction would keep text that the purge has already passed.
 
 A forgotten or purged record leaves none of its text in a log or journal the store keeps: the
 SQLite store truncates its write-ahead log after each one, as it does after a memory's forget.

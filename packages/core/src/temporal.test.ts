@@ -72,10 +72,8 @@ describe('factInterval', () => {
     ).toEqual({ text: 'On 2026-11-03 we moved to pnpm.' });
   });
 
-  it('temporal.an-end-before-the-start-is-ignored', () => {
-    expect(
-      factInterval('Since 2026-12-01 we use bun until 2026-11-20.', AT).validTo,
-    ).toBeUndefined();
+  it('temporal.an-end-before-the-start-sets-neither', () => {
+    expect(factInterval('Since 2026-12-01 we use bun until 2026-11-20.', AT)).toEqual({});
   });
 });
 

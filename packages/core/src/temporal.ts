@@ -1,5 +1,5 @@
 import type * as chrono from 'chrono-node';
-import { chronoParse, queryRange, type TimeRange } from './event-time.js';
+import { chronoParse, MAX_TIME_TEXT, namesDay, queryRange, type TimeRange } from './event-time.js';
 import type { Decision } from './model.js';
 import { informativeTokens } from './relevance.js';
 
@@ -17,18 +17,10 @@ const ref = (at: Date, offset = 0) => ({ instant: at, timezone: offset });
 
 /**
  * chrono's parse, loading chrono only for a text with a date cue (CON-82): a text without one
- * is a text chrono reads nothing the functions below act on. Shared with `occurrencesOf`, so the
- * write path parses a turn once.
+ * is a text chrono reads nothing the functions below act on.
  */
 const parse = chronoParse;
 
-/** Midnight of `d`'s day in the given offset, as an instant. */
-const startOfDay = (d: Date, offset = 0): Date => {
-  const local = new Date(d.getTime() + offset * MIN_MS);
-  return new Date(
-    Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offset * MIN_MS,
-  );
-};
 /** `d`'s calendar day in the given offset. */
 const ymd = (d: Date, offset = 0): string =>
   new Date(d.getTime() + offset * MIN_MS).toISOString().slice(0, 10);
@@ -44,20 +36,209 @@ export function utcOffset(iso: string): number | undefined {
   return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3]));
 }
 
-/** Words right before a date that make it the fact's end ("until Friday") or start ("since"). */
+/**
+ * Words right before a date that make it the fact's end ("until Friday") or start ("since"). "The
+ * current key expires on" a day tells of the key: what else the memory says holds after it.
+ */
 const UNTIL = /\b(until|till|through|thru|expires?|expiring|ends?(\s+on)?)\s*$/;
 const FROM = /\b(since|from|starting|starts|as\s+of|effective|beginning|begins)\s*$/;
-/** Start cues that announce something ahead: they take the coming reading. */
+const SINCE = /\bsince\s*$/;
+/** Start cues that announce something ahead: of two weekdays they take the coming one. */
 const AHEAD = /\b(starting|starts|beginning|begins)\s*$/;
-const CUE_PREFIX =
-  /^(.*?\b(?:until|till|through|thru|expires?|expiring|ends?|since|from|starting|starts|as\s+of|effective|beginning|begins))\b/;
+/** "Does not end on", "except from": the date after it is no bound of what is said. */
+const NO_BOUND =
+  /(?:\b(?:not|never|no longer)|n['’]t)\s+(?:end|expire|start|begin)s?(?:\s+on)?\s*$|\b(?:except|excluding)\b[^.;,]*$/;
+/** "Moved from" one day to another. */
+const MOVED =
+  /\b(?:moved?|moving|changed?|shifted|postponed|rescheduled|pushed|delayed)\b[^.;,]*\bfrom\s*$/;
+/** "2 weeks from tomorrow": chrono leaves the length out and reads tomorrow. */
+const LENGTH_FROM = /\b(?:an?|one|two|three|\d+)\s+(?:day|week|month|year)s?\s+from\s*$/;
+const FROM_TODAY = /\b((?:day|week|month|year)s?\s+from)\s+today\b/gi;
+/** Words between the two dates of a range that make the second its end, also without "from". */
+const JOINED_BY_UNTIL = /\s(until|till|through)\s/i;
+/** "The 1st of October 2026, to": all that stands between a start and an end chrono left apart. */
+const TO = /^[\s,]*to(\s+the)?\s*$/i;
 
-/** The lead-in of a chrono result: the text just before it plus its own leading words. */
+/**
+ * The words before a chrono result: with the "from" it takes in itself ("from 9am on Friday"),
+ * without the time of "until 01:00 on 2026-11-08", and without the article of "until the end of
+ * the month" and "since the 1st of May". "Until the next day" keeps it: that is the day after
+ * something else.
+ */
 function leadIn(text: string, r: chrono.ParsedResult): string {
-  const before = text.slice(Math.max(0, r.index - 32), r.index);
-  // chrono sometimes swallows the cue ("lasts until 2026-11-20"): keep the result's own cue words.
-  const own = CUE_PREFIX.exec(r.text.toLowerCase())?.[1] ?? '';
-  return `${before} ${own}`.toLowerCase().trimEnd();
+  const before = text
+    .slice(Math.max(0, r.index - 32), r.index)
+    .toLowerCase()
+    .replace(/\s\d{1,2}(:\d{2})?\s?([ap]\.?m\.?)?\son\s*$/, ' ');
+  if (/^from\b/i.test(r.text)) return `${before} from`;
+  return /^(end\b|\d)/i.test(r.text) ? before.replace(/\s+(at\s+)?the\s*$/, '') : before;
+}
+
+/** One date, as chrono read it and in its own words. */
+interface DateRead {
+  c: chrono.ParsedComponents;
+  text: string;
+}
+const WORD_BETWEEN = /\s(?:to|until|till|through|[-–])\s/i;
+/** The dash of "Monday-Friday" and "9:00-17:00", not the ones inside "2026-12-01". */
+const DASH_BETWEEN = /(?<=[a-z]|(?:^|\s)\d{1,2}|:\d\d)[-–](?=[a-z]|\d{1,2}(?![\d-]))/i;
+/** The dates of a result: one, or the first and the last of a range. */
+function datesOf(r: chrono.ParsedResult): [DateRead, DateRead?] {
+  if (r.end === null || r.end === undefined) return [{ c: r.start, text: r.text }];
+  const join = WORD_BETWEEN.exec(r.text) ?? DASH_BETWEEN.exec(r.text);
+  const at = join?.index ?? r.text.length;
+  const last = join === null ? r.text : r.text.slice(at + join[0].length);
+  return [
+    { c: r.start, text: r.text.slice(0, at) },
+    { c: r.end, text: last },
+  ];
+}
+
+const weekdayOnly = ({ c }: DateRead): boolean => c.isCertain('weekday') && !c.isCertain('day');
+/** A weekday that does not say which one it is: "Friday", not "next Friday". */
+const anyWeek = (d: DateRead): boolean =>
+  weekdayOnly(d) && !/\b(last|past|this|next)\s/i.test(d.text);
+/** A date without its year ("March 1", "March"): chrono takes the closest one. */
+const noYear = ({ c }: DateRead): boolean => c.isCertain('month') && !c.isCertain('year');
+/** Whether `d` is a day: a time of day alone is not, but "this evening" is. */
+const isDay = ({ c, text }: DateRead): boolean =>
+  namesDay(c) || /\bthis\s+(morning|afternoon|evening)\b/i.test(text);
+
+/**
+ * Whether `d` is like "1/12/2026" or "1.12.2026": the day first or the month first. chrono reads
+ * the month first; "12/31/2026" beside it, in `text`, shows that it is.
+ */
+function isAmbiguous(d: DateRead, text: string): boolean {
+  const numbers = (t: string) =>
+    [...t.matchAll(/(?<![\d/.])(\d{1,2})(?:\/(\d{1,2})|\.(\d{1,2})(?=\.\d))/g)].map(
+      (m) => [Number(m[1]), Number(m[2] ?? m[3])] as const,
+    );
+  return (
+    numbers(d.text).some(([a, b]) => a <= 12 && b <= 12 && a !== b) &&
+    !numbers(text).some(([, b]) => b > 12)
+  );
+}
+
+const TIME_ONLY =
+  /^(?:\d{1,2}(?::\d{2}){0,2}\s*(?:[ap]\.?m\.?)?|noon|midnight)(?:\s+[a-z]{3,4})?$/i;
+const STARTS_ON_TIME = /^(?:from\s+)?(?:\d{1,2}(?::\d{2}|\s*[ap]\.?m)|noon|midnight)/i;
+/**
+ * "1 December 9am to 5pm": a day, then hours that can be those of every day from then on. "9am on
+ * 1 December until 5pm" is one stretch.
+ */
+const isDayThenHours = (first: DateRead, last: DateRead): boolean =>
+  TIME_ONLY.test(last.text) && !STARTS_ON_TIME.test(first.text);
+const DAILY = /\b(daily|nightly|every|each|weekdays|weekends)\b/i;
+
+/**
+ * A calendar day, as the UTC midnight of its date. It has no time zone: chrono's own `date()`
+ * goes through the machine's.
+ */
+type Day = number;
+/** The first day of a date, and the day after its last. */
+type Days = [Day, Day];
+/** The day a text was said, and the minutes east of UTC it was said in. */
+interface Turn {
+  today: Day;
+  offset: number;
+}
+const dayAt = (t: number, offset: number): Day =>
+  Math.floor((t + offset * MIN_MS) / DAY_MS) * DAY_MS;
+
+const FROM_NOW_TAG = /relativeDateAndTime|casualReference\/now/;
+/**
+ * The clock on the wall where `at` was said, as a local time of this machine. chrono reckons from
+ * a date it has read ("two weeks after 2026-11-10") on the machine's clock, whatever offset it is
+ * given; with this for its reference every date it reads is on that one clock.
+ */
+function wallClock(at: Date, offset: number): chrono.ParsingReference {
+  const t = new Date(at.getTime() + offset * MIN_MS);
+  const [y, m, d] = [t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()];
+  return { instant: new Date(y, m, d, t.getUTCHours(), t.getUTCMinutes()) };
+}
+
+function daysOf({ c, text }: DateRead, offset: number): Days {
+  const get = (k: chrono.Component): number => c.get(k) ?? 0;
+  const [y, m] = [get('year'), get('month') - 1];
+  if (c.isCertain('month') && !c.isCertain('day'))
+    return [Date.UTC(y, m, 1), Date.UTC(y, m + 1, 1)];
+  let day = Date.UTC(y, m, get('day'));
+  // "Now" and "in 2 hours" are certain of a zone too: the machine's, which `wallClock` stands in.
+  if (c.isCertain('timezoneOffset') && ![...c.tags()].some((t) => FROM_NOW_TAG.test(t))) {
+    // "23:00 PST" can be the next day where the turn was said.
+    const local = Date.UTC(y, m, get('day'), get('hour'), get('minute'));
+    day = dayAt(local - get('timezoneOffset') * MIN_MS, offset);
+  }
+  // "Next week" lasts through its Sunday.
+  const left = /\bnext\s+week$/i.test(text) ? 7 - ((new Date(day).getUTCDay() + 6) % 7) : 1;
+  return [day, day + left * DAY_MS];
+}
+
+/** `days` of `d`, a date without its year or a weekday, `n` years or weeks on. */
+function moved([first, after]: Days, d: DateRead, n: number): Days {
+  const by = (t: Day): Day =>
+    noYear(d) ? new Date(t).setUTCFullYear(new Date(t).getUTCFullYear() + n) : t + 7 * n * DAY_MS;
+  return [by(first), by(after)];
+}
+
+/** The day after the last one of `d`, a date after a word for an end. */
+function endOf(d: DateRead, { today, offset }: Turn): Day {
+  const days = daysOf(d, offset);
+  // The coming one. "Until Friday", said on a Friday, is the next.
+  const over = anyWeek(d) ? days[0] <= today : noYear(d) && days[1] <= today;
+  return (over ? moved(days, d, 1) : days)[1];
+}
+
+/** The first day of `a`, after the words `lead`, and the day after the last of `b`. */
+function spanOf(
+  a: DateRead,
+  b: DateRead | undefined,
+  lead: string,
+  { today, offset }: Turn,
+): [Day, Day?] {
+  const start = daysOf(a, offset);
+  let first = start[0];
+  // Of a date without its year or its week chrono takes the closest one. "Since March", said in
+  // November, is not the coming one, and "starting Monday" not the last.
+  if (SINCE.test(lead) && first > today && (noYear(a) || anyWeek(a))) {
+    first = moved(start, a, -1)[0];
+  }
+  if (AHEAD.test(lead) && first < today && anyWeek(a)) first = moved(start, a, 1)[0];
+  if (b === undefined || !(isDay(b) || a.c.isCertain('day'))) return [first];
+  if (anyWeek(b)) return [first, endOf(b, { today, offset })];
+  const end = daysOf(b, offset);
+  if (!noYear(a) || !noYear(b)) return [first, end[1]];
+  for (const n of [0, -1]) {
+    const [from, to] = [moved(start, a, n)[0], moved(end, b, n)[1]];
+    if (from <= today && today < to) return [from, to];
+  }
+  return end[1] <= today ? [first] : [first, end[1]];
+}
+
+/** What one date or range of a text bounds, and where it stands in it. */
+interface Phrase {
+  from?: Day;
+  to?: Day | undefined;
+  range: boolean;
+  index: number;
+  end: number;
+}
+/** The end of a clause: what follows can be about something else. */
+const CLAUSE =
+  /[.;:!?](\s|$)|[,()\n]|\s[-–—]\s|\b(and|but|or|while|whereas|though|although|because)\b/i;
+/** "And ends", ", starting", "and it lasts until": the same fact goes on. */
+const GOES_ON =
+  /^[\s,]*(?:(?:and|but|then)\s+)?(?:(?:it|they|which)\s+)?(?:(?:is|are|still|valid|lasts?|runs?|holds?|ends?|expires?|on|starts?|starting|from|since|until|till|through|to|the|as|of|effective)\b\s*)*$/i;
+/** More is said than the clause of the bound: "it ran until yesterday; deploys are open again". */
+const SAYS_MORE = /[.;!?]\s+\S|,\s+(and|but|so|now)\s/i;
+
+/** Whether `b` bounds the same fact as `a` before it: nothing between them begins another. */
+function sameFact(text: string, a: Phrase, b: Phrase): boolean {
+  const between = text.slice(a.end, b.index);
+  // "Since October 1, the freeze ...": the comma of a date that opens its sentence.
+  const lead = text.slice(0, a.index).toLowerCase().replace(UNTIL, '').replace(FROM, '');
+  const opens = /(^|[.;:!?])\s*$/.test(lead);
+  return GOES_ON.test(between) || !CLAUSE.test(opens ? between.replace(/^\s*,/, '') : between);
 }
 
 /**
@@ -69,6 +250,11 @@ export function startBefore(from: string, to: string | null): string {
   return to !== null && Date.parse(to) <= Date.parse(from)
     ? new Date(Date.parse(to) - DAY_MS).toISOString()
     : from;
+}
+
+/** Where a fact that another ends at `at` stops: there, or at its own end when that comes first. */
+export function endBy(m: { validTo: string | null }, at: string): string {
+  return m.validTo !== null && Date.parse(m.validTo) < Date.parse(at) ? m.validTo : at;
 }
 
 export interface FactInterval {
@@ -86,60 +272,96 @@ export function intervalDecision(b: FactInterval): Decision[] {
 }
 
 /**
- * The validity bounds a written memory states about itself, resolved against `at` (the turn's
- * time) in `offset` minutes east of UTC. "Until Friday" ends the fact after that Friday, and an
- * end in the past is kept (the fact is stored already ended). "Starting next week" looks ahead,
- * "since last Monday" looks back, and "as of", "effective" or "from" take the closer reading
- * within a week, else the past one. "From Monday to Friday" is a schedule, not a start. A plain
- * date ("on 2026-11-03 we chose pnpm") dates an event and sets no bound. An end at or before a
- * stated start contradicts it and is dropped.
+ * Each bound as the last write that read one from its text recorded it (`intervalDecision`). A
+ * write whose text sets none keeps the one an earlier text set.
  */
-export function factInterval(text: string, at: Date, offset = 0): FactInterval {
+export function carriedInterval(decisions: readonly Decision[]): FactInterval {
   const out: FactInterval = {};
-  const forward = parse(text, ref(at, offset), { forwardDate: true });
-  const backward = parse(text, ref(at, offset), { forwardDate: false });
-  const day = (d: Date) => startOfDay(d, offset);
-  for (const r of forward) {
-    const lead = leadIn(text, r);
-    if (out.validTo === undefined && UNTIL.test(lead)) {
-      const d = (r.end ?? r.start).date();
-      out.validTo = new Date(day(d).getTime() + DAY_MS).toISOString();
-    } else if (out.validFrom === undefined && FROM.test(lead)) {
-      const weekdayOnly = (c: chrono.ParsedComponents) =>
-        c.isCertain('weekday') && !c.isCertain('day');
-      if (r.end !== null && r.end !== undefined && weekdayOnly(r.start) && weekdayOnly(r.end)) {
-        continue; // "from Monday to Friday": a recurring schedule
-      }
-      const back = backward.find((x) => x.index === r.index) ?? r;
-      let pick: chrono.ParsedResult;
-      if (/\bsince\s*$/.test(lead)) pick = back;
-      else if (AHEAD.test(lead) || /\bnext\b/i.test(r.text)) pick = r;
-      else {
-        // "As of Monday" on a Wednesday is two days ago: the closer reading within a week.
-        const dist = (x: chrono.ParsedResult) => Math.abs(x.start.date().getTime() - at.getTime());
-        const near = dist(r) <= dist(back) ? r : back;
-        pick = dist(near) <= 7 * DAY_MS ? near : back;
-      }
-      out.validFrom = day(pick.start.date()).toISOString();
-      if (
-        r.end !== null &&
-        r.end !== undefined &&
-        out.validTo === undefined &&
-        /\bfrom\s*$/.test(lead)
-      ) {
-        // "From 2026-11-01 to 2026-11-20": both bounds.
-        out.validTo = new Date(day(r.end.date()).getTime() + DAY_MS).toISOString();
-      }
-    }
-  }
-  if (
-    out.validFrom !== undefined &&
-    out.validTo !== undefined &&
-    Date.parse(out.validTo) <= Date.parse(out.validFrom)
-  ) {
-    delete out.validTo;
+  for (const d of decisions) {
+    if (d.stage !== 'temporal' || d.question !== 'interval') continue;
+    const [from, to] = d.answer.split(' .. ');
+    if (from !== undefined && from !== 'turn') out.validFrom = from;
+    if (to !== undefined && to !== 'open') out.validTo = to;
   }
   return out;
+}
+
+/**
+ * The validity bounds a written memory states about itself, resolved against `at` (the turn's
+ * time) in `offset` minutes east of UTC. "Until Friday" ends the fact after that Friday, "until
+ * December" after that month, and an end in the past is kept (the fact is stored already ended).
+ * "Starting Monday" looks ahead, "since Monday" and "since March" look back, and "as of",
+ * "effective" or "from" take the closest reading. A plain date ("on 2026-11-03 we chose pnpm")
+ * dates an event and sets no bound.
+ *
+ * "From October 1 until December 1" sets both, read as one range: the one that holds at `at` when
+ * no year is stated. A time of day alone ("from 9am until 5pm") sets nothing, and after a start
+ * ("since October 1, 9am to 5pm") it is no end. A range of weekdays is a schedule and sets
+ * nothing.
+ *
+ * A wrong end or a wrong start hides what is true, and nobody notices; a memory that stays can be
+ * corrected. So a doubtful one is not set: a range without a year that is already over, a day and
+ * month that can be swapped (1/12/2026), an end at or before the start. Two clauses can be two
+ * facts ("$20 until December 1 and $25 from December 2"), so bounds are joined only within one.
+ */
+export function factInterval(text: string, at: Date, offset = 0): FactInterval {
+  const said = text.slice(0, MAX_TIME_TEXT).replace(FROM_TODAY, '$1 now');
+  const turn: Turn = { today: dayAt(at.getTime(), offset), offset };
+  const phrases: Phrase[] = [];
+  for (const r of parse(said, wallClock(at, offset), true)) {
+    const [lead, end] = [leadIn(said, r), r.index + r.text.length];
+    const [first, last] = datesOf(r);
+    // "Monday to Friday" is every week's.
+    if (NO_BOUND.test(lead) || (last !== undefined && anyWeek(first) && anyWeek(last))) continue;
+    // chrono leaves the day of "Friday the 13th".
+    if (weekdayOnly(first) && /^,?\s+the\s+\d/i.test(said.slice(end))) continue;
+    const hours = last !== undefined && isDayThenHours(first, last);
+    const before = phrases.at(-1);
+    const follows = before?.from !== undefined && TO.test(said.slice(before.end, r.index));
+    const phrase: Phrase = { range: last !== undefined, index: r.index, end };
+    if (UNTIL.test(lead) || follows) {
+      const d = hours ? first : (last ?? first);
+      if (isDay(d) && !isAmbiguous(d, r.text)) phrase.to = endOf(d, turn);
+    } else {
+      const starts = FROM.test(lead);
+      const until = last !== undefined && JOINED_BY_UNTIL.test(r.text);
+      if (!starts && !until) continue;
+      if (!until && (MOVED.test(lead) || (!/\d/.test(r.text) && LENGTH_FROM.test(lead)))) continue;
+      const [from, to] = spanOf(first, last, lead, turn);
+      if (starts && isDay(first) && !isAmbiguous(first, r.text)) phrase.from = from;
+      // Hours after a start are no end, except in "from now until 5pm".
+      const once = !starts || (/\bfrom\s*$/.test(lead) && from === turn.today);
+      const ends = !hours || (once && !DAILY.test(said));
+      if (last !== undefined && ends && !isAmbiguous(last, r.text)) phrase.to = to;
+    }
+    if (phrase.from !== undefined || phrase.to !== undefined) phrases.push(phrase);
+  }
+
+  const froms = phrases.filter((p) => p.from !== undefined);
+  const tos = phrases.filter((p) => p.to !== undefined);
+  let from = froms[0]?.from;
+  let to = tos[0]?.to;
+  if (
+    froms.length > 1 ||
+    tos.length > 1 ||
+    phrases.some((p, i) => i > 0 && !sameFact(said, phrases[i - 1]!, p))
+  ) {
+    // Of two facts, one that began and goes on ("we have used pnpm since April") dates the memory.
+    const open = froms.filter((p) => !p.range);
+    from = open.length === 1 && open[0]!.from! <= turn.today ? open[0]!.from : undefined;
+    to = undefined;
+  }
+  if (
+    to !== undefined &&
+    (to <= (from ?? -Infinity) || (to <= turn.today && SAYS_MORE.test(said)))
+  ) {
+    return {};
+  }
+  const iso = (day: Day): string => new Date(day - offset * MIN_MS).toISOString();
+  return {
+    ...(from !== undefined && { validFrom: iso(from) }),
+    ...(to !== undefined && { validTo: iso(to) }),
+  };
 }
 
 const RELATIVE =
@@ -175,9 +397,7 @@ export function checkWriterDate(
   const days = [...new Set(factText.match(ISO_DAY) ?? [])];
   if (relatives.length !== 1 || days.length !== 1) return { text: factText };
   const isRelative = new RegExp(RELATIVE.source, 'i');
-  const parsed = parse(turnText, ref(at, offset), { forwardDate: false }).filter((r) =>
-    isRelative.test(r.text),
-  );
+  const parsed = parse(turnText, ref(at, offset)).filter((r) => isRelative.test(r.text));
   if (parsed.length !== 1) return { text: factText };
   const resolved = ymd(parsed[0]!.start.date(), offset);
   const written = days[0]!;

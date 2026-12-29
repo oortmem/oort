@@ -77,7 +77,7 @@ per dimension, two's complement), and is absent when the memory has none.
 | `pinned`          | boolean                                                    |
 | `tier`            | `"hot"` \| `"warm"` \| `"cold"`                            |
 | `accessLog`       | `{ count, recent: ISO[], compactedSum, compactedAt: ISO \| null, compactedMeanAgeHours? }` |
-| `validFrom`       | ISO 8601: when the fact became true                        |
+| `validFrom`       | ISO 8601: when the fact became true; for one said ahead with a start and an end, when it was said |
 | `validTo`         | ISO 8601 \| null: when it stopped being true (exclusive)   |
 | `expiredAt`       | ISO 8601 \| null: when Oort stopped believing it           |
 | `endReason`       | `"superseded"` \| `"corrected"` \| `"expired"` \| null      |

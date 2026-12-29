@@ -24,13 +24,15 @@ import {
 } from './grant.js';
 import { CONTRADICTS } from './levels.js';
 import { capObservation } from './cap.js';
-import { changeMemory } from './guarded.js';
+import { changeMemory, writeAllUnchanged } from './guarded.js';
 import { textSaidAt, touched, withLateText, withSaidAt } from './late.js';
 import { isJudgment, type Decision, type Memory, type Scope } from './model.js';
 import { checkPlace, frameOf, placeDistance, type Place } from './place.js';
 import { scrubObservation } from './scrub.js';
 import {
+  carriedInterval,
   checkWriterDate,
+  endBy,
   factInterval,
   intervalDecision,
   startBefore,
@@ -65,9 +67,10 @@ export interface MemoryOutcome {
   outcome: MemoryOutcomeKind;
   memoryId?: string;
   /**
-   * Why it was skipped: `secret`, `no-facts`, or `late`. A late turn refines or corrects a
-   * memory (`memoryId`) whose text a newer turn wrote: that text stays, and the memory's decisions
-   * keep what the late turn said (`refine` or `correct` / `late-text`).
+   * Why it was skipped: `secret`, `no-facts`, `late` or `forgotten`. A late turn refines or
+   * corrects a memory (`memoryId`) whose text a newer turn wrote: that text stays, and the memory's
+   * decisions keep what the late turn said (`refine` or `correct` / `late-text`). `forgotten`: that
+   * memory, or one that the turn only repeated, was forgotten while the turn was saved.
    */
   reason?: string;
 }
@@ -153,49 +156,171 @@ function strongMatch(turn: ReadonlySet<string>, m: Memory): boolean {
   return shared >= REINFORCE_MIN_SHARED && shared >= REINFORCE_MIN_CONTAINMENT * own.size;
 }
 
-async function confirm(
-  store: MemoryStore,
-  grant: Grant,
-  id: string,
-  nowIso: string,
-): Promise<void> {
-  const m = await store.get(grant, id);
-  if (m !== null) await store.upsert(grant, { ...m, lastConfirmedAt: nowIso });
+/**
+ * What a decision about `m`, and words written with `m` as the prior, rest on. While this is the
+ * same they still stand, whatever else changed: a pin, an access, a tier, a link to what it
+ * replaced.
+ */
+const claimOf = (m: Memory): string =>
+  JSON.stringify([
+    m.text,
+    m.stub,
+    m.entities,
+    m.validFrom,
+    m.validTo,
+    m.expiredAt,
+    m.supersededBy,
+    textSaidAt(m),
+  ]);
+
+/**
+ * Whether what `m` says had begun at `at` (epoch ms). A plan, with a start and an end, is current
+ * from when it was said, so the start its text states decides. A correction that states none took
+ * both over. With no end it is a value that holds, whatever start a later text gave it.
+ */
+async function hasBegun(store: MemoryStore, grant: Grant, m: Memory, at: number): Promise<boolean> {
+  let said = carriedInterval(m.source.decisions);
+  if (said.validFrom === undefined && m.supersedes !== null) {
+    const was = await store.get(grant, m.supersedes);
+    if (was?.endReason === 'corrected') {
+      said = { ...carriedInterval(was.source.decisions), ...said };
+    }
+  }
+  const isAhead = said.validTo !== undefined && Date.parse(said.validFrom ?? '') > at;
+  return Date.parse(m.validFrom) <= at && !isAhead;
+}
+
+/** The time of a save that began at `now` and waits for models, during which others write too. */
+interface Clock {
+  /** What time it is, in epoch ms: a time after this is still to come. */
+  read(): number;
+  /** `m` was changed while the save ran, so the time of that change has come. */
+  saw(m: Memory): void;
+  /** When a save about `m` lands: `now`, or `m`'s last change if that came later. */
+  at(m: Memory): string;
+  /** The same as `m`'s new `updatedAt`: never the one it has, which would hide the change. */
+  after(m: Memory): string;
+}
+
+function clockFrom(now: Date): Clock {
+  // `now` can be the caller's own clock: only how long the save has run is read off the machine's.
+  const offset = now.getTime() - Date.now();
+  let seen = now.getTime();
+  const read = () => Math.max(seen, Date.now() + offset);
+  /** `now`, or `step` ms past the last change of `m` when that is later and not still to come. */
+  const past = (m: Memory, step: number): string => {
+    const changed = Date.parse(m.updatedAt);
+    const later = changed + step > now.getTime() && changed <= read();
+    return (later ? new Date(changed + step) : now).toISOString();
+  };
+  return {
+    read,
+    saw: (m) => {
+      const changed = Date.parse(m.updatedAt);
+      if (changed > seen) seen = changed;
+    },
+    at: (m) => past(m, 0),
+    after: (m) => past(m, 1),
+  };
 }
 
 /** For a controller that names no cut-off of its own (`GateDecision.storeAt`). */
 const GATE_THRESHOLD = 0.5;
 const HOT_SALIENCE = 0.8;
+/** How many live matches a turn is compared with. */
 const CANDIDATES = 5;
+/** The same with the memories that ended matches lead to; the longest texts still fit one request. */
+const CANDIDATES_MAX = 7;
+/** How many memories one lookup reads at most to follow replaced ones to their current memory. */
+const CHAIN_READS = 256;
 
 function filterFor(scope: Scope): ScopeFilter {
   const projectIds = [...new Set<string | null>([scope.projectId ?? null, null])];
   return { orgId: scope.orgId, customerId: scope.customerId, agentId: scope.agentId, projectIds };
 }
 
-/** Live candidates for `text`: dense and lexical neighbours, over-fetched past superseded rows. */
+/**
+ * Live candidates for `text`: the nearest live matches, dense then lexical, and after them the
+ * current memories that nearer ended matches were replaced by (CON-233). Stores ignore temporal
+ * validity, and the versions of a fact that changed often say almost the same: they can take every
+ * place in both searches, and the fact's current memory is then found only through them. Never one
+ * in `except`.
+ */
 async function candidatesFor(
   store: MemoryStore,
   text: string,
   v: Int8Array,
   grant: Grant,
   now: Date,
+  except: ReadonlySet<string> = new Set(),
 ): Promise<Memory[]> {
-  // Stores ignore temporal validity, so over-fetch to keep superseded rows from crowding out the head.
   const [dense, lexical] = await Promise.all([
     store.dense(grant, v, CANDIDATES * 2),
     store.lexical(grant, text, CANDIDATES * 2),
   ]);
   const ids = [...new Set([...dense, ...lexical].map((h) => h.id))];
-  const out: Memory[] = [];
+  const live: Memory[] = [];
+  const ended: Memory[] = [];
   for (const id of ids) {
     const m = await store.get(grant, id);
     // A judgment (CON-71) is the expert's own words: the write path never refines, supersedes or
     // corrects one. Only the judgment commands change it.
-    if (m !== null && isLive(m, now) && !isJudgment(m)) out.push(m);
-    if (out.length === CANDIDATES) break;
+    if (m === null || isJudgment(m) || except.has(id)) continue;
+    (isLive(m, now) ? live : ended).push(m);
+    if (live.length === CANDIDATES) break;
   }
-  return out;
+  const current = await currentOf(store, grant, ended, live, now);
+  return [...live, ...current.filter((m) => !except.has(m.id))].slice(0, CANDIDATES_MAX);
+}
+
+/**
+ * The live memories, other than those in `live`, that the `ended` ones lead to through
+ * `supersededBy`, in the order of `ended`. A chain leads nowhere when it ends with nothing live, at
+ * a judgment, at a memory the grant does not read, or in a loop.
+ *
+ * The newest is followed first: it is the nearest to its current memory, and an older version of
+ * the same fact then stops where that walk began. So `CHAIN_READS` is enough for a chain far longer
+ * than itself, unless every match is among its oldest versions. The chains of one lookup share it.
+ */
+async function currentOf(
+  store: MemoryStore,
+  grant: Grant,
+  ended: Memory[],
+  live: Memory[],
+  now: Date,
+): Promise<Memory[]> {
+  const known = new Map([...live, ...ended].map((m) => [m.id, m]));
+  let reads = 0;
+  const replacing = async (m: Memory): Promise<Memory | null> => {
+    if (m.supersededBy === null) return null;
+    const seen = known.get(m.supersededBy);
+    if (seen !== undefined) return seen;
+    if (reads === CHAIN_READS) return null;
+    reads++;
+    const next = await store.get(grant, m.supersededBy);
+    if (next === null || isJudgment(next)) return null;
+    known.set(next.id, next);
+    return next;
+  };
+  /** What each memory passed so far leads to; null while its own walk is under way. */
+  const leadsTo = new Map<string, Memory | null>();
+  for (const from of ended.toSorted((x, y) => Date.parse(y.validFrom) - Date.parse(x.validFrom))) {
+    const passed: string[] = [];
+    let m: Memory | null = from;
+    while (m !== null && !isLive(m, now) && !leadsTo.has(m.id)) {
+      leadsTo.set(m.id, null);
+      passed.push(m.id);
+      m = await replacing(m);
+    }
+    const end = m === null || isLive(m, now) ? m : (leadsTo.get(m.id) ?? null);
+    for (const id of passed) leadsTo.set(id, end);
+  }
+  const found = new Set<Memory>();
+  for (const { id } of ended) {
+    const current = leadsTo.get(id) ?? null;
+    if (current !== null && !live.includes(current)) found.add(current);
+  }
+  return [...found];
 }
 
 /** The highest-probability decision that is not NOOP, or undefined. */
@@ -210,6 +335,18 @@ function bestOf(
   return best;
 }
 
+/** The memories a fact was compared with, and what the decision model answered about each. */
+interface Decided {
+  candidates: Memory[];
+  rs: ReconcileDecision[];
+}
+
+/** The answer that asks for a memory of its own, whatever else is stored. */
+const ON_ITS_OWN: Decided = {
+  candidates: [],
+  rs: [{ candidateId: null, action: 'ADD', probability: 1, decisions: [] }],
+};
+
 interface ApplyArgs {
   obs: Observation;
   scope: Scope;
@@ -217,28 +354,78 @@ interface ApplyArgs {
   grant: Grant;
   deps: ObserveDeps;
   now: Date;
+  clock: Clock;
   salience: number;
-  candidates: Memory[];
-  rs: ReconcileDecision[];
-  /** Decisions recorded so far (gate, reconcile); extended with this memory's own. */
+  /** Decisions recorded so far (the gate's); extended with this memory's own. */
   decisions: Decision[];
   embedding: Int8Array;
   /** Authors the memory once the action and prior are known. */
   author: (action: 'ADD' | 'UPDATE' | 'SUPERSEDE', prior?: Memory) => Promise<WrittenMemory>;
-  /** Priors already ended by an earlier memory of this turn (the multi path). */
+  /** What earlier memories of this turn wrote, ended or rewrote (the multi path). */
   claimed?: Set<string>;
   /** All candidates NOOP means a new fact, not a skip (the multi path: the writer kept it). */
   noopMeansNew?: boolean;
 }
 
-/** Applies one reconcile decision: reinforce, or write and link a new memory. */
-async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
-  const { obs, scope, grant, deps, now, candidates, decisions } = a;
+/**
+ * Applies what was decided about one fact. The models take seconds, and a forget or another save
+ * can change the memory it is about meanwhile (CON-231). Then nothing is written, and the fact is
+ * decided again from the memories as they are now (`again`), as if its save had begun after that
+ * change. When that one changes too, the fact becomes a memory of its own: that depends on no other
+ * memory, so this ends, and what was said is kept.
+ *
+ * Nothing of a try that was given up is carried over, for its words can be those of the memory
+ * as it was: not what the writer wrote, and no decision.
+ */
+async function apply(
+  a: ApplyArgs,
+  first: Decided,
+  again: () => Promise<Decided>,
+): Promise<MemoryOutcome> {
+  const before = a.decisions.length;
+  // A turn that had something to write still has it when no memory is about it any more. One that
+  // only repeated a memory does not.
+  const wrote = bestOf(first.rs)?.action !== 'REINFORCE';
+  const retry: ApplyArgs = { ...a, noopMeansNew: a.noopMeansNew === true || wrote };
+  const tries: [changed: string | undefined, decide: () => Decided | Promise<Decided>][] = [
+    [undefined, () => first],
+    ['decided-again', again],
+    ['add-instead', () => ON_ITS_OWN],
+  ];
+  for (const [changed, decide] of tries) {
+    a.decisions.splice(before);
+    const decided = await decide();
+    a.decisions.push(...decided.rs.flatMap((r) => r.decisions));
+    const done = await attempt(changed === undefined ? a : retry, decided, changed);
+    if (done !== undefined) return done;
+  }
+  throw new Error('observe: a memory of its own was refused as changed');
+}
+
+/**
+ * Applies one reconcile decision: reinforce, or write and link a new memory. Undefined, with
+ * nothing written, when a memory it is about changed since it was read. `changed` says how such a
+ * change to an earlier try was met, and is recorded.
+ */
+async function attempt(
+  a: ApplyArgs,
+  { candidates, rs }: Decided,
+  changed: string | undefined,
+): Promise<MemoryOutcome | undefined> {
+  const { obs, scope, grant, deps, now, clock, decisions } = a;
   const { store } = deps;
   // Decisions from here on are this memory's own (the turn's gate and reconcile come before).
   const firstOwn = decisions.length;
-  let best = bestOf(a.rs);
-  if (best === undefined && a.noopMeansNew === true && a.rs.length > 0) {
+  if (changed !== undefined) {
+    decisions.push({
+      stage: 'write',
+      question: 'changed-meanwhile',
+      answer: changed,
+      probability: 1,
+    });
+  }
+  let best = bestOf(rs);
+  if (best === undefined && a.noopMeansNew === true && rs.length > 0) {
     // Every candidate is unrelated. The writer already said this is a fact worth keeping,
     // so it is new, not noise: a store almost always has *some* nearest neighbour.
     decisions.push({
@@ -256,11 +443,24 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     const target = candidates.find((c) => c.id === id);
     if (target === undefined) return { outcome: 'skipped' };
     if (!elsewhere(obs.place, target.place)) {
-      await store.recordAccess(grant, [target.id], now);
+      const m = await store.get(grant, target.id);
+      // The turn said no more than a memory that was forgotten meanwhile: it stays forgotten.
+      const gone = { outcome: 'skipped', memoryId: target.id, reason: 'forgotten' } as const;
+      if (m === null) return gone;
+      if (a.claimed?.has(m.id) !== true && claimOf(m) !== claimOf(target)) {
+        clock.saw(m);
+        return undefined;
+      }
       // Confirming writes the memory: only where this agent may write (a Star agent reinforces a
       // Planet memory's activation but never edits it).
-      if (grantWrites(grant, target)) await confirm(store, grant, target.id, now.toISOString());
-      return { outcome: 'reinforced', memoryId: target.id };
+      if (grantWrites(grant, m)) {
+        const confirmed = { ...m, lastConfirmedAt: now.toISOString() };
+        if (!(await writeAllUnchanged(store, grant, [confirmed], [m]))) {
+          return (await store.get(grant, m.id)) === null ? gone : undefined;
+        }
+      }
+      await store.recordAccess(grant, [m.id], now);
+      return { outcome: 'reinforced', memoryId: m.id };
     }
     // Seen somewhere else (CON-84): a new memory, rather than drop where it was seen. Whether
     // this is a move (a supersede) is Spatial 2's to decide.
@@ -279,6 +479,8 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       ? 'REFINE'
       : (chosen.action as Exclude<typeof chosen.action, 'REINFORCE'>);
   let prior = action === 'ADD' ? undefined : candidates.find((c) => c.id === chosen.candidateId);
+  /** What this turn changes, also where it may not end that itself (below). */
+  const changes = action === 'SUPERSEDE' ? prior : undefined;
   if (prior !== undefined && nodeKey(nodeOf(addressOf(prior))) !== nodeKey(grant.home)) {
     // The prior lives in another node (the Planet, for an agent writing to its Star, or the
     // reverse). A write never edits a memory outside its home node: the observation becomes a
@@ -317,11 +519,6 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     });
     prior = undefined;
   }
-  if (prior !== undefined && a.claimed !== undefined) {
-    // Re-read: the snapshot was taken before this turn wrote anything.
-    const fresh = await store.get(grant, prior.id);
-    prior = fresh !== null && isLive(fresh, now) ? fresh : undefined;
-  }
   if (action !== 'ADD' && prior === undefined) action = 'ADD';
 
   // The turn's time and UTC offset: relative dates are read in the offset the turn was written
@@ -330,7 +527,6 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   const usable = !Number.isNaN(Date.parse(obs.at));
   const turnAt = usable ? new Date(obs.at) : now;
   const offset = usable ? (utcOffset(obs.at) ?? 0) : 0;
-  const iso = now.toISOString();
 
   // When it was said: no later than now, so a turn from a clock that runs ahead does not make the
   // ones after it late. Two such turns are in the order they are saved.
@@ -339,10 +535,16 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   // Said before the prior's text was (CON-229): this turn never ends or rewrites it, so it does
   // not claim it either. Two turns of one time are in order: the one saved last wins. A time that
   // is still to come (saved by a clock that ran ahead) orders nothing, or it would hold until then.
-  const textAt = prior === undefined ? NaN : textSaidAt(prior);
-  const late = saidAt < textAt && textAt <= now.getTime();
-  if (prior !== undefined && !late) a.claimed?.add(prior.id);
-  if (prior !== undefined && late && action !== 'SUPERSEDE') {
+  const isLate = (m: Memory): boolean => {
+    const textAt = textSaidAt(m);
+    return saidAt < textAt && textAt <= clock.read();
+  };
+  // Order is the turn's: a turn after the prior that says "since <earlier day>" is an update and
+  // becomes current; only a turn that itself arrives late slots in behind the prior. Late is said
+  // before the prior's text was, or before the prior starts.
+  const isInOrder = (m: Memory): boolean =>
+    !isLate(m) && Date.parse(m.validFrom) <= turnAt.getTime();
+  if (prior !== undefined && isLate(prior) && action !== 'SUPERSEDE') {
     // The same fact, or a correction of it, from before the text it meets: the newer text stays,
     // and what this turn said goes in its decisions. Authored on its own, not merged with the prior.
     decisions.push({
@@ -360,23 +562,49 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     } as const;
     // Read again: the writer takes seconds, and only the decisions may change here. A newer text
     // saved meanwhile stays, and a memory forgotten meanwhile stays forgotten.
-    if (!(await changeMemory(store, grant, prior.id, iso, (m, at) => withLateText(m, said, at)))) {
+    const add = (m: Memory, at: string) => withLateText(m, said, at);
+    if (!(await changeMemory(store, grant, prior.id, now.toISOString(), add))) {
       // The save fails, so a queue or an import tries the turn again.
       throw new Error(`memory ${prior.id} kept changing while a late turn was saved`);
     }
-    return { outcome: 'skipped', memoryId: prior.id, reason: 'late' };
+    const kept = (await store.get(grant, prior.id)) !== null;
+    return { outcome: 'skipped', memoryId: prior.id, reason: kept ? 'late' : 'forgotten' };
   }
 
-  // Order is the turn's: a turn after the prior that says "since <earlier day>" is an update and
-  // becomes current; only a turn that itself arrives late slots in behind the prior. Late is said
-  // before the prior's text was, or before the prior starts.
-  const inOrder = prior === undefined || (!late && Date.parse(prior.validFrom) <= turnAt.getTime());
   // A change that goes behind the prior is worded on its own too: what comes after it is not its
   // history, and a forget of the prior would leave those words behind.
-  const authored =
-    action === 'SUPERSEDE' && !inOrder ? a.author('ADD') : a.author(WRITER_ACTION[action], prior);
-  const w = dated(obs, await authored, turnAt, offset, decisions);
+  const behind = action === 'SUPERSEDE' && prior !== undefined && !isInOrder(prior);
+  const authored = await (behind ? a.author('ADD') : a.author(WRITER_ACTION[action], prior));
+
+  // Read again (CON-231): the snapshot is from before the models were asked, and from before this
+  // turn wrote anything. What goes behind a newer prior rests on none of its words, only on it
+  // being the newer one.
+  if (prior !== undefined) {
+    const m = await store.get(grant, prior.id);
+    if (m === null) return undefined;
+    if (m.updatedAt !== prior.updatedAt) clock.saw(m);
+    const stands =
+      claimOf(m) === claimOf(prior) || (behind && isLate(m) && isLive(m, now) && !isInOrder(m));
+    if (!stands) return undefined;
+    prior = m;
+  }
+  const late = prior !== undefined && isLate(prior);
+  const iso = prior === undefined ? now.toISOString() : clock.at(prior);
+
+  const w = dated(obs, authored, turnAt, offset, decisions);
   const id = randomUUID();
+  /** Lands `next` together, unless one of the memories in `was`, or the prior, changed. */
+  const write = async (
+    memoryId: string,
+    next: Memory[],
+    was: Memory[] = [],
+  ): Promise<MemoryOutcome | undefined> => {
+    const read = prior === undefined ? was : [prior, ...was];
+    if (!(await writeAllUnchanged(store, grant, next, read))) return undefined;
+    a.claimed?.add(memoryId);
+    if (prior !== undefined && !late) a.claimed?.add(prior.id);
+    return { outcome: OUTCOME[action], memoryId };
+  };
   const writeDecision: Decision = {
     stage: 'write',
     question: 'action',
@@ -387,9 +615,34 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   // The fact's own bounds ("until Friday", "starting next week"), resolved in code.
   const bounds = factInterval(w.text, turnAt, offset);
   decisions.push(...intervalDecision(bounds));
-  // A start, moved back a day before an end it would pass (`startBefore`).
   const validTo = bounds.validTo ?? null;
-  const validFrom = startBefore(bounds.validFrom ?? turnAt.toISOString(), validTo);
+  const ahead = bounds.validFrom !== undefined && Date.parse(bounds.validFrom) > turnAt.getTime();
+  // A plan ("on vacation from December 20 until January 5") is known from when it is said; the start
+  // it states stays in the `interval` decision. A start with no end is waited for, and so is a
+  // change of what holds, which does until then or its own end. A change of what had not begun, a
+  // plan that is moved, is a plan itself.
+  let isPlan = ahead && bounds.validTo !== undefined;
+  if (isPlan && changes !== undefined) {
+    // A late turn changes what was there when it was said, not what it was matched with.
+    const wasThere = (m: Memory): boolean => Date.parse(m.validFrom) <= turnAt.getTime();
+    let m: Memory | null = changes;
+    for (let n = 0; late && m !== null && !wasThere(m) && n < CHAIN_READS; n++) {
+      m = m.supersedes === null ? null : await store.get(grant, m.supersedes);
+    }
+    isPlan = m === null || !(await hasBegun(store, grant, m, turnAt.getTime()));
+  }
+  // A plan takes the place of a prior that still waits; anything else goes in before that one.
+  const inOrder = prior === undefined || isInOrder(prior) || (isPlan && !late);
+  const from = (isPlan ? undefined : bounds.validFrom) ?? turnAt.toISOString();
+  const validFrom = startBefore(from, validTo);
+  // The start of `m` rewritten or corrected. One that is current stays so: a refine never moves it to
+  // a later day, a correction only to one that has passed ("since June, not since April").
+  const startAfter = (m: Memory): string => {
+    const stated = bounds.validFrom ?? m.validFrom;
+    const isCurrent = Date.parse(m.validFrom) <= turnAt.getTime();
+    const isLater = action === 'CORRECT' ? ahead : Date.parse(stated) > Date.parse(m.validFrom);
+    return isCurrent && isLater ? m.validFrom : stated;
+  };
   // When what it tells of happened, read against the turn's own time, then the turn's
   // day: recall ranks time questions by it. It never bounds validity.
   const occurred = occurredFor(w.text, turnAt, offset);
@@ -399,7 +652,7 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
     // only this turn's own decisions are appended, so the list grows by a few per refine.
     // A cold memory is promoted: the store drops its cold copy, so hydration can't undo this.
     const to = bounds.validTo ?? prior.validTo;
-    await store.upsert(grant, {
+    const refined: Memory = {
       ...prior,
       // Its own place, unless this turn says where it is now (CON-84).
       ...(obs.place !== undefined && { place: obs.place }),
@@ -410,12 +663,12 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
       embedding: a.embedding,
       tier: prior.tier === 'cold' ? 'warm' : prior.tier,
       salience: Math.max(prior.salience, a.salience),
-      validFrom: startBefore(bounds.validFrom ?? prior.validFrom, to),
+      validFrom: startBefore(startAfter(prior), to),
       validTo: to,
       // Undefined when the reader failed: the earlier text's event time does not carry over.
       occurred,
       lastConfirmedAt: iso,
-      updatedAt: iso,
+      updatedAt: clock.after(prior),
       source: {
         ...prior.source,
         ...(obs.sessionId !== undefined && { sessionId: obs.sessionId }),
@@ -437,8 +690,8 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
           saidAt,
         ),
       },
-    });
-    return { outcome: 'updated', memoryId: prior.id };
+    };
+    return write(prior.id, [refined]);
   }
 
   const base: Memory = {
@@ -496,20 +749,19 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   if (action === 'CORRECT' && prior !== undefined) {
     // The prior was never true: retract it in transaction time and put the correction in its
     // place in valid time. Its valid interval is left alone, so as-of reads skip it by reason.
-    // The correction keeps bounds its own text states, else takes the prior's.
+    // The correction keeps bounds its own text states, else takes the prior's (see `startAfter`).
     const to = bounds.validTo ?? prior.validTo;
-    const from = startBefore(bounds.validFrom ?? prior.validFrom, to);
-    await store.upsertMany(grant, [
+    const from = startBefore(startAfter(prior), to);
+    return write(id, [
       withDecisions({ ...base, validFrom: from, validTo: to }),
       {
         ...prior,
         expiredAt: iso,
         endReason: 'corrected',
         supersededBy: id,
-        updatedAt: iso,
+        updatedAt: clock.after(prior),
       },
     ]);
-    return { outcome: 'corrected', memoryId: id };
   }
 
   // Temporal order of the new fact against the one it replaces. `deep` means it is
@@ -534,75 +786,92 @@ async function apply(a: ApplyArgs): Promise<MemoryOutcome> {
   // together in one atomic write so a crash cannot leave a half-linked chain.
   if (prior === undefined) {
     await store.upsert(grant, memory);
-  } else if (inOrder) {
-    // Close the prior where the new fact starts, not where we observed it (but never before
-    // the prior's own start). A fact starting in the future leaves the prior current until
-    // then (`expiredAt` stays null; consolidation expires it once `validTo` has passed).
-    const closeAt =
-      Date.parse(validFrom) > Date.parse(prior.validFrom) ? validFrom : prior.validFrom;
-    await store.upsertMany(grant, [
+    a.claimed?.add(id);
+    return { outcome: OUTCOME[action], memoryId: id };
+  }
+  if (inOrder) {
+    // Close the prior where the new fact starts, not where we observed it (but never before the
+    // prior's own start, nor after its own end). A fact starting in the future leaves the prior
+    // current until then (`expiredAt` stays null; consolidation expires it once `validTo` has
+    // passed). One that had not begun never does.
+    const closeAt = endBy(
+      prior,
+      Date.parse(validFrom) > Date.parse(prior.validFrom) ? validFrom : prior.validFrom,
+    );
+    return write(id, [
       memory,
       {
-        ...touched(prior, iso),
+        ...touched(prior, clock.after(prior)),
         validTo: closeAt,
-        expiredAt: Date.parse(closeAt) <= now.getTime() ? iso : null,
+        expiredAt:
+          Date.parse(closeAt) <= Math.max(now.getTime(), Date.parse(prior.validFrom)) ? iso : null,
         endReason: 'superseded',
         supersededBy: id,
       },
     ]);
-  } else if (pred !== null && deep) {
+  }
+  if (pred !== null && deep) {
     // Older than the prior's predecessor too: close at the predecessor's start and slot in before it.
     const before = pred.supersedes === null ? null : await store.get(grant, pred.supersedes);
-    await store.upsertMany(grant, [
+    return write(
+      id,
+      [
+        {
+          ...memory,
+          validTo: endBy(memory, pred.validFrom),
+          expiredAt: iso,
+          endReason: 'superseded',
+          supersededBy: pred.id,
+          supersedes: pred.supersedes,
+        },
+        { ...touched(pred, clock.after(pred)), supersedes: id },
+        ...(before === null ? [] : [{ ...touched(before, clock.after(before)), supersededBy: id }]),
+      ],
+      before === null ? [pred] : [pred, before],
+    );
+  }
+  // The "new" fact is older than the prior: it slots in before it, already closed. One that
+  // starts after the prior did (which a later turn then refined, say) held until that turn.
+  const start = Date.parse(validFrom);
+  const within = late && start >= Date.parse(prior.validFrom);
+  const held = within
+    ? new Date(Math.max(start, textSaidAt(prior))).toISOString()
+    : prior.validFrom;
+  // What came before ends where this fact starts, if it would still hold then: the predecessor,
+  // and any other fact of the predecessor's turn. Another fact of this same turn holds beside
+  // it, and a corrected one never held. One further back that this grant may not change is left.
+  const was: Memory[] = [];
+  const before: Memory[] = [];
+  const seen = new Set<string>([prior.id]);
+  for (let m = pred; m !== null && !seen.has(m.id);) {
+    seen.add(m.id);
+    const holds = m.endReason !== 'corrected' && !(Date.parse(m.validTo ?? '') <= start);
+    const cut = late ? holds && Date.parse(m.validFrom) < start : true;
+    if (m !== pred && (!cut || !grantWrites(grant, m))) break;
+    was.push(m);
+    before.push({
+      ...touched(m, clock.after(m)),
+      ...(cut && { validTo: endBy(m, validFrom) }),
+      ...(m === pred && { supersededBy: id }),
+    });
+    m = late && m.supersedes !== null ? await store.get(grant, m.supersedes) : null;
+  }
+  return write(
+    id,
+    [
       {
         ...memory,
-        validTo: pred.validFrom,
-        expiredAt: iso,
-        endReason: 'superseded',
-        supersededBy: pred.id,
-        supersedes: pred.supersedes,
-      },
-      { ...touched(pred, iso), supersedes: id },
-      ...(before === null ? [] : [{ ...touched(before, iso), supersededBy: id }]),
-    ]);
-  } else {
-    // The "new" fact is older than the prior: it slots in before it, already closed. One that
-    // starts after the prior did (which a later turn then refined, say) held until that turn.
-    const start = Date.parse(validFrom);
-    const within = late && start >= Date.parse(prior.validFrom);
-    const held = within ? new Date(Math.max(start, textAt)).toISOString() : prior.validFrom;
-    // What came before ends where this fact starts, if it would still hold then: the predecessor,
-    // and any other fact of the predecessor's turn. Another fact of this same turn holds beside
-    // it, and a corrected one never held. One further back that this grant may not change is left.
-    const before: Memory[] = [];
-    const seen = new Set<string>([prior.id]);
-    for (let m = pred; m !== null && !seen.has(m.id);) {
-      seen.add(m.id);
-      const holds = m.endReason !== 'corrected' && !(Date.parse(m.validTo ?? '') <= start);
-      const cut = late ? holds && Date.parse(m.validFrom) < start : true;
-      if (m !== pred && (!cut || !grantWrites(grant, m))) break;
-      before.push({
-        ...touched(m, iso),
-        ...(cut && { validTo: validFrom }),
-        ...(m === pred && { supersededBy: id }),
-      });
-      m = late && m.supersedes !== null ? await store.get(grant, m.supersedes) : null;
-    }
-    await store.upsertMany(grant, [
-      {
-        ...memory,
-        validTo: held,
+        validTo: endBy(memory, held),
         expiredAt: iso,
         endReason: 'superseded',
         supersededBy: prior.id,
         supersedes: prior.supersedes,
       },
-      { ...touched(prior, iso), supersedes: id },
+      { ...touched(prior, clock.after(prior)), supersedes: id },
       ...before,
-    ]);
-  }
-
-  return { outcome: OUTCOME[action], memoryId: id };
+    ],
+    was,
+  );
 }
 
 /**
@@ -708,6 +977,7 @@ export async function observe(
   const obs = capObservation(scrubbed.obs);
   const { store, embed, decide, write } = deps;
   const now = deps.now ?? new Date();
+  const clock = clockFrom(now);
   const grant =
     deps.grant ?? localGrant(filterFor(scope), deps.home === undefined ? {} : { home: deps.home });
   assertGrant(grant);
@@ -736,27 +1006,28 @@ export async function observe(
     return single({ outcome: 'skipped' }, g.decisions);
   }
 
-  if (write.writeMany !== undefined) return observeMany(obs, scope, grant, deps, g, now);
+  if (write.writeMany !== undefined) return observeMany(obs, scope, grant, deps, g, now, clock);
 
   const [vec] = await embed.embed([text], 'document');
   if (vec === undefined) throw new Error('embedder returned no vector for the observation');
-  const candidates = await candidatesFor(store, text, vec, grant, now);
-  const rs = await decide.reconcile(obs, candidates);
-  const decisions = [...g.decisions, ...rs.flatMap((r) => r.decisions)];
-  const r = await apply({
+  const lookUp = async (): Promise<Decided> => {
+    const candidates = await candidatesFor(store, text, vec, grant, now);
+    return { candidates, rs: await decide.reconcile(obs, candidates) };
+  };
+  const decisions = [...g.decisions];
+  const args: ApplyArgs = {
     obs,
     scope,
     grant,
     deps,
     now,
+    clock,
     salience: g.salience,
-    candidates,
-    rs,
     decisions,
     embedding: vec,
     author: (action, prior) => write.write(obs, action, prior),
-  });
-  return single(r, decisions);
+  };
+  return single(await apply(args, await lookUp(), lookUp), decisions);
 }
 
 async function observeMany(
@@ -766,6 +1037,7 @@ async function observeMany(
   deps: ObserveDeps,
   g: GateDecision,
   now: Date,
+  clock: Clock,
 ): Promise<ObserveResult> {
   const { store, embed, decide } = deps;
   const max = deps.config.writer.maxMemoriesPerObservation;
@@ -804,29 +1076,30 @@ async function observeMany(
   const turnDecisions = g.decisions.filter((d) => !isVolatileDecision(d));
   const all: Decision[] = [...turnDecisions];
   for (const [i, f] of facts.entries()) {
-    const rs = rss[i]!;
     const decisions: Decision[] = [
       ...turnDecisions,
       { stage: 'write', question: 'fact', answer: `${i + 1}/${facts.length}`, probability: 1 },
-      ...rs.flatMap((r) => r.decisions),
     ];
-    memories.push(
-      await apply({
-        obs,
-        scope,
-        grant,
-        deps,
-        now,
-        salience: g.salience,
-        candidates: f.candidates,
-        rs,
-        decisions,
-        embedding: f.v,
-        author: async () => f.m,
-        claimed,
-        noopMeansNew: true,
-      }),
-    );
+    const args: ApplyArgs = {
+      obs,
+      scope,
+      grant,
+      deps,
+      now,
+      clock,
+      salience: g.salience,
+      decisions,
+      embedding: f.v,
+      author: async () => f.m,
+      claimed,
+      noopMeansNew: true,
+    };
+    // Looked up again, this fact is still never compared with the others of its turn.
+    const lookUp = async (): Promise<Decided> => {
+      const candidates = await candidatesFor(store, f.m.text, f.v, grant, now, claimed);
+      return { candidates, rs: await decide.reconcile(f.obs, candidates) };
+    };
+    memories.push(await apply(args, { candidates: f.candidates, rs: rss[i]! }, lookUp));
     all.push(...decisions.slice(turnDecisions.length));
   }
   const head = memories.find((m) => m.outcome !== 'skipped') ?? memories[0]!;

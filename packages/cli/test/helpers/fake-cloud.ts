@@ -115,6 +115,15 @@ export interface FakeJudgments {
 }
 
 const JUDGMENT_SCOPE = { orgId: 'local', customerId: 'self', agentId: 'anonymous' };
+/** The options an apply takes; the service refuses any other field. */
+const APPLY_OPTIONS = [
+  'limit',
+  'threshold',
+  'minSimilarity',
+  'minAgreement',
+  'includeImported',
+  'includeAgentRecorded',
+];
 const JUDGMENT_GRANT = localGrant({ ...JUDGMENT_SCOPE, projectIds: [null] });
 const fakeEmbed = hashEmbedder();
 
@@ -306,6 +315,8 @@ async function judgmentRoute(c: FakeCloud, req: Request, url: URL): Promise<Resp
     if (typeof item !== 'object' || item === null || typeof item['summary'] !== 'string') {
       return err(400, 'bad_request', 'item.summary is required.');
     }
+    const extra = Object.keys(o).find((k) => !APPLY_OPTIONS.includes(k));
+    if (extra !== undefined) return err(400, 'bad_request', `${extra} is not a field here.`);
     const r = await coreJudge(
       item as never,
       { store: j.store, grant: JUDGMENT_GRANT, embed: fakeEmbed, decide: ruleDecider, now },
