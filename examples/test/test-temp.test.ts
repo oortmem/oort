@@ -3,6 +3,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import {
+  abandoned,
+  makeRunFolder,
+  mark,
+  processes,
+  rows,
+  stopProcesses,
+} from '../../scripts/test-temp.mjs';
 
 /**
  * scripts/test-temp.mjs (CON-227), the root Vitest config's global setup: a run's tests write to
@@ -84,8 +92,8 @@ function workspace(opts: { setup?: boolean; body?: string } = {}): Workspace {
   return { dir, said: (pkg) => JSON.parse(fs.readFileSync(say(pkg), 'utf8')) };
 }
 
-function start(cwd: string, tmp: string, env: Record<string, string> = {}, args: string[] = []) {
-  const child = spawn(process.execPath, [VITEST, 'run', ...args], {
+function start(cwd: string, tmp: string, env: Record<string, string> = {}, args = ['run']) {
+  const child = spawn(process.execPath, [VITEST, ...args], {
     cwd,
     env: { PATH: process.env['PATH'] ?? '', HOME: home, NO_COLOR: '1', TMPDIR: tmp, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -101,7 +109,7 @@ function start(cwd: string, tmp: string, env: Record<string, string> = {}, args:
       resolve({ code, out });
     }),
   );
-  return { child, done };
+  return { child, done, out: () => out };
 }
 
 const gone = (pid: number): boolean => {
@@ -112,6 +120,12 @@ const gone = (pid: number): boolean => {
     return true;
   }
 };
+/** The number of a process that has ended. */
+const deadPid = (): Promise<number> =>
+  new Promise((resolve) => {
+    const c = spawn(process.execPath, ['-e', '']);
+    c.once('exit', () => resolve(c.pid ?? 0));
+  });
 const until = (what: () => boolean, timeout = 60_000): Promise<unknown> =>
   vi.waitFor(() => expect(what()).toBe(true), { timeout, interval: 50 });
 
@@ -185,6 +199,8 @@ describe('the folder of a test run', () => {
     const run = w.said('plain').tmp;
     expect(r.out).toContain(run);
     expect(fs.existsSync(w.said('plain').dir)).toBe(true);
+    // Nobody else on the machine may look inside, and `/tmp` is open to everybody.
+    expect(fs.statSync(run).mode & 0o777).toBe(0o700);
     // No later run takes it: without the mark it is not one of the folders a run may remove.
     expect(fs.readdirSync(run)).not.toContain(MARK);
   });
@@ -193,10 +209,7 @@ describe('the folder of a test run', () => {
     const tmp = folder('tmp');
     const outside = folder('outside');
     fs.writeFileSync(path.join(outside, 'precious'), 'x');
-    const dead = await new Promise<number>((resolve) => {
-      const c = spawn(process.execPath, ['-e', '']);
-      c.once('exit', () => resolve(c.pid ?? 0));
-    });
+    const dead = await deadPid();
     const old = new Date(Date.now() - 25 * 3_600_000);
     const make = (dir: string, o: { pid?: number | string; age?: Date }): void => {
       fs.mkdirSync(path.join(dir, 'oort-left-abc123'), { recursive: true });
@@ -220,6 +233,9 @@ describe('the folder of a test run', () => {
     fs.symlinkSync(path.join(outside, 'ot007'), at('ot007'));
     make(at('ot008'), {}); // the mark is a link
     fs.symlinkSync(path.join(outside, 'ot007', MARK), at(`ot008/${MARK}`));
+    fs.lutimesSync(at(`ot008/${MARK}`), old, old);
+    make(at('ot009'), { pid: String(dead), age: old }); // a mark this script did not write
+    make(at('ot00a'), { pid: 1, age: old }); // another user's process, so not ours to ask about
 
     const r = await start(workspace().dir, tmp).done;
     expect(r.code, r.out).toBe(0);
@@ -232,6 +248,8 @@ describe('the folder of a test run', () => {
       'ot006',
       'ot007',
       'ot008',
+      'ot009',
+      'ot00a',
     ]);
     expect(fs.readFileSync(path.join(outside, 'precious'), 'utf8')).toBe('x');
     expect(fs.existsSync(path.join(outside, 'ot007', MARK))).toBe(true);
@@ -246,41 +264,46 @@ describe('the folder of a test run', () => {
       // `oort hook` starts `oort serve` and ends, so nothing links the daemon to the run but the
       // folder in its environment. A stand-in with the same command line, started the same way.
       const tmp = folder('tmp');
-      const orphan = (file: string, where: string): string => `
+      const pids = folder('pids');
+      const orphan = (name: string, args: string[], where: string): string => `
   await new Promise((r) => spawn(process.execPath, ['-e', \`
     const c = require('node:child_process').spawn(process.execPath,
-      ['-e', 'setTimeout(() => {}, 60000)', ${JSON.stringify(SERVE)}, 'serve'],
+      ['-e', 'setTimeout(() => {}, 60000)', ${JSON.stringify(SERVE)}, ...${JSON.stringify(args)}],
       { detached: true, stdio: 'ignore', env: { OORT_HOME: \${JSON.stringify(${where})} } });
-    require('node:fs').writeFileSync(${JSON.stringify(file)}, String(c.pid)); c.unref();
+    require('node:fs').writeFileSync(${JSON.stringify(path.join(pids, name))}, String(c.pid)); c.unref();
   \`]).once('exit', r));`;
-      const pids = folder('pids');
-      const [mine, other] = [path.join(pids, 'mine'), path.join(pids, 'other')];
-      // Written when both starters have ended: until then the daemons are still in the run's tree.
+      const here = "path.join(dir, 'home')";
+      // Written when all starters have ended: until then the daemons are still in the run's tree.
       const ready = path.join(pids, 'ready');
       const w = workspace({
-        body: `${orphan(mine, "path.join(dir, 'home')")}${orphan(other, "'/elsewhere/ot000/home'")}
+        body: `
+  ${orphan('plain', ['serve'], here)}
+  ${orphan('args', ['serve', '--idle', '5'], here)}
+  ${orphan('command', ['servers'], here)}
+  ${orphan('elsewhere', ['serve'], "os.tmpdir() + 'x/home'")}
   fs.writeFileSync(${JSON.stringify(ready)}, '');
   await new Promise((r) => setTimeout(r, ${code === 0 ? 1000 : 30000}));`,
       });
       const run = start(w.dir, tmp);
       await until(() => fs.existsSync(ready));
-      const [m, o] = [mine, other].map((f) => Number(fs.readFileSync(f, 'utf8'))) as [
-        number,
-        number,
-      ];
+      const pid = (name: string): number => Number(fs.readFileSync(path.join(pids, name), 'utf8'));
+      const mine = [pid('plain'), pid('args')];
+      // Another command of the program, and a run whose folder only begins like this one's.
+      const others = [pid('command'), pid('elsewhere')];
       try {
-        expect([gone(m), gone(o)]).toEqual([false, false]);
+        expect([...mine, ...others].map(gone)).toEqual([false, false, false, false]);
         if (code !== 0) run.child.kill('SIGTERM');
         const r = await run.done;
         expect(r.code, r.out).toBe(code);
         // A test that leaves a daemon behind has a fault, so the run names it.
         const named = r.out.split('\n').filter((l) => l.startsWith('test-temp: left running'));
-        expect(named).toEqual(code === 0 ? [expect.stringContaining(`${SERVE} serve`)] : []);
-        await until(() => gone(m), 5_000);
-        expect(gone(o)).toBe(false);
+        expect(named).toHaveLength(code === 0 ? 2 : 0);
+        for (const line of named) expect(line).toContain(`${SERVE} serve`);
+        await until(() => mine.every(gone), 5_000);
+        expect(others.map(gone)).toEqual([false, false]);
         expect(fs.readdirSync(tmp)).toEqual([]);
       } finally {
-        for (const pid of [m, o]) if (!gone(pid)) process.kill(pid, 'SIGKILL');
+        for (const p of [...mine, ...others]) if (!gone(p)) process.kill(p, 'SIGKILL');
       }
     },
   );
@@ -309,13 +332,143 @@ describe('the folder of a test run', () => {
     },
   );
 
+  it('temp.a-config-change-in-watch-mode-keeps-the-one-folder', async () => {
+    // Vitest restarts in the same process then: it loads the setup again and calls it again, and it
+    // no longer handles a signal itself.
+    const tmp = folder('tmp');
+    const w = workspace();
+    const run = start(w.dir, tmp, {}, ['watch']);
+    const said = path.join(w.dir, 'plain.json');
+    await until(() => fs.existsSync(said) && fs.existsSync(path.join(w.dir, 'own.json')));
+    await until(() => run.out().includes('Waiting for file changes'));
+    const first = w.said('plain');
+    fs.rmSync(said);
+    fs.appendFileSync(path.join(w.dir, 'vitest.config.mjs'), '\n// changed\n');
+    await until(() => fs.existsSync(said) && fs.readFileSync(said, 'utf8') !== '');
+    expect(w.said('plain').dir).not.toBe(first.dir);
+    expect(w.said('plain').tmp).toBe(first.tmp);
+    run.child.kill('SIGTERM');
+    const r = await run.done;
+    expect(r.code, r.out).toBe(143);
+    expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+
+  it('temp.a-ps-that-hangs-does-not-keep-the-run-from-ending', async () => {
+    const tmp = folder('tmp');
+    const bin = folder('bin');
+    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nexec sleep 100\n', { mode: 0o755 });
+    const PATH = `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`;
+    const began = Date.now();
+    const r = await start(workspace().dir, tmp, { PATH }).done;
+    expect(Date.now() - began).toBeLessThan(60_000);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('test-temp: ps did not answer');
+    expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+
   it('temp.this-repository-uses-it', async () => {
     // The real root config, on a test file whose tests leave folders behind. Outside the checkout:
     // those tests look for the git repository around them.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oort-real-'));
-    const r = await start(ROOT, tmp, {}, ['packages/core/src/scope.test.ts']).done;
+    const r = await start(ROOT, tmp, {}, ['run', 'packages/core/src/scope.test.ts']).done;
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/Tests\s+\d+ passed/);
     expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+});
+
+describe('the parts of scripts/test-temp.mjs', () => {
+  const me = process.pid;
+  const p = (pid: number, ppid: number, start: string, command: string) => ({
+    pid,
+    ppid,
+    start,
+    command,
+  });
+
+  it('temp.a-pid-used-again-is-never-killed', () => {
+    const rounds = [
+      [p(11, me, 'Mon 1', 'node a'), p(12, me, 'Mon 1', 'node b'), p(13, 1, 'Mon 1', 'node c')],
+      // 11 is still ending. 12 has ended, and its number went to the same program, started later.
+      [p(11, 1, 'Mon 1', 'node a'), p(12, 1, 'Mon 2', 'node b')],
+      // 11 is another program with the same start time.
+      [p(11, 1, 'Mon 1', 'vi letter'), p(12, 1, 'Mon 2', 'node b')],
+    ];
+    const killed: number[] = [];
+    const stopped = stopProcesses(
+      '/nowhere/ot000',
+      () => rounds.shift(),
+      (pid: number) => {
+        killed.push(pid);
+        return true;
+      },
+    );
+    expect(killed).toEqual([11, 12, 11]);
+    expect(stopped).toEqual(['node a', 'node b']);
+    expect(rounds).toEqual([]);
+  });
+
+  it('temp.what-has-ended-by-itself-is-not-named', () => {
+    const rounds = [[p(11, me, 'Mon 1', 'node a')], []];
+    const stopped = stopProcesses(
+      '/nowhere/ot000',
+      () => rounds.shift(),
+      () => {
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+      },
+    );
+    expect(stopped).toEqual([]);
+  });
+
+  it('temp.the-rows-of-ps-are-read-without-the-ended-processes', () => {
+    expect(
+      rows(
+        '  11     1 Ss   Tue Dec 29 15:26:07 2026 node a  b\n' +
+          '  12    11 Z    Tue Dec 29 15:26:08 2026 (node)\n' +
+          '  13    11 S+   Tue Dec  1 05:06:07 2026 /bin/x\n' +
+          '  14    11 ?NE  Tue Dec 29 15:26:09 2026 (node)\n\n',
+      ),
+    ).toEqual([
+      p(11, 1, 'Tue Dec 29 15:26:07 2026', 'node a  b'),
+      p(13, 11, 'Tue Dec  1 05:06:07 2026', '/bin/x'),
+    ]);
+  });
+
+  it('temp.ps-answers-here-and-is-not-in-its-own-answer', () => {
+    const all = processes() ?? [];
+    expect(all.find((x) => x.pid === me)?.ppid).toBe(process.ppid);
+    expect(all.filter((x) => x.ppid === me)).toEqual([]);
+  });
+
+  it('temp.the-mark-is-never-written-through-a-link', () => {
+    const [run, outside] = [folder('run'), path.join(folder('outside'), 'precious')];
+    fs.writeFileSync(outside, 'x');
+    fs.symlinkSync(outside, path.join(run, MARK));
+    mark(run);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('x');
+    expect(fs.lstatSync(path.join(run, MARK)).isFile()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(run, MARK), 'utf8'))).toEqual({ pid: me });
+  });
+
+  it('temp.a-name-in-use-is-not-taken', () => {
+    const tmp = folder('tmp');
+    const numbers = [1, 1, 1, 2];
+    const next = (): number => numbers.shift() ?? 0;
+    expect(makeRunFolder(tmp, next)).toBe(path.join(tmp, 'ot001'));
+    expect(makeRunFolder(tmp, next)).toBe(path.join(tmp, 'ot002'));
+  });
+
+  it("temp.another-user's-folder-is-not-abandoned", async () => {
+    const run = folder('run');
+    const old = new Date(Date.now() - 25 * 3_600_000);
+    fs.writeFileSync(path.join(run, MARK), JSON.stringify({ pid: await deadPid() }));
+    fs.utimesSync(path.join(run, MARK), old, old);
+    expect(abandoned(run)).toBe(true);
+    const uid = vi.spyOn(process, 'getuid').mockReturnValue((process.getuid?.() ?? 0) + 1);
+    try {
+      expect(abandoned(run)).toBe(false);
+    } finally {
+      uid.mockRestore();
+    }
   });
 });

@@ -156,7 +156,9 @@ pnpm install
 pnpm verify   # public-repo and copy checks, format, lint, build, typecheck and every test
 ```
 
-Start tests from the top of the checkout, for one file too: `pnpm test packages/core/src/scope.test.ts`. A run gives its tests one folder inside the system's temp folder and removes it at the end, also when the run fails or you stop it. To look at what a failed test left, set `OORT_KEEP_TEST_TEMP=1`: the run then keeps the folder and prints its path, and you delete it.
+Start tests from the top of the checkout, for one file too: `pnpm test packages/core/src/scope.test.ts`. A run gives its tests one folder inside the system's temp folder and removes it at the end, also when the run fails or you stop it with Ctrl-C. Processes that the tests started and left running are stopped then, with SIGKILL (not on Windows or with BusyBox). After `kill -9`, or when you close the terminal, the folder stays until a run a day or more later removes it.
+
+To look at what a failed test left, set `OORT_KEEP_TEST_TEMP=1`: the run then keeps the folder and prints its path, and you delete it.
 
 The export format is documented in [docs/export-format.md](docs/export-format.md).
 
