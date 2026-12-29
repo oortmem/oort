@@ -43,6 +43,8 @@ export const READ_LIMITS: ReadLimits = {
 export const STOP_LIMITS: ReadLimits = { ...READ_LIMITS, row: 32 * 1024 * 1024 };
 
 const NEWLINE = 0x0a;
+/** One of these is in every row that `readMessageRow` reads; the last is a message typed meanwhile. */
+const MESSAGE_BYTES = ['"user"', '"assistant"', '"queued_command"'];
 /** What comes before the value of a `uuid` key. Inside a string its quotes would be escaped. */
 const UUID_KEY = /"uuid"\s*:\s*"$/;
 /** More bytes than `UUID_KEY` needs. */
@@ -93,7 +95,7 @@ class Reader {
       if (held + rest.length <= this.limits.row) {
         const bytes = held === 0 ? rest : Buffer.concat([...parts, rest]);
         // Spares decoding the bulky rows of other types.
-        if (bytes.includes('"user"') || bytes.includes('"assistant"')) {
+        if (MESSAGE_BYTES.some((b) => bytes.includes(b))) {
           const r = readMessageRow(bytes.toString('utf8'), offset);
           if (r !== undefined) out.push(r);
         }

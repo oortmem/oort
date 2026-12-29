@@ -689,6 +689,129 @@ describe('Stop', () => {
     ]);
   });
 
+  /** A Stop after each part of a session's rows; `at` is where an older version left the session. */
+  async function stops(parts: string[][], at?: { cursor: string; offset: number }) {
+    const t = tempHome();
+    const transcript = writeTranscript(path.join(t.root, 'p'), t.cwd, SESSION, '');
+    const deps = makeDeps(t);
+    if (at !== undefined) {
+      await deps.store.setCursor(TG, `claude-code:${SESSION}`, at.cursor);
+      await deps.store.setCursor(TG, `claude-code-offset:${SESSION}`, JSON.stringify(at));
+    }
+    for (const rows of parts) {
+      fs.appendFileSync(transcript, fileOf(...rows));
+      await handleStop(stopInput(t, transcript), deps);
+    }
+    const file = path.join(t.home, 'queue', `${SESSION}.jsonl`);
+    return {
+      raw: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '',
+      saved: queueLines(t.home).map((l) => {
+        const o = l['obs'] as { userText: string; assistantText: string; turnRef: string };
+        return [o.turnRef, o.userText, o.assistantText];
+      }),
+    };
+  }
+
+  it('hook.stop-saves-what-was-typed-while-claude-worked (CON-237)', async () => {
+    const r = rowsOf('/synthetic/project');
+    const { saved } = await stops([
+      [
+        r.typed('u1', 'Start the server.'),
+        r.call('c1', 'Bash', { command: 'serve' }),
+        r.result('t1', 'up', 'c1'),
+        r.queued('q1', 'Use port 4471.'),
+        r.reply('a1', 'It runs on 4471.'),
+      ],
+      [r.command('u2', 'ship', 'merge PR 12 into main now'), r.reply('a2', 'PR 12 is merged.')],
+      [],
+    ]);
+    expect(saved).toEqual([
+      ['a1', 'Start the server.\nUse port 4471.', 'It runs on 4471.'],
+      ['a2', '/ship merge PR 12 into main now', 'PR 12 is merged.'],
+    ]);
+  });
+
+  it('hook.stop-after-each-turn-saves-what-one-stop-after-all-of-them-does (CON-237)', async () => {
+    const r = rowsOf('/synthetic/project');
+    const first = [
+      r.typed('u1', 'Check the pull request.'),
+      r.reply('a1', 'It is fine. Shall I merge it?'),
+      r.call('c1', 'Bash', { command: 'gh pr checks' }),
+      r.result('t1', 'pass', 'c1'),
+      r.queued('q1', 'yes'),
+      r.reply('a2', 'Merged. Shall I delete the branch?'),
+    ];
+    const second = [r.typed('u2', 'yes'), r.reply('a3', 'Deleted.')];
+    const each = await stops([first, second]);
+    expect(each.saved.map(([id, user]) => [id, user])).toEqual([
+      ['a2', 'Check the pull request.\nyes'],
+      ['a3', 'yes'],
+    ]);
+    expect((await stops([[...first, ...second]])).saved).toEqual(each.saved);
+  });
+
+  it('hook.stop-saves-a-message-that-had-to-wait-once-and-with-its-reply (CON-237)', async () => {
+    const r = rowsOf('/synthetic/project');
+    const start = [r.typed('u1', 'Start the server.'), r.reply('a1', 'It runs.')];
+    const waits = [r.queued('q1', 'Use port 4471.')];
+    const next = [r.typed('u2', 'Thanks.'), r.reply('a2', 'Done.')];
+    // The message is the last row at a Stop, and the user speaks before Claude does.
+    expect((await stops([start, waits, next, []])).saved).toEqual([
+      ['a1', 'Start the server.', 'It runs.'],
+      ['a2', 'Use port 4471.\nThanks.', 'Done.'],
+    ]);
+    // Claude goes on in the same turn: it is taken again with its new end, as without the message.
+    const more = [r.reply('a1b', 'Now on 4471.')];
+    const { saved } = await stops([start, waits, more, next, []]);
+    expect(saved).toEqual([
+      ['a1', 'Start the server.', 'It runs.'],
+      ['a1b', 'Start the server.\nUse port 4471.', 'It runs.\nNow on 4471.'],
+      ['a2', 'Thanks.', 'Done.'],
+    ]);
+    const without = await stops([start, [], more, next, []]);
+    expect(saved.map(([id]) => id)).toEqual(without.saved.map(([id]) => id));
+  });
+
+  it('hook.stop-after-an-update-does-not-save-an-interrupted-turn-again (CON-237)', async () => {
+    const r = rowsOf('/synthetic/project');
+    const turn = (i: number): string[] => [
+      r.typed(`u${i}`, `Do step ${i}.`),
+      r.call(`c${i}`, 'Bash', { command: 'step' }),
+      r.result(`t${i}`, 'ok', `c${i}`),
+      r.queued(`q${i}`, `Not step ${i + 10}.`),
+      r.reply(`a${i}`, `Step ${i} is done.`),
+    ];
+    // Where 0.12.0 was: it had saved the turn, without the message in it.
+    const { saved } = await stops([turn(1), turn(2)], { cursor: 'a1', offset: 0 });
+    expect(saved).toEqual([['a2', 'Do step 2.\nNot step 12.', 'Step 2 is done.']]);
+
+    // Its offset is that of the prompt, past a message that had to wait.
+    const old = [r.typed('u1', 'Hi.'), r.reply('a1', 'Hi.'), r.queued('q1', 'Use port 4471.')];
+    const now = [r.typed('u2', 'Thanks.'), r.reply('a2', 'Done.')];
+    const at = { cursor: 'a2', offset: Buffer.byteLength(fileOf(...old)) };
+    const then = [r.typed('u3', 'Bye.'), r.reply('a3', 'Bye.')];
+    expect((await stops([[...old, ...now], then], at)).saved).toEqual([['a3', 'Bye.', 'Bye.']]);
+  });
+
+  it('hook.stop-scrubs-what-was-typed-while-claude-worked (CON-237)', async () => {
+    const r = rowsOf('/synthetic/project');
+    const { raw, saved } = await stops([
+      [
+        r.typed('u1', 'Set up the bucket.'),
+        r.call('c1', 'Bash', { command: 'setup' }),
+        r.queued('q1', `The key is ${AWS_KEY} for now.`),
+        r.reply('a1', 'It is set up.'),
+        r.command('u2', 'deploy', `with key ${AWS_KEY} please`),
+        r.reply('a2', 'Deployed.'),
+      ],
+    ]);
+    expect(saved.map(([, user]) => user)).toEqual([
+      'Set up the bucket.\nThe key is [REDACTED:aws-access-key] for now.',
+      '/deploy with key [REDACTED:aws-access-key] please',
+    ]);
+    expect(raw).not.toContain(AWS_KEY);
+  });
+
   it('hook.stop-never-calls-adapters', async () => {
     const t = tempHome();
     const transcript = writeTranscript(path.join(t.root, 'p'), t.cwd);

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { DecisionController, Embedder } from '@oortmem/core';
+import {
+  purgeJudgment,
+  recordJudgment,
+  type DecisionController,
+  type Embedder,
+} from '@oortmem/core';
 import { livePredictionFixtures, makePrediction } from '@oortmem/core/store-conformance';
-import { data, fakeDecide, harness, type Harness } from '../test/helpers.js';
+import { data, failed, fakeDecide, harness, type Harness } from '../test/helpers.js';
 import { reserveAgentJudgment } from './judge-cap.js';
 import { localBackend } from './mcp.js';
 import { writeGrant } from './util.js';
@@ -119,6 +124,20 @@ describe('oort judge resolve', () => {
     const precedents = data<{ precedents: { reason: string }[] }>(again.io.stdout).precedents;
     expect(precedents.map((p) => p.reason)).toContain(reason);
 
+    // The same command again changes nothing and says so.
+    const same = ['--verdict', 'approved', '--reason', reason, '--criteria', 'satire'];
+    const again2 = await h.run(['judge', 'resolve', id, ...same, '--by', 'ada']);
+    expect(again2.code).toBe(0);
+    expect(again2.io.stdout).toMatch(
+      /is already resolved like this, as approved\. Nothing changed/,
+    );
+    const json = await h.run(['judge', 'resolve', id, ...same, '--by', 'ada', '--json']);
+    expect(data<object>(json.io.stdout)).toMatchObject({
+      changed: false,
+      recorded: true,
+      judgment: { outcome: 'unchanged' },
+    });
+
     const twice = await h.run(['judge', 'resolve', id, '--verdict', 'approved', '--by', 'ada']);
     expect(twice.code).toBe(2);
     expect(twice.io.stderr).toMatch(/already resolved/);
@@ -144,6 +163,73 @@ describe('oort judge resolve', () => {
       id,
     );
   });
+
+  it.each(['withdraw', 'purge'])(
+    'cli.judge-%s-again-finishes-a-purge-that-failed',
+    async (command) => {
+      const h = judging();
+      await seed(h);
+      const w = await h.wire(h.cwd);
+      const listed = await h.run(['judge', 'list', '--json']);
+      const jid = data<{ judgments: { id: string }[] }>(listed.io.stdout).judgments[0]!.id;
+      const purge = h.store.purgePredictionsCiting!.bind(h.store);
+      let calls = 0;
+      h.store.purgePredictionsCiting = async (...args) => {
+        calls++;
+        return calls === 2 ? { purged: [], leftover: ['p1'] } : purge(...args);
+      };
+      const run = () => h.run(['judge', command, jid, '--yes', '--json']);
+      expect((await run()).code).not.toBe(0);
+      // Written past the store's own check, as the text the failed purge left behind.
+      const grant = writeGrant(w);
+      await h.store.putPrediction!(grant, makePrediction({ id: 'p1', precedentIds: [jid] }));
+      const again = await run();
+      expect(again.code).toBe(0);
+      expect(data(again.io.stdout)).toMatchObject({ id: jid, changed: false, by: null });
+      expect((await h.store.getPrediction!(grant, 'p1'))?.purged).toBeDefined();
+    },
+  );
+
+  it.each(['withdraw', 'purge', 'confirm'])(
+    'cli.judge-%s-does-not-claim-what-another-call-did-first',
+    async (command) => {
+      const h = judging();
+      const w = await h.wire(h.cwd);
+      const grant = writeGrant(w);
+      const input = { subject: 'Post', verdict: 'rejected', reason: 'No source.' };
+      const { memory } = await recordJudgment(
+        { ...input, domain: 'content', by: 'ada' },
+        { store: h.store, grant, scope: w.scope, via: 'mcp' },
+      );
+      // Someone else purges it just before this command writes.
+      const { upsert, upsertManyIfUnchanged: guarded } = h.store;
+      let landed = false;
+      const other = async () => {
+        if (landed) return;
+        landed = true;
+        await purgeJudgment(h.store, grant, memory, 'grace');
+      };
+      h.store.upsert = async (...a) => {
+        await other();
+        return upsert.apply(h.store, a);
+      };
+      h.store.upsertManyIfUnchanged = async (...a) => {
+        await other();
+        return guarded!.apply(h.store, a);
+      };
+      const r = await h.run(['judge', command, memory.id, '--yes', '--json']);
+      const left = (await h.store.get(grant, memory.id))?.judgment;
+      expect(left).toMatchObject({ withdrawn: { by: 'grace' }, purged: { by: 'grace' } });
+      if (command === 'confirm') {
+        expect(r.code).toBe(2);
+        failed(r, 'refused');
+      } else {
+        expect(r.code).toBe(0);
+        expect(data(r.io.stdout)).toMatchObject({ id: memory.id, changed: false, by: null });
+      }
+      expect(r.io.stderr).not.toMatch(/Withdrew|Purged|Confirmed/);
+    },
+  );
 
   it('cli.judge-eval-live-prints-agreement-and-calibration', async () => {
     const h = judging();
@@ -218,6 +304,19 @@ describe('oort judge resolve', () => {
     );
     const confirmed = await h.run(['judge', 'confirm', id.slice(0, 8), '--yes']);
     expect(confirmed.code).toBe(0);
+    // Sent again after that, it neither changes the confirm nor calls it unconfirmed.
+    expect(
+      await b.resolvePrediction!({
+        prediction_id: id,
+        verdict: 'approved',
+        by: 'ada',
+        reason: 'Labelled satire.',
+      }),
+    ).toMatchObject({
+      changed: false,
+      status: 'agent-recorded, confirmed by a person',
+      note: 'Already recorded like this; nothing changed. A person confirmed it.',
+    });
     expect(confirmed.io.stdout).toMatch(/Confirmed the decision on [0-9a-f]{8}/);
     const after = await h.run(['judge', 'eval', '--live', '--json']);
     expect(data<{ resolved: number }>(after.io.stdout).resolved).toBe(1);
@@ -227,6 +326,35 @@ describe('oort judge resolve', () => {
     ).judgments.find((j) => j.reason === 'Labelled satire.');
     expect(made?.confirmed).toBeDefined();
   });
+  it('mcp.forget-and-pin-refuse-a-judgment-and-a-terminal-forget-still-deletes-it', async () => {
+    const h = judging();
+    await seed(h);
+    const w = await h.wire(h.cwd);
+    w.config = { ...w.config, judge: { ...w.config.judge, experts: ['ada'] } };
+    const b = localBackend({ wired: w });
+    const grant = writeGrant(w);
+    const id = await apply(h, 'Post says a vitamin cures the flu fast');
+    const cited = (await h.store.getPrediction!(grant, id))!.precedentIds;
+    const own = await b.recordJudgment!({
+      subject: 'Post says a vitamin cures sleep',
+      verdict: 'rejected',
+      reason: 'No source.',
+      domain: 'content',
+      by: 'ada',
+    });
+    const before = await h.store.list(grant, { validOnly: false });
+    for (const jid of [cited[0]!, own['id'] as string]) {
+      await expect(b.forget({ id: jid })).rejects.toThrow(`oort judge withdraw ${jid}`);
+      await expect(b.pin({ id: jid, pinned: false })).rejects.toThrow('is a judgment');
+    }
+    expect(await h.store.list(grant, { validOnly: false })).toEqual(before);
+    expect((await h.store.getPrediction!(grant, id))!.purged).toBeUndefined();
+
+    expect((await h.run(['forget', cited[0]!, '--yes'])).code).toBe(0);
+    expect(await h.store.get(grant, cited[0]!)).toBeNull();
+    expect((await h.store.getPrediction!(grant, id))!.purged).toMatchObject({ by: 'forget' });
+  });
+
   it('cli.judge-confirm-refuses-a-prefix-of-both-a-judgment-and-a-prediction', async () => {
     const h = judging();
     await seed(h);
@@ -308,7 +436,7 @@ describe('oort judge resolve', () => {
         by: 'ada',
         reason: 'Agreed: no source.',
       }),
-    ).toMatchObject({ agrees: true });
+    ).toMatchObject({ agrees: true, recorded: false, not_recorded: 'agreed' });
     await expect(
       b.resolvePrediction!({
         prediction_id: id,
@@ -329,6 +457,21 @@ describe('oort judge resolve', () => {
     });
     const agentJudgment = r['judgment_id'] as string;
     expect(agentJudgment).toEqual(expect.any(String));
+    expect(r).toMatchObject({ changed: true, recorded: true });
+    // Sent again on a day without slots, it is the first answer, not a second record.
+    expect(
+      await b.resolvePrediction!({
+        prediction_id: id,
+        verdict: 'approved',
+        by: 'ada',
+        reason: 'Agent says satire.',
+      }),
+    ).toMatchObject({
+      changed: false,
+      judgment_id: agentJudgment,
+      status: 'agent-recorded, unconfirmed',
+      note: expect.stringMatching(/^Already recorded like this; nothing changed\. Unconfirmed: /),
+    });
 
     // A person's resolve replaces the agent's unconfirmed one, and withdraws its judgment.
     const person = await h.run([

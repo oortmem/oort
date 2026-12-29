@@ -142,10 +142,10 @@ describe('H1: an agent cannot impersonate an expert', () => {
     expect(agent).toMatchObject({ confirmed: false, verdict: 'approved' });
 
     // A person confirms it: it counts from then on.
-    expect(await confirmJudgment(store, grant, forged.memory, 'marcus', NOW)).toBe(true);
+    expect(await confirmJudgment(store, grant, forged.memory, 'marcus', LATER)).toBe(true);
     expect(await confirmJudgment(store, grant, real.memory, 'marcus', NOW)).toBe(false);
     const confirmed = (await store.get(grant, forged.memory.id))!;
-    expect(confirmed.judgment!.confirmed).toEqual({ at: NOW.toISOString(), by: 'marcus' });
+    expect(confirmed.judgment!.confirmed).toEqual({ at: LATER.toISOString(), by: 'marcus' });
     expect(confirmed.text).not.toContain('unconfirmed');
     const after = await judge(
       { summary: 'A vitamin cures the flu', domain: 'content', by: 'ada' },
@@ -245,7 +245,7 @@ describe('M1: withdrawn judgments stop surfacing', () => {
     const store = createMemoryStore({ now: () => NOW });
     const r = await recordJudgment(base(), { ...deps(store), embed: sameTopic(), via: 'cli' });
     expect(r.memory.embedding).toBeDefined();
-    expect(await purgeJudgment(store, grant, r.memory, 'marcus', NOW)).toBe(true);
+    expect(await purgeJudgment(store, grant, r.memory, 'marcus', LATER)).toBe(true);
     const m = (await store.get(grant, r.memory.id))!;
     expect(m.embedding).toBeUndefined();
     expect(m.text).toBe('Purged judgment by ada (content).');
@@ -255,8 +255,8 @@ describe('M1: withdrawn judgments stop surfacing', () => {
       criteria: [],
       by: 'ada',
       verdict: 'rejected',
-      withdrawn: { at: NOW.toISOString(), by: 'marcus' },
-      purged: { at: NOW.toISOString(), by: 'marcus' },
+      withdrawn: { at: LATER.toISOString(), by: 'marcus' },
+      purged: { at: LATER.toISOString(), by: 'marcus' },
       tombstone: tombstoneKey(r.memory.judgment!),
     });
     expect(m.judgment!.subject.ref).toBeUndefined();

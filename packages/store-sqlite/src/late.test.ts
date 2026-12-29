@@ -1,7 +1,8 @@
 /**
  * Turns saved after a newer one (CON-229) in the SQLite store: older changes saved in order do not
  * overlap, a forget leaves none of the newer memory's words behind it, and what another process
- * writes meanwhile is kept. Core's `observe-late.test.ts` covers the rules themselves.
+ * writes meanwhile is kept, also by a save in order (CON-231). Core's `observe-late.test.ts` and
+ * `observe-meanwhile.test.ts` cover the rules themselves.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -153,4 +154,33 @@ describe('sqlite: turns saved after a newer one (CON-229)', () => {
     await other.close();
     await store.close();
   });
+});
+
+describe('sqlite: another process writes while a save is about to (CON-231)', () => {
+  it.each(['REFINE', 'SUPERSEDE', 'CORRECT'] as const)(
+    'meanwhile.a-forget-by-another-process-holds (%s)',
+    async (action) => {
+      const { store, open, say } = await setup();
+      const { memoryId } = await say('auth on port 3000', day(1), 'ADD');
+      const other = await open();
+      let n = 0;
+      const racing: MemoryStore = {
+        ...store,
+        // After the last read of the save: only the check inside the write can see it.
+        upsertAllIfUnchanged: async (grant, ms, was) => {
+          if (n++ === 0) await forgetMemory({ store: other }, TG, memoryId!);
+          return store.upsertAllIfUnchanged!(grant, ms, was);
+        },
+      };
+      const r = await say('auth on port 4000', day(5), action, racing);
+      expect(n).toBe(1);
+      expect(r.outcome).toBe('added');
+      const left = await store.list(TG, { validOnly: false });
+      expect(left.map((m) => m.text)).toEqual(['noted: auth on port 4000']);
+      // With the word: a random id can hold the number.
+      expect(JSON.stringify(left)).not.toContain('port 3000');
+      await other.close();
+      await store.close();
+    },
+  );
 });

@@ -102,6 +102,10 @@ function setup(
     spy.writes.push(['upsertMany', ...ms.map((m) => m.id)]);
     return real.upsertMany(grant, ms);
   };
+  store.upsertAllIfUnchanged = (grant, ms, was) => {
+    spy.writes.push(['upsertAllIfUnchanged', ...ms.map((m) => m.id)]);
+    return real.upsertAllIfUnchanged!(grant, ms, was);
+  };
   store.recordAccess = (grant, ids, at) => {
     spy.access.push(ids);
     return real.recordAccess(grant, ids, at);
@@ -477,7 +481,7 @@ describe('observe', () => {
     );
   });
 
-  it('observe.multi-record-writes-are-one-upsertMany', async () => {
+  it('observe.multi-record-writes-are-one-write', async () => {
     let next: ReconcileDecision[] = [rec(null, 'ADD')];
     const { deps, spy } = setup(gate(0.9), () => next);
     const z = await observe(
@@ -499,8 +503,8 @@ describe('observe', () => {
     );
     expect(spy.writes).toEqual([
       ['upsert', z.memoryId],
-      ['upsertMany', a.memoryId, z.memoryId],
-      ['upsertMany', b.memoryId, a.memoryId, z.memoryId],
+      ['upsertAllIfUnchanged', a.memoryId, z.memoryId],
+      ['upsertAllIfUnchanged', b.memoryId, a.memoryId, z.memoryId],
     ]);
   });
 

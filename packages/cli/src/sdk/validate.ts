@@ -207,6 +207,7 @@ export const JudgeOptionsSchema = z.strictObject({
   minAgreement: z.number().min(0).max(1).optional(),
   includeImported: z.boolean().optional(),
   includeAgentRecorded: z.boolean().optional(),
+  verdicts: z.array(z.string()).optional(),
 });
 
 export const ResolveInputSchema = z.strictObject({

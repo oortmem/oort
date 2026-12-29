@@ -26,7 +26,7 @@ import { AgentJudgmentCapError, refundAgentJudgment, reserveAgentJudgment } from
 import { storeOf, type Ctx } from './context.js';
 import * as cloud from './cloud.js';
 import { localOnly } from './cloud.js';
-import { findLocal } from './local.js';
+import { findLocal, writable } from './local.js';
 import { OortAmbiguousIdError, OortNotFoundError, OortRefusedError } from './errors.js';
 import type {
   ConfirmOptions,
@@ -185,6 +185,7 @@ export async function apply(
       ...(o.minAgreement !== undefined && { minAgreement: o.minAgreement }),
       ...(o.includeImported === true && { includeImported: true }),
       ...(o.includeAgentRecorded === true && { includeAgentRecorded: true }),
+      ...(o.verdicts !== undefined && { verdicts: o.verdicts }),
     },
   );
   return judgeView(r);
@@ -293,7 +294,8 @@ export async function confirm(
 
 /**
  * Withdraws a judgment: it stops counting anywhere, at once (`oort judge withdraw`). Expert role
- * only, recorded as withdrawn by the handle's operator. One already withdrawn is left as it was.
+ * only, recorded as withdrawn by the handle's operator. One already withdrawn is left as it was;
+ * the text of any prediction that still cites it goes.
  */
 export async function withdraw(
   ctx: Ctx,
@@ -310,9 +312,7 @@ export async function withdraw(
   if (m.type !== 'judgment' || m.judgment === undefined) {
     throw new OortNotFoundError('No judgment with that id in this scope.');
   }
-  if (m.judgment.withdrawn !== undefined) {
-    return { id: m.id, withdrawn: true, changed: false, by: null };
-  }
+  writable(ctx, m);
   const by = ctx.judge.operator;
   const changed = await withdrawJudgment(storeOf(ctx), ctx.principal.grant, m, by, ctx.now());
   return { id: m.id, withdrawn: true, changed, by: changed ? by : null };
@@ -356,8 +356,8 @@ export async function resolve(ctx: Ctx, ref: string, input: ResolveInput): Promi
     : await findPrediction(store, grant, ref);
   if (agent) agentMayActFor(ctx, input.by);
   const day = now.toISOString().slice(0, 10);
-  // A slot only for a resolve that will record a judgment.
-  const mayRecord = agent && resolveRecordsJudgment(p, input);
+  // A slot only for a resolve that will record a judgment, so none for one sent again.
+  const mayRecord = agent && p.resolution === undefined && resolveRecordsJudgment(p, input);
   if (mayRecord) await reserveSlot(ctx, day);
   let wrote = false;
   try {
@@ -378,6 +378,7 @@ export async function resolve(ctx: Ctx, ref: string, input: ResolveInput): Promi
         via: agent ? 'mcp' : 'sdk',
         harness: 'sdk',
         label: sdkLabel(ctx, input.reviewer),
+        operator: ctx.judge.operator,
         now,
       },
     );
@@ -385,6 +386,9 @@ export async function resolve(ctx: Ctx, ref: string, input: ResolveInput): Promi
     return {
       prediction: predictionView(r.prediction, now),
       agrees: r.agrees,
+      changed: r.changed,
+      recorded: r.recorded,
+      ...(r.notRecorded !== undefined && { notRecorded: r.notRecorded }),
       ...(r.judgment !== undefined && { judgment: recordView(r.judgment, agent) }),
       ...(r.agentJudgmentKept !== undefined && {
         agentJudgmentKept: r.agentJudgmentKept,

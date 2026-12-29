@@ -1041,6 +1041,21 @@ export interface PredictionView {
 export interface ResolveView {
   prediction: PredictionView;
   agrees: boolean | null;
+  /**
+   * False when this is the same resolve sent again, as after a lost answer: nothing was written,
+   * and this is the first answer, its `judgment.outcome` now `unchanged`.
+   */
+  changed: boolean;
+  /**
+   * A judgment was recorded for this decision, by this call or by the one it repeats. An agent's
+   * waits for a person to confirm it before judging uses it.
+   */
+  recorded: boolean;
+  /**
+   * With `recorded: false`, why none was: `agreed` (it is the predicted verdict, with a reason or
+   * without) or `no-reason` (it is not, and no reason was given).
+   */
+  notRecorded?: 'agreed' | 'no-reason';
   /** The judgment the resolve recorded: a verdict other than the predicted one, with a reason. */
   judgment?: RecordJudgmentView;
   /**
@@ -1402,6 +1417,14 @@ export interface JudgeOptions {
   includeImported?: boolean;
   /** Also use agent-recorded judgments nobody confirmed. */
   includeAgentRecorded?: boolean;
+  /**
+   * The verdicts a person may resolve this item with (at least two labels), as `record` takes
+   * them. Default: those of the precedents, or approved and rejected when there are none, so give
+   * your own set when an item can be the first of its domain. It does not change what is
+   * predicted; a predicted verdict it lacks is added. Oort Cloud does not use them yet: it keeps
+   * no prediction.
+   */
+  verdicts?: readonly string[];
 }
 ```
 
@@ -1473,6 +1496,13 @@ export interface OortJudge {
   /**
    * Records a person's decision on a prediction (`JudgeResult.predictionId`). In agent role it
    * is stored unconfirmed, and `by` must be listed in `judge.experts`.
+   *
+   * Safe to send again: the same decision by the same person returns the first answer, with
+   * `changed: false`. The same means `verdict`, `reason`, `criteria` (in any order), `by`,
+   * `reviewer`, the recorded judgment's `domain`, the handle's role and, in the expert role, its
+   * operator. Anything else, a second person who decides the same thing included, is refused with
+   * `already-resolved`. Only an agent's unconfirmed resolve can be replaced: by a person, at any
+   * age.
    */
   resolve(predictionId: string, input: ResolveInput): Promise<ResolveView>;
   /** Kept predictions, newest first: `pending` (the default) or `resolved`. */
