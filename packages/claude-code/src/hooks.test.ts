@@ -27,6 +27,7 @@ import {
   type TempHome,
 } from '../test/helpers.js';
 import { random } from '../test/random-transcript.js';
+import { fileOf, rowsOf } from '../test/rows.js';
 import {
   RECALL_TIMEOUT_MS,
   STOP_MAX_BACKLOG,
@@ -621,6 +622,71 @@ describe('Stop', () => {
     expect(lines).toHaveLength(2);
     expect(lines[1]).toMatchObject({ obs: { turnRef: 'a1b', assistantText: 'It is 4471.' } });
     expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a1b');
+  });
+
+  it("hook.stop-saves-the-reply-to-a-subagent's-report-alone (CON-236)", async () => {
+    const t = tempHome();
+    const r = rowsOf(t.cwd);
+    const transcript = writeTranscript(
+      path.join(t.root, 'p'),
+      t.cwd,
+      SESSION,
+      fileOf(r.typed('u1', 'Write the changelog.'), r.reply('a1', 'Written. Shall I release?')),
+    );
+    const deps = makeDeps(t);
+    const saved = () =>
+      queueLines(t.home).map((l) => {
+        const o = l['obs'] as { userText: string; assistantText: string };
+        return [o.userText, o.assistantText];
+      });
+    await handleStop(stopInput(t, transcript), deps);
+    // Claude Code ends each reply to a report with a Stop of its own.
+    for (const i of [2, 3]) {
+      fs.appendFileSync(
+        transcript,
+        fileOf(r.report(`p${i}`, 'done'), r.reply(`a${i}`, `Report ${i} is in. Shall I release?`)),
+      );
+      await handleStop(stopInput(t, transcript), deps);
+    }
+    expect(saved()).toEqual([
+      ['Write the changelog.', 'Written. Shall I release?'],
+      ['', 'Report 2 is in. Shall I release?'],
+      ['', 'Report 3 is in. Shall I release?'],
+    ]);
+    expect(await deps.store.getCursor(TG, `claude-code:${SESSION}`)).toBe('a3');
+    // The last Stop read from where the turn before it starts, not the whole session.
+    expect(readLog(t.home).at(-1)?.counts).toMatchObject({ incremental: 1, observations: 1 });
+  });
+
+  it('hook.stop-after-an-update-in-mid-session-saves-nothing-twice (CON-236)', async () => {
+    const t = tempHome();
+    const r = rowsOf(t.cwd);
+    const transcript = writeTranscript(
+      path.join(t.root, 'p'),
+      t.cwd,
+      SESSION,
+      fileOf(
+        r.typed('u1', 'Write the changelog.'),
+        r.reply('a1', 'Written.'),
+        r.report('p2', 'done'),
+        r.reply('a2', 'Report 2 is in.'),
+      ),
+    );
+    const deps = makeDeps(t);
+    // Where 0.12.0 was: it saved both replies as one turn, which starts at the prompt.
+    await deps.store.setCursor(TG, `claude-code:${SESSION}`, 'a2');
+    await deps.store.setCursor(
+      TG,
+      `claude-code-offset:${SESSION}`,
+      JSON.stringify({ cursor: 'a2', offset: 0 }),
+    );
+    await handleStop(stopInput(t, transcript), deps);
+    expect(queueLines(t.home)).toEqual([]);
+    fs.appendFileSync(transcript, fileOf(r.report('p3', 'done'), r.reply('a3', 'Report 3 is in.')));
+    await handleStop(stopInput(t, transcript), deps);
+    expect(queueLines(t.home).map((l) => l['obs'])).toMatchObject([
+      { userText: '', assistantText: 'Report 3 is in.', turnRef: 'a3' },
+    ]);
   });
 
   it('hook.stop-never-calls-adapters', async () => {
