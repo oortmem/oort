@@ -409,6 +409,110 @@
     ]
   },
   {
+    "id": "judge.an-agent-never-forgets-or-unpins-a-judgment",
+    "description": "Only a person takes a judgment back. In agent role forget, pin and unpin of one are refused as withdraw is, the agent's own unconfirmed record included, and nothing changes: not the judgment, not a prediction that cites it. An expert's forget still deletes it and removes the prediction's text.",
+    "transports": ["local"],
+    "options": {
+      "judge": { "role": "expert", "operator": "grace" },
+      "config": { "judge": { "experts": ["ada"] } }
+    },
+    "steps": [
+      { "call": "scoped", "args": { "judgeRole": "agent" }, "as": "agent" },
+      {
+        "call": "judge.record",
+        "args": {
+          "subject": "Post claims a miracle cure for colds",
+          "verdict": "rejected",
+          "reason": "A medical claim with no source.",
+          "domain": "content",
+          "by": "ada"
+        },
+        "save": { "persons": "$.id" }
+      },
+      {
+        "call": "judge.record",
+        "on": "agent",
+        "args": {
+          "subject": "Post claims a herbal cure for colds",
+          "verdict": "rejected",
+          "reason": "No source.",
+          "domain": "content",
+          "by": "ada"
+        },
+        "expect": { "result": { "status": "agent-recorded" } },
+        "save": { "agents": "$.id" }
+      },
+      {
+        "call": "judge.apply",
+        "on": "agent",
+        "args": { "item": "Post claims a secret cure for colds" },
+        "expect": { "result": { "precedents": [{ "id": "${persons}" }] } },
+        "save": { "prediction": "$.predictionId" }
+      },
+      {
+        "call": "forget",
+        "on": "agent",
+        "args": { "id": "${persons}" },
+        "expect": {
+          "error": {
+            "code": "refused",
+            "reason": "expert-only",
+            "fix": "oort judge withdraw ${persons}"
+          }
+        }
+      },
+      {
+        "call": "forget",
+        "on": "agent",
+        "args": { "id": "${agents}" },
+        "expect": { "error": { "code": "refused", "reason": "expert-only" } }
+      },
+      {
+        "call": "unpin",
+        "on": "agent",
+        "args": { "id": "${persons}" },
+        "expect": { "error": { "code": "refused", "reason": "expert-only" } }
+      },
+      {
+        "call": "pin",
+        "on": "agent",
+        "args": { "id": "${persons}" },
+        "expect": { "error": { "code": "refused", "reason": "expert-only" } }
+      },
+      {
+        "call": "explain",
+        "args": { "id": "${persons}" },
+        "expect": { "result": { "memory": { "pinned": true, "status": "current" } } }
+      },
+      { "call": "judge.list", "expect": { "result": { "judgments": { "$len": 2 } } } },
+      {
+        "call": "judge.getPrediction",
+        "args": { "id": "${prediction}" },
+        "expect": {
+          "result": {
+            "state": "pending",
+            "item": { "summary": "Post claims a secret cure for colds" },
+            "purged": { "$absent": true }
+          }
+        }
+      },
+      {
+        "call": "forget",
+        "args": { "id": "${persons}" },
+        "expect": { "result": { "forgotten": "${persons}" } }
+      },
+      {
+        "call": "judge.list",
+        "expect": { "result": { "judgments": [{ "id": "${agents}" }] } }
+      },
+      {
+        "call": "judge.getPrediction",
+        "args": { "id": "${prediction}" },
+        "expect": { "result": { "item": { "summary": "[purged]" }, "purged": true } }
+      }
+    ]
+  },
+  {
     "id": "judge.apply-leaves-out-unconfirmed-agent-records",
     "transports": ["local", "cloud"],
     "seed": "judgments",

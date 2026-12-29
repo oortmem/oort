@@ -350,7 +350,9 @@ expert's record from the model, not from you:
 - What it records is stored exactly as an MCP agent's: `via: 'mcp'`, `source.harness: 'sdk'`.
   Every reader, 0.5.x included, treats it as agent-recorded and unconfirmed, so `judge.apply`
   leaves it out until a person confirms it, and it never corrects a person's judgment.
-- `judge.confirm` is refused (`expert-only`).
+- `judge.confirm` and `judge.withdraw` are refused (`expert-only`), and so are `forget`, `pin` and
+  `unpin` of a judgment (newer than 0.12.0), as in Oort Cloud. That includes its own unconfirmed
+  record: it corrects one by recording it again with the same `ref`.
 
 **Expert role** is one explicit option, for code paths where a person really decided (a review
 UI, an import job): `createOort({ judge: { role: 'expert', operator: 'grace' } })`. It records
@@ -360,7 +362,8 @@ it. Framework tools always run in the agent role.
 
 `judge.withdraw(id)` takes a judgment back: it stops counting anywhere at once, and stays listed
 with `all: true`. It is the expert role's, like `confirm`. Withdrawing one that is already
-withdrawn returns `changed: false`. `judge.experts.get()` returns the experts list; locally it is
+withdrawn returns `changed: false`. In expert role `forget(id)` deletes a judgment for good
+and leaves no tombstone, so an import can bring it back. `judge.experts.get()` returns the experts list; locally it is
 the home config's (or the `config` option's), so `judge.experts.set()` is refused there
 (`experts-in-config`).
 
@@ -785,7 +788,7 @@ own error is reported by its class name only.
 | `OortNeedsConfirmationError`   | `needs-confirmation` | `preview-required`, `findings-unacknowledged` (Oort Cloud 409)                      |
 | `OortCloudOnlyError`           | `cloud-only`         | `hive-level`, `end-users` (`endUsers` locally), or `forget({ everywhere })` locally |
 | `OortNetworkError`             | `network`            | `unreachable`, `timeout`, `busy` (retryable)                                        |
-| `OortRefusedError`             | `refused`            | `scope-denied`, `star-in-cloud`, `star-with-user`, `local-only`, `experts-not-listed`, `not-an-expert`, `daily-limit`, `expert-only` (in Oort Cloud: a person's decision, made in the dashboard), `experts-in-config` (`judge.experts.set` locally), `payment-required`, `not-enabled`, `hive-not-enabled`, `end-users-unsupported`, `end-users-not-allowed` (not a server key), `end-user-limit`, `end-user-erased`, `forbidden` (another Oort Cloud refusal), `not-current` (`judge.confirm` on a judgment that is no longer current), `already-resolved`, `expired`, `purged` (`judge.resolve`), `not-resolved` (`judge.confirm` on a pending prediction), `conflict` (a prediction changed meanwhile; retryable), `in-progress` (a feedback row another call is resolving; retryable), `memory-changed` (a supersede could not take back its new memory; inspect it first), `predictions-unsupported` (a store that cannot keep predictions), `export-exists` (`exportTraining` into a directory that holds an earlier export; pass `force`), `not-a-directory` (`exportTraining` to a file or a symlink), `unsafe-directory` (`exportTraining` to an existing directory other users can write to), `store-changing` (`exportTraining` while labels kept changing; retryable), `cap-unavailable` (the daily judgment count could not be kept; retryable), `rate-limit` (retryable), `migration-required` (fix `oort doctor`), `store-newer` (a newer Oort upgraded the store: update `oortmem`) |
+| `OortRefusedError`             | `refused`            | `scope-denied`, `star-in-cloud`, `star-with-user`, `local-only`, `experts-not-listed`, `not-an-expert`, `daily-limit`, `expert-only` (a person's decision, such as `judge.confirm`, `judge.withdraw`, or `forget` and `pin` of a judgment; in Oort Cloud it is made in the dashboard), `experts-in-config` (`judge.experts.set` locally), `payment-required`, `not-enabled`, `hive-not-enabled`, `end-users-unsupported`, `end-users-not-allowed` (not a server key), `end-user-limit`, `end-user-erased`, `forbidden` (another Oort Cloud refusal), `not-current` (`judge.confirm` on a judgment that is no longer current), `already-resolved`, `expired`, `purged` (`judge.resolve`), `not-resolved` (`judge.confirm` on a pending prediction), `conflict` (a prediction changed meanwhile; retryable), `in-progress` (a feedback row another call is resolving; retryable), `memory-changed` (a supersede could not take back its new memory; inspect it first), `predictions-unsupported` (a store that cannot keep predictions), `export-exists` (`exportTraining` into a directory that holds an earlier export; pass `force`), `not-a-directory` (`exportTraining` to a file or a symlink), `unsafe-directory` (`exportTraining` to an existing directory other users can write to), `store-changing` (`exportTraining` while labels kept changing; retryable), `cap-unavailable` (the daily judgment count could not be kept; retryable), `rate-limit` (retryable), `migration-required` (fix `oort doctor`), `store-newer` (a newer Oort upgraded the store: update `oortmem`) |
 | `OortInternalError`            | `internal`           | `store-busy` (retryable), `predictions-not-purged` (retryable), else none          |
 
 Retry what is `retryable`, then branch on `code`:
