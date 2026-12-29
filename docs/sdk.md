@@ -350,7 +350,9 @@ expert's record from the model, not from you:
 - What it records is stored exactly as an MCP agent's: `via: 'mcp'`, `source.harness: 'sdk'`.
   Every reader, 0.5.x included, treats it as agent-recorded and unconfirmed, so `judge.apply`
   leaves it out until a person confirms it, and it never corrects a person's judgment.
-- `judge.confirm` is refused (`expert-only`).
+- `judge.confirm` and `judge.withdraw` are refused (`expert-only`), and so are `forget`, `pin` and
+  `unpin` of a judgment (newer than 0.12.0), as in Oort Cloud. That includes its own unconfirmed
+  record: it corrects one by recording it again with the same `ref`.
 
 **Expert role** is one explicit option, for code paths where a person really decided (a review
 UI, an import job): `createOort({ judge: { role: 'expert', operator: 'grace' } })`. It records
@@ -360,7 +362,8 @@ it. Framework tools always run in the agent role.
 
 `judge.withdraw(id)` takes a judgment back: it stops counting anywhere at once, and stays listed
 with `all: true`. It is the expert role's, like `confirm`. Withdrawing one that is already
-withdrawn returns `changed: false`. `judge.experts.get()` returns the experts list; locally it is
+withdrawn returns `changed: false`. In expert role `forget(id)` deletes a judgment for good
+and leaves no tombstone, so an import can bring it back. `judge.experts.get()` returns the experts list; locally it is
 the home config's (or the `config` option's), so `judge.experts.set()` is refused there
 (`experts-in-config`).
 
