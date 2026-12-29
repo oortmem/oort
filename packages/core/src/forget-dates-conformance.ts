@@ -112,6 +112,16 @@ const withoutSaidAt = (m: Memory): Memory => ({
   source: { ...m.source, decisions: m.source.decisions.filter((d) => d.question !== 'said-at') },
 });
 
+/**
+ * A correction as versions before CON-270 saved it when it starts after its prior's end: it took
+ * that end, and its start was moved back to the day before.
+ */
+const withOldEnd = (m: Memory, end: string): Memory => ({
+  ...m,
+  validFrom: startBefore(end, end),
+  validTo: end,
+});
+
 const SAID = '2026-11-02T10:00:00.000Z';
 const NOW = '2026-12-20T09:00:00.000Z';
 /** A forget before the end the texts below state. */
@@ -625,11 +635,8 @@ export function forgetDatesConformance(
         const plan = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
         const a = await s.say(plan, A, 'SUPERSEDE', p);
         const c = await s.say('Correction: the freeze is starting 2027-01-05.', C, 'CORRECT', a);
-        // A day before the end it took from the plan, which its own start would pass.
-        expect(validity(await s.get(c))).toEqual([
-          '2026-12-20T00:00:00.000Z',
-          '2026-12-21T00:00:00.000Z',
-        ]);
+        await s.store.upsert(TG, withOldEnd(await s.get(c), '2026-12-21T00:00:00.000Z'));
+        expect((await s.get(c)).validFrom).toBe('2026-12-20T00:00:00.000Z');
         await s.forget(a, AHEAD);
         expect(validity(await s.get(c))).toEqual(['2027-01-05T00:00:00.000Z', null]);
       });
@@ -657,6 +664,7 @@ export function forgetDatesConformance(
         const plan = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
         const a = await s.say(plan, A, 'SUPERSEDE', p);
         const c = await s.say('Correction: the freeze is starting 2027-01-05.', C, 'CORRECT', a);
+        await s.store.upsert(TG, withOldEnd(await s.get(c), '2026-12-21T00:00:00.000Z'));
         const d = await s.say(
           'Correction: it blocks merges.',
           '2026-11-04T10:00:00.000Z',
@@ -672,18 +680,18 @@ export function forgetDatesConformance(
         expect(isCurrent(await s.get(d), new Date(NOW))).toBe(true);
       });
 
-      it('forget-dates.a-correction-moved-before-an-end-that-is-still-stated-stays', async () => {
+      it('forget-dates.a-correction-moved-before-an-end-that-is-still-stated-starts-when-it-says', async () => {
         const s = await story();
         const plan = 'Deploys, before on build 7102, are frozen from 2026-12-10 until 2026-12-20.';
         const next = 'Deploys are frozen from 2026-12-10 until 2026-12-20.';
         const p = await s.say('Deploys are open on build 7102.', A);
         const a = await s.say(plan, SAID, 'SUPERSEDE', p);
         const c = await s.say('Correction: the freeze is starting 2027-01-05.', C, 'CORRECT', a);
-        const was = validity(await s.get(c));
-        expect(was).toEqual(['2026-12-20T00:00:00.000Z', '2026-12-21T00:00:00.000Z']);
+        await s.store.upsert(TG, withOldEnd(await s.get(c), '2026-12-21T00:00:00.000Z'));
         const r = await s.forget(p, AHEAD, { [plan]: next });
         expect(r.rewritten).toEqual([{ id: a, text: next }]);
-        expect(validity(await s.get(c))).toEqual(was);
+        // As it is saved now: the plan still ends then, and what starts after that does not.
+        expect(validity(await s.get(c))).toEqual(['2027-01-05T00:00:00.000Z', null]);
       });
 
       it('forget-dates.a-plan-is-moved-again-after-the-first-one-was-forgotten', async () => {
@@ -1126,6 +1134,55 @@ export function forgetDatesConformance(
         expect((await s.get(b)).validTo).toBe('2026-12-21T00:00:00.000Z');
         // A save would take the end from b. A forget gives a current memory no end it never had.
         expect(validity(await s.get(c))).toEqual(was);
+      });
+
+      describe('an end that a text did not take, as it starts then or later (CON-270)', () => {
+        const LUND = 'The office is in Lund until 2026-11-25.';
+        const MALMO = 'The office is in Malmö from 2026-12-01.';
+
+        it.each(['REFINE', 'CORRECT'] as const)(
+          'forget-dates.it-does-not-come-back-with-a-forgotten-plan (%s)',
+          async (action) => {
+            const s = await story();
+            const a = await s.say(LUND, A);
+            const b = await s.say(MALMO, SAID, action, a);
+            const was = validity(await s.get(b));
+            expect(was).toEqual([A, null]);
+            const p = await s.say('The office is in Oslo from 2026-12-15.', C, 'SUPERSEDE', b);
+            expect((await s.get(b)).validTo).toBe('2026-12-15T00:00:00.000Z');
+            await s.forget(p, AHEAD);
+            expect(validity(await s.get(b))).toEqual(was);
+          },
+        );
+
+        it('forget-dates.a-correction-does-not-get-it-when-the-end-of-its-prior-moves', async () => {
+          const s = await story();
+          // A range written backwards ends on its later day.
+          const text = 'The freeze runs from 2026-12-20 until 2026-11-25.';
+          const next = 'The freeze runs until 2026-11-25.';
+          const a = await s.say('The freeze is planned for 2026-12-20.', A);
+          const b = await s.say(text, SAID, 'CORRECT', a);
+          const c = await s.say('Correction: it holds from 2026-12-10.', C, 'CORRECT', b);
+          expect(validity(await s.get(c))).toEqual([A, '2026-12-21T00:00:00.000Z']);
+          const r = await s.forget(a, AHEAD, { [text]: next });
+          expect(r.rewritten).toEqual([{ id: b, text: next }]);
+          expect((await s.get(b)).validTo).toBe('2026-11-26T00:00:00.000Z');
+          expect(validity(await s.get(c))).toEqual([A, null]);
+        });
+
+        it('forget-dates.a-correction-loses-it-when-its-new-text-shows-the-start', async () => {
+          const s = await story();
+          // Two starts in one text set none, so it took the end.
+          const text = 'The office, planned since 2026-12-10, is in Malmö from 2026-12-01.';
+          const a = await s.say('The office moves on 2026-12-10.', A);
+          const b = await s.say(LUND, SAID, 'SUPERSEDE', a);
+          const c = await s.say(text, C, 'CORRECT', b);
+          const [start, end] = validity(await s.get(c));
+          expect(end).toBe('2026-11-26T00:00:00.000Z');
+          const r = await s.forget(a, AHEAD, { [text]: MALMO });
+          expect(r.rewritten).toEqual([{ id: c, text: MALMO }]);
+          expect(validity(await s.get(c))).toEqual([start, null]);
+        });
       });
 
       it('forget-dates.a-memory-before-does-not-end-before-it-starts', async () => {
