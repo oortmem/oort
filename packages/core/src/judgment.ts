@@ -1013,9 +1013,9 @@ async function mayChangeJudgment(store: MemoryStore, grant: Grant, id: string): 
  * Changes judgment `id` as it is now, so a forget, purge, withdraw or confirm that landed since
  * the caller read it stays. `change` gets it and the one time every mark of the change has (`now`,
  * or just after the last write when that is later), and returns undefined when there is nothing to
- * do. True when this call
- * changed it; false when there was nothing to do or it is gone. One that kept changing is a
- * `PredictionError` of kind `conflict`: it is as it was, and the same call can be made again.
+ * do. True when this call changed it; false when there was nothing to do or it is gone. One that
+ * kept changing is a `PredictionError` of kind `conflict`: it is as it was, and the same call can
+ * be made again.
  */
 async function changeJudgment(
   store: MemoryStore,
@@ -1076,10 +1076,10 @@ export async function withdrawJudgment(
       validTo: closeAt(full, when),
     };
   });
-  if (!changed) return false;
-  // Again, for one that judging kept in between; from here on the store refuses them.
+  // Again, for one that judging kept in between; from here on the store refuses them. Also when
+  // another call ended the judgment first: its last purge can have run before that one was kept.
   await purgePredictionsCiting(store, grant, [m.id], by, now);
-  return true;
+  return changed;
 }
 
 /**
@@ -1158,10 +1158,9 @@ export async function purgeJudgment(
       validTo: closeAt(full, when),
     };
   });
-  if (!changed) return false;
   // Again, as `withdrawJudgment` does.
   await purgePredictionsCiting(store, grant, [m.id], by, now);
-  return true;
+  return changed;
 }
 
 /**

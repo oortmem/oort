@@ -1125,6 +1125,56 @@ describe('predictions: forget wins', () => {
   );
 
   it.each(ends)(
+    'prediction.a-precedent-%s-while-another-call-forgets-it-leaves-no-text',
+    async (_how, end) => {
+      const { store, deps, precedents, item } = await setup();
+      const purge = store.purgePredictionsCiting!.bind(store);
+      const write = store.upsertManyIfUnchanged!.bind(store);
+      // A forget that has purged the predictions once, and then waits.
+      let go = (): void => undefined;
+      const released = new Promise<void>((resolve) => (go = resolve));
+      let forgets = 0;
+      let forget: Promise<unknown> = Promise.resolve();
+      const purgedOnce = new Promise<void>((resolve) => {
+        const waiting: MemoryStore = {
+          ...store,
+          async purgePredictionsCiting(...args) {
+            const r = await purge(...args);
+            if (++forgets === 1) {
+              resolve();
+              await released;
+            }
+            return r;
+          },
+        };
+        forget = forgetMemory({ store: waiting, now: NOW }, GRANT, precedents[0]!.id);
+      });
+      await purgedOnce;
+      // This call purges, judging keeps an answer, and this call's write lands. The forget then
+      // finds the judgment withdrawn already, and deletes it before this call looks at it again.
+      let kept: string | undefined;
+      const first: MemoryStore = {
+        ...store,
+        async purgePredictionsCiting(...args) {
+          const r = await purge(...args);
+          kept ??= (await judge(item, deps)).predictionId;
+          return r;
+        },
+        async upsertManyIfUnchanged(...args) {
+          const r = await write(...args);
+          go();
+          await forget;
+          return r;
+        },
+      };
+      await end(first, precedents[0]!);
+      expect(await store.get(GRANT, precedents[0]!.id)).toBeNull();
+      expect(kept).toBeDefined();
+      expect(words(await getPrediction(store, GRANT, kept!))).not.toMatch(/vitamin/);
+    },
+  );
+
+  it.each(ends)(
     'prediction.the-same-call-finishes-a-purge-that-failed-once-the-judgment-was-%s',
     async (_how, end) => {
       const { store, deps, precedents, item } = await setup();
