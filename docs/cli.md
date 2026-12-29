@@ -2132,7 +2132,8 @@ oort judge resolve 3fa2c1d0 --verdict approved --reason "Satire, clearly labelle
   needed the expert. `--domain` sets the judgment's domain when the prediction has none.
 - The JSON answer says whether the reason became a judgment (`recorded`), and if not, why
   (`notRecorded`: `agreed` or `no-reason`). The same command run again changes nothing and exits 0
-  (`changed: false`). All three are newer than 0.12.0.
+  (`changed: false`), when both runs answered the question at the terminal or neither did: that is
+  part of where the label came from. All three are newer than 0.12.0.
 - An unknown id, or a prediction resolved in another way, older than 30 days or purged, is refused
   (exit 2) and nothing is written. An id prefix works when it is unique. Every check runs before
   anything is written. If another resolve or confirm lands while this one runs, it is refused

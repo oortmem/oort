@@ -689,8 +689,7 @@ the expert then decided, and `judge.eval_live` reports agreement and calibration
 [TypeScript](sdk.md#predictions-and-what-the-expert-decided), where the whole loop is shown.
 Newer than 0.12.0: `judge.apply` takes `verdicts`, the labels a person may choose from;
 `ResolveResult` has `recorded`, `not_recorded` (`agreed` or `no-reason`) and `changed`; and the
-same `judge.resolve` sent again returns the first answer with `changed` false. With an older
-`oort` on the machine those three are `None`, and `verdicts` is refused (`OortUsageError`).
+same `judge.resolve` sent again returns the first answer with `changed` false.
 
 <!-- example: examples/python/judgments.py -->
 

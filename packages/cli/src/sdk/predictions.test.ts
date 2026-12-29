@@ -15,8 +15,8 @@ const NOW = new Date('2026-11-01T12:00:00.000Z');
 async function handles(): Promise<{
   expert: Oort;
   agent: Oort;
-  /** Another expert handle on the same home, held by `operator`. */
-  person: (operator: string) => Promise<Oort>;
+  /** Another expert handle on the same home, held by `operator`, opened at `now`. */
+  person: (operator: string, now?: Date) => Promise<Oort>;
   home: string;
 }> {
   const root = tmpdir('oort-sdk-predictions-');
@@ -29,8 +29,11 @@ async function handles(): Promise<{
   const deps = { adapters: fakeAdapters(), now: () => NOW };
   const expert = await createOortWith({ ...base, judge: { role: 'expert' } }, deps as never);
   const agent = await createOortWith(base, deps as never);
-  const person = (operator: string) =>
-    createOortWith({ ...base, judge: { role: 'expert', operator } }, deps as never);
+  const person = (operator: string, now = NOW) =>
+    createOortWith({ ...base, judge: { role: 'expert', operator } }, {
+      ...deps,
+      now: () => now,
+    } as never);
   return { expert, agent, person, home: base.home };
 }
 
@@ -199,6 +202,22 @@ describe('sdk predictions', () => {
     });
     await expert.close();
     await agent.close();
+  });
+
+  it('sdk.predictions.a-person-overrules-an-agents-resolve-after-the-30-days', async () => {
+    const { expert, agent, person } = await handles();
+    await seed(expert);
+    const summary = 'Satire post about a vitamin that cures the flu';
+    const answered = (await agent.judge.apply({ summary, domain: 'content' })).predictionId!;
+    const open = (await agent.judge.apply({ summary, domain: 'content' })).predictionId!;
+    const decision = { verdict: 'approved', reason: 'Satire.', by: 'ada' };
+    await agent.judge.resolve(answered, decision);
+
+    const late = await person('grace', new Date('2026-12-11T12:00:00.000Z'));
+    const r = await late.judge.resolve(answered, { verdict: 'rejected', by: 'ada' });
+    expect(r).toMatchObject({ changed: true, prediction: { resolution: { verdict: 'rejected' } } });
+    // One nobody decided still expires.
+    await expect(late.judge.resolve(open, decision)).rejects.toMatchObject({ reason: 'expired' });
   });
 
   it('sdk.predictions.an-agent-resolve-is-unconfirmed-until-an-expert-confirms', async () => {

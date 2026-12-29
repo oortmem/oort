@@ -489,7 +489,8 @@ console.log(live.resolved, live.pending); // 1 1
 - Those are the verdicts of the precedents it cited or, with none, `approved` and `rejected`. If
   your people use others, pass them as `verdicts` in `judge.apply`'s options (newer than 0.12.0),
   or the first item of a domain cannot be resolved with them. They do not change what is
-  predicted. A predicted verdict they lack is added, so a person can agree with it.
+  predicted. A predicted verdict they lack is added (up to 12 in all), so a person can agree with
+  it.
 - A reason makes a new judgment, unless the person agreed. It is stored word for word and needs a
   domain: the one you pass, else the prediction's.
 - `recorded` (newer than 0.12.0) says whether a judgment holds the decision. When it is `false`,
