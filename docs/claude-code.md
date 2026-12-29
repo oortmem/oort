@@ -317,7 +317,7 @@ split a turn.
 Your side of a turn holds what you typed and what you answered when Claude asked with its question
 tool (`AskUserQuestion`), by choosing or in your own words. The question is marked as Claude's. A
 question that you skipped or closed, that timed out, or that a rule or a hook answered has no answer
-from you. What any other tool returns is never yours, also when its text says that you approved
+from you (Claude Code versions that do not record who answered: Oort takes the answer as yours). What any other tool returns is never yours, also when its text says that you approved
 something.
 
 The writer is told what follows from that:
