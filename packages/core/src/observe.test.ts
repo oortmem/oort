@@ -1478,6 +1478,18 @@ describe('observe: dates and the REFINE / SUPERSEDE / CORRECT split (CON-34, CON
         },
       );
 
+      it('observe.a-refined-memory-that-keeps-its-end-keeps-the-reason-for-it', async () => {
+        const { store, say } = calendar();
+        const a = await say('The office is in Lund.', 0, 'ADD');
+        await say('From December 1 the office is in Oslo.', 1, 'SUPERSEDE', a.memoryId);
+        const was = await store.get(TG, a.memoryId!);
+        await say('The office is in Lund, by the river.', 2, 'REFINE', a.memoryId);
+        const row = await store.get(TG, a.memoryId!);
+        expect(row!.text).toBe('The office is in Lund, by the river.');
+        expect(row!.validTo).not.toBeNull();
+        expect([row!.validTo, row!.endReason]).toEqual([was!.validTo, 'superseded']);
+      });
+
       it('observe.an-older-turn-slotted-in-keeps-its-own-end', async () => {
         const { store, say } = calendar();
         const b = await say('Ana works in Oslo.', 20, 'ADD');
