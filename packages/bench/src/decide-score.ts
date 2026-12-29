@@ -83,18 +83,21 @@ function isRight(r: ReconcileRow, a: Applied): boolean {
 
 export type Metrics = Record<string, number | null>;
 
+/** Core's `GATE_THRESHOLD`: a turn is stored when its probability is at least this. */
+const STORE_AT = 0.5;
+
 /**
  * One row's share of every metric it counts in, 1 for a hit or an error. The checks, `falseStore`,
  * `missedStore` and the Brier scores are better when lower. A failed call is a wrong answer on every
  * check of the row, so that failing never scores better than answering.
  */
-export function scoreRow(r: DecisionRow, a: RowAnswer): Metrics {
+export function scoreRow(r: DecisionRow, a: RowAnswer, storeAt = STORE_AT): Metrics {
   const checks = (wrong: (c: Check) => boolean): Metrics =>
     Object.fromEntries(checksOf(r).map((c) => [c, one(wrong(c))]));
   if (a.error !== undefined) return checks(() => true);
   const cost: Metrics = { inputTokens: a.tokens ?? null, ms: a.ms ?? null };
   if (r.kind === 'gate') {
-    const stored = (a.store as number) >= 0.5;
+    const stored = (a.store as number) >= storeAt;
     const { store, type, volatile } = r.expect;
     const asked = volatile !== undefined && a.volatile !== undefined;
     return {
@@ -151,13 +154,14 @@ export const mean = (xs: readonly number[]): number =>
 export function scoreRuns(
   rows: readonly DecisionRow[],
   answers: readonly RowAnswer[],
+  storeAt = STORE_AT,
 ): { row: DecisionRow; answer: RowAnswer; metrics: Metrics }[] {
   const byId = new Map(rows.map((r) => [r.id, r]));
   return answers.map((answer) => {
     const row = byId.get(answer.id);
     if (row === undefined)
       throw new Error(`answers name row ${answer.id}, which is not in the rows`);
-    return { row, answer, metrics: scoreRow(row, answer) };
+    return { row, answer, metrics: scoreRow(row, answer, storeAt) };
   });
 }
 
@@ -169,9 +173,10 @@ export function pairedLines(
   label: string,
   rows: readonly DecisionRow[],
   answers: readonly RowAnswer[],
+  storeAt = STORE_AT,
 ): PairedLine[] {
   const scored = new Map<string, Metrics[]>();
-  for (const { row, metrics } of scoreRuns(rows, answers))
+  for (const { row, metrics } of scoreRuns(rows, answers, storeAt))
     scored.set(row.id, [...(scored.get(row.id) ?? []), metrics]);
   return rows.map((row) => {
     const runs = scored.get(row.id) ?? [];
