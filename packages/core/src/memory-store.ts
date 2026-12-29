@@ -356,7 +356,7 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
 
     predictions: true,
 
-    async putPrediction(grant, p, expect, caps) {
+    async putPrediction(grant, p, expect, checks) {
       open();
       assertGrant(grant);
       if (!grantWrites(grant, p)) throw new GrantError();
@@ -365,9 +365,16 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
         return false;
       }
       if (expect !== undefined && (was?.revision ?? null) !== expect.revision) return false;
-      if (was === undefined && p.resolution === undefined && caps !== undefined) {
+      if (was === undefined && checks?.citedStand === true) {
+        const stands = (id: string) => {
+          const j = (main.get(id) ?? cold.get(id))?.judgment;
+          return j !== undefined && j.withdrawn === undefined;
+        };
+        if (!p.precedentIds.every(stands)) return false;
+      }
+      if (was === undefined && p.resolution === undefined && checks !== undefined) {
         const unresolved = [...predictions.values()].filter((x) => x.resolution === undefined);
-        if (overCap(unresolved, p, caps)) return 'pending-cap';
+        if (overCap(unresolved, p, checks)) return 'pending-cap';
       }
       predictions.set(p.id, structuredClone(p));
       return true;
@@ -400,6 +407,9 @@ export function createMemoryStore(opts: MemoryStoreOptions = {}): MemoryStore {
     async purgePredictionsCiting(grant, judgmentId, by, at) {
       open();
       assertGrant(grant);
+      // Only for a judgment this grant may change (or one already gone: these are orphans).
+      const cited = main.get(judgmentId) ?? cold.get(judgmentId);
+      if (cited !== undefined && !grantWrites(grant, cited)) throw new GrantError();
       const purged: string[] = [];
       for (const p of [...predictions.values()]) {
         if (p.purged !== undefined || !predictionCites(p, judgmentId)) continue;

@@ -1,21 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { JudgeChoice, JudgeRequest, MemoryStore } from './adapters.js';
 import { forgetMemory } from './forget.js';
-import { localGrant } from './grant.js';
+import { addressed, planetOf } from './address.js';
+import { GrantError, localGrant } from './grant.js';
 import {
   confirmJudgment,
   evaluateJudgments,
   isActiveJudgment,
   isUnconfirmedAgentJudgment,
   judge,
+  JudgmentInputError,
   PredictionPurgeError,
   purgeJudgment,
   recordJudgment,
   withdrawJudgment,
   type JudgmentInput,
+  type LabelSource,
 } from './judgment.js';
 import { createMemoryStore } from './memory-store.js';
-import type { Scope } from './model.js';
+import type { Memory, Scope } from './model.js';
 import {
   confirmResolution,
   evaluateLive,
@@ -26,6 +29,7 @@ import {
   PredictionError,
   resolvePrediction,
   type Prediction,
+  type ResolveInput,
 } from './prediction.js';
 import { livePredictionFixtures as liveFixtures, makePrediction } from './store-conformance.js';
 
@@ -323,8 +327,140 @@ describe('predictions: resolving', () => {
 
     await resolvePrediction(id, input, resolveDeps(store));
     before = await snapshot(store);
-    expect(await kind(resolvePrediction(id, input, resolveDeps(store)))).toBe('already-resolved');
+    const other = { ...input, reason: 'Fine by me.' };
+    expect(await kind(resolvePrediction(id, other, resolveDeps(store)))).toBe('already-resolved');
+    // Nor does a malformed one say more than that.
+    const malformed = { ...input, verdict: 'maybe' };
+    expect(await kind(resolvePrediction(id, malformed, resolveDeps(store)))).toBe(
+      'already-resolved',
+    );
     expect(await snapshot(store)).toBe(before);
+  });
+
+  it('prediction.a-resolve-says-whether-it-recorded-a-judgment-and-why-not', async () => {
+    const { store, deps, item } = await setup();
+    const resolved = async (input: Omit<ResolveInput, 'by'>, over: Partial<typeof deps> = {}) =>
+      resolvePrediction(
+        (await judge(item, { ...deps, ...over })).predictionId!,
+        { by: 'ada', ...input },
+        resolveDeps(store),
+      );
+    const because = { reason: 'Satire, labelled as parody.' };
+
+    const taught = await resolved({ verdict: 'approved', ...because });
+    expect(taught).toMatchObject({ recorded: true, judgment: { outcome: 'added' } });
+    expect(taught.notRecorded).toBeUndefined();
+
+    // Agreeing teaches nothing new, with a reason or without: that is the first thing to say.
+    for (const input of [{ verdict: 'rejected', ...because }, { verdict: 'rejected' }]) {
+      const r = await resolved(input);
+      expect(r).toMatchObject({ agrees: true, recorded: false, notRecorded: 'agreed' });
+      expect(r.judgment).toBeUndefined();
+    }
+    for (const reason of [undefined, '  ']) {
+      const r = await resolved({ verdict: 'approved', ...(reason !== undefined && { reason }) });
+      expect(r).toMatchObject({ agrees: false, recorded: false, notRecorded: 'no-reason' });
+    }
+    // Nothing was predicted, so there was nothing to agree with.
+    const { decide: _d, ...precedentsOnly } = deps;
+    const id = (await judge(item, precedentsOnly)).predictionId!;
+    expect(
+      await resolvePrediction(id, { verdict: 'rejected', by: 'ada' }, resolveDeps(store)),
+    ).toMatchObject({ agrees: null, recorded: false, notRecorded: 'no-reason' });
+  });
+
+  it('prediction.the-same-resolve-sent-again-returns-the-first-answer', async () => {
+    const { store, deps, item } = await setup();
+    const id = (await judge(item, deps)).predictionId!;
+    const input = {
+      verdict: 'approved',
+      by: 'ada',
+      reason: 'Satire, labelled as parody.',
+      criteria: ['satire', 'labelled'],
+    };
+    const person = {
+      ...resolveDeps(store),
+      operator: 'review-app',
+      label: { origin: 'integration', reviewer: 'desk-1' } as LabelSource,
+    };
+    const first = await resolvePrediction(id, input, person);
+    expect(first.changed).toBe(true);
+    const before = await snapshot(store);
+
+    // As it is stored: labels, spacing and the order of the criteria do not make it another one.
+    const later = new Date(NOW.getTime() + 60_000);
+    const again = await resolvePrediction(
+      id,
+      {
+        ...input,
+        verdict: ' Approved',
+        reason: `${input.reason}\n`,
+        criteria: ['labelled', 'satire'],
+      },
+      { ...person, now: later },
+    );
+    expect(again).toMatchObject({
+      changed: false,
+      prediction: first.prediction,
+      agrees: false,
+      recorded: true,
+      judgment: { outcome: 'unchanged', memory: { id: first.judgment!.memory.id } },
+    });
+    expect(await snapshot(store)).toBe(before);
+
+    // Anything else is a second decision: another verdict, reason, tag or domain, or another
+    // person, whichever of the three names tells them apart.
+    const others: [Partial<ResolveInput>, Partial<typeof person>][] = [
+      [{ verdict: 'rejected' }, {}],
+      [{ reason: 'Satire.' }, {}],
+      [{ criteria: ['satire'] }, {}],
+      [{ domain: 'legal' }, {}],
+      [{ by: 'bo' }, {}],
+      [{}, { operator: 'grace' }],
+      [{}, { label: { origin: 'integration', reviewer: 'desk-2' } }],
+      [{}, { via: 'mcp' }],
+    ];
+    for (const [i, d] of others) {
+      await expect(
+        resolvePrediction(id, { ...input, ...i }, { ...person, ...d }),
+        JSON.stringify([i, d]),
+      ).rejects.toMatchObject({ kind: 'already-resolved' });
+    }
+    expect(await snapshot(store)).toBe(before);
+  });
+
+  it('prediction.an-agents-resolve-sent-again-changes-nothing-even-once-confirmed', async () => {
+    const { store, deps, item } = await setup();
+    const id = (await judge(item, deps)).predictionId!;
+    const input = { verdict: 'approved', by: 'ada', reason: 'Satire, labelled as parody.' };
+    const first = await resolvePrediction(id, input, resolveDeps(store, 'mcp'));
+    expect(await resolvePrediction(id, input, resolveDeps(store, 'mcp'))).toMatchObject({
+      changed: false,
+      prediction: first.prediction,
+    });
+    await confirmResolution(store, GRANT, id, 'grace', NOW, {
+      origin: 'integration',
+      reviewer: 'desk-1',
+    });
+    const before = await snapshot(store);
+    const again = await resolvePrediction(id, input, resolveDeps(store, 'mcp'));
+    expect(again).toMatchObject({
+      changed: false,
+      prediction: { resolution: { confirmed: { by: 'grace' } } },
+    });
+    expect(await snapshot(store)).toBe(before);
+  });
+
+  it('prediction.a-person-who-decides-as-an-agent-did-replaces-its-resolve', async () => {
+    const { store, deps, item } = await setup();
+    const id = (await judge(item, deps)).predictionId!;
+    const input = { verdict: 'approved', by: 'ada', reason: 'Satire, labelled as parody.' };
+    const agent = await resolvePrediction(id, input, resolveDeps(store, 'mcp'));
+    const person = await resolvePrediction(id, input, resolveDeps(store));
+    expect(person).toMatchObject({ changed: true, recorded: true, judgment: { outcome: 'added' } });
+    expect(person.prediction.resolution?.via).toBe('cli');
+    const old = await store.get(GRANT, agent.judgment!.memory.id);
+    expect(old?.judgment?.withdrawn).toBeDefined();
   });
 
   it('prediction.two-resolves-at-once-only-one-lands', async () => {
@@ -458,6 +594,34 @@ describe('predictions: resolving', () => {
     await expect(
       resolvePrediction(id2, { verdict: 'rejected', by: 'ada' }, resolveDeps(store)),
     ).rejects.toMatchObject({ kind: 'already-resolved' });
+  });
+
+  it('prediction.a-person-overrules-an-agents-resolve-at-any-age', async () => {
+    const { store, deps, item } = await setup();
+    const id = (await judge(item, deps)).predictionId!;
+    await resolvePrediction(
+      id,
+      { verdict: 'approved', by: 'ada', reason: 'Agent says satire.' },
+      resolveDeps(store, 'mcp'),
+    );
+    const input = { verdict: 'rejected', by: 'ada', reason: 'A real health claim.' };
+    const later = new Date('2027-03-01T00:00:00.000Z');
+
+    // The call stops after it took the agent's answer away, and judging elsewhere clears out
+    // what has expired. The prediction still waits for the person.
+    const down = beforePut(store, 2, async () => {
+      throw new Error('stopped');
+    });
+    await expect(resolvePrediction(id, input, resolveDeps(down, 'cli', later))).rejects.toThrow(
+      'stopped',
+    );
+    await store.pruneExpiredPredictions!(later, 100);
+
+    const person = await resolvePrediction(id, input, resolveDeps(store, 'cli', later));
+    expect(person.prediction).toMatchObject({
+      resolution: { via: 'cli', verdict: 'rejected' },
+      superseded: [{ via: 'mcp', verdict: 'approved' }],
+    });
   });
 
   it('prediction.a-lost-race-puts-back-the-judgment-a-resolve-corrected', async () => {
@@ -654,6 +818,18 @@ describe('predictions: resolving', () => {
     const left = (await store.get(GRANT, recorded.id))!;
     expect(left.judgment?.withdrawn).toBeUndefined();
     expect(left.judgment?.confirmed?.by).toBe('grace');
+    // Sent again, it still says so.
+    expect(
+      await resolvePrediction(
+        id,
+        { verdict: 'approved', by: 'ada', reason: 'Satire, and labelled.' },
+        resolveDeps(store),
+      ),
+    ).toMatchObject({
+      changed: false,
+      agentJudgmentKept: recorded.id,
+      agentJudgmentKeptReason: 'confirmed',
+    });
   });
 
   it('prediction.the-verdict-cap-keeps-the-predicted-verdict', async () => {
@@ -682,6 +858,60 @@ describe('predictions: resolving', () => {
       resolveDeps(store),
     );
     expect(done.agrees).toBe(true);
+  });
+
+  it('prediction.the-first-item-of-a-domain-resolves-with-the-callers-verdicts', async () => {
+    const store = createMemoryStore({ now: () => NOW });
+    const deps = { store, grant: GRANT, now: NOW, keep: { scope: SCOPE } };
+    const item = { summary: 'Contract without a liability cap', domain: 'legal' };
+    const first = await judge(item, deps, { verdicts: ['Sign', 'escalate'] });
+    expect(first.why).toBe('no-precedents');
+    const p = await getPrediction(store, GRANT, first.predictionId!);
+    expect(p.verdicts).toEqual(['sign', 'escalate']);
+    const r = await resolvePrediction(
+      p.id,
+      { verdict: 'escalate', by: 'ada', reason: 'No cap on liability.' },
+      resolveDeps(store),
+    );
+    expect(r.judgment?.memory.judgment).toMatchObject({
+      verdict: 'escalate',
+      verdicts: ['sign', 'escalate'],
+    });
+    // A bad set is refused, not turned into an answer that could not be kept.
+    for (const verdicts of [['escalate'], ['sign', 'not a label!'], []]) {
+      await expect(judge(item, deps, { verdicts })).rejects.toBeInstanceOf(JudgmentInputError);
+    }
+  });
+
+  it('prediction.a-predicted-verdict-outside-the-callers-set-can-still-be-agreed-with', async () => {
+    const { store, deps, item } = await setup();
+    const r = await judge(item, deps, { verdicts: ['publish', 'hold'] });
+    expect(r.prediction?.verdict).toBe('rejected');
+    const p = await getPrediction(store, GRANT, r.predictionId!);
+    // The precedents' other verdict, approved, is not one the caller offers.
+    expect(p.verdicts).toEqual(['publish', 'hold', 'rejected']);
+  });
+
+  it('prediction.a-full-set-of-the-callers-verdicts-keeps-every-one-and-the-predicted', async () => {
+    const { store, deps, item } = await setup();
+    const full = Array.from({ length: 12 }, (_, i) => `label-${String(i).padStart(2, '0')}`);
+    const kept = async () => {
+      const r = await judge(item, deps, { verdicts: full });
+      const p = await getPrediction(store, GRANT, r.predictionId!);
+      expect(p.verdicts).toEqual([...full, 'rejected']);
+      return p.id;
+    };
+    const [agreed, last] = [await kept(), await kept()];
+    expect(
+      await resolvePrediction(agreed, { verdict: 'rejected', by: 'ada' }, resolveDeps(store)),
+    ).toMatchObject({ agrees: true, notRecorded: 'agreed' });
+    // The judgment holds the caller's own twelve, which is as many as one can.
+    const r = await resolvePrediction(
+      last,
+      { verdict: 'label-11', by: 'ada', reason: 'The last label fits.' },
+      resolveDeps(store),
+    );
+    expect(r.judgment?.memory.judgment).toMatchObject({ verdict: 'label-11', verdicts: full });
   });
 
   it('prediction.by-is-scrubbed-on-the-item-and-on-confirm', async () => {
@@ -844,6 +1074,229 @@ describe('predictions: forget wins', () => {
     expect(words(p)).not.toMatch(/Parody|vitamin/);
     expect(p.resolution).toMatchObject({ verdict: 'approved', agrees: false, criteria: [] });
     expect(p.resolution?.reason).toBeUndefined();
+  });
+
+  /** Every way a precedent ends, for the two tests of a judging call that is still running. */
+  const ends: [string, (store: MemoryStore, m: Memory) => Promise<unknown>][] = [
+    ['withdrawn', (store, m) => withdrawJudgment(store, GRANT, m, 'grace', NOW)],
+    ['purged', (store, m) => purgeJudgment(store, GRANT, m, 'grace', NOW)],
+    ['forgotten', (store, m) => forgetMemory({ store, now: NOW }, GRANT, m.id)],
+  ];
+
+  it.each(ends)(
+    'prediction.a-precedent-%s-while-judging-waits-for-the-model-leaves-no-text',
+    async (_how, end) => {
+      const { store, deps, precedents, item } = await setup();
+      const r = await judge(item, {
+        ...deps,
+        decide: {
+          async judge(req) {
+            await end(store, precedents[0]!);
+            return deps.decide.judge(req);
+          },
+        },
+      });
+      // The answer stands; only the record of it is refused.
+      expect(r).toMatchObject({ status: 'suggested', kept: false, notKept: 'write-failed' });
+      expect(r.predictionId).toBeUndefined();
+      expect(words((await store.listPredictions!(GRANT))[0] ?? null)).not.toMatch(/vitamin/);
+    },
+  );
+
+  it.each(ends)(
+    'prediction.a-prediction-kept-while-its-precedent-is-being-%s-leaves-no-text',
+    async (_how, end) => {
+      const { store, deps, precedents, item } = await setup();
+      // Judging keeps its answer after the predictions were purged, before the judgment changes.
+      let kept: string | undefined;
+      const purge = store.purgePredictionsCiting!.bind(store);
+      const slow: MemoryStore = {
+        ...store,
+        async purgePredictionsCiting(...args) {
+          const r = await purge(...args);
+          kept ??= (await judge(item, deps)).predictionId;
+          return r;
+        },
+      };
+      await end(slow, precedents[0]!);
+      expect(kept).toBeDefined();
+      expect(words(await getPrediction(store, GRANT, kept!))).not.toMatch(/vitamin/);
+    },
+  );
+
+  it.each(ends)(
+    'prediction.a-precedent-%s-while-another-call-forgets-it-leaves-no-text',
+    async (_how, end) => {
+      const { store, deps, precedents, item } = await setup();
+      const purge = store.purgePredictionsCiting!.bind(store);
+      const write = store.upsertManyIfUnchanged!.bind(store);
+      // A forget that has purged the predictions once, and then waits.
+      let go = (): void => undefined;
+      const released = new Promise<void>((resolve) => (go = resolve));
+      let forgets = 0;
+      let forget: Promise<unknown> = Promise.resolve();
+      const purgedOnce = new Promise<void>((resolve) => {
+        const waiting: MemoryStore = {
+          ...store,
+          async purgePredictionsCiting(...args) {
+            const r = await purge(...args);
+            if (++forgets === 1) {
+              resolve();
+              await released;
+            }
+            return r;
+          },
+        };
+        forget = forgetMemory({ store: waiting, now: NOW }, GRANT, precedents[0]!.id);
+      });
+      await purgedOnce;
+      // This call purges, judging keeps an answer, and this call's write lands. The forget then
+      // finds the judgment withdrawn already, and deletes it before this call looks at it again.
+      let kept: string | undefined;
+      const first: MemoryStore = {
+        ...store,
+        async purgePredictionsCiting(...args) {
+          const r = await purge(...args);
+          kept ??= (await judge(item, deps)).predictionId;
+          return r;
+        },
+        async upsertManyIfUnchanged(...args) {
+          const r = await write(...args);
+          go();
+          await forget;
+          return r;
+        },
+      };
+      await end(first, precedents[0]!);
+      expect(await store.get(GRANT, precedents[0]!.id)).toBeNull();
+      expect(kept).toBeDefined();
+      expect(words(await getPrediction(store, GRANT, kept!))).not.toMatch(/vitamin/);
+    },
+  );
+
+  it.each(ends)(
+    'prediction.the-same-call-finishes-a-purge-that-failed-once-the-judgment-was-%s',
+    async (_how, end) => {
+      const { store, deps, precedents, item } = await setup();
+      // Judging keeps an answer after the first purge, and the second purge cannot reach it.
+      const purge = store.purgePredictionsCiting!.bind(store);
+      let calls = 0;
+      let kept = '';
+      const failing: MemoryStore = {
+        ...store,
+        async purgePredictionsCiting(...args) {
+          calls++;
+          if (calls === 2) return { purged: [], leftover: [kept] };
+          const r = await purge(...args);
+          if (calls === 1) kept = (await judge(item, deps)).predictionId!;
+          return r;
+        },
+      };
+      const failure = await end(failing, precedents[0]!).catch((e: unknown) => e);
+      expect(failure).toEqual(new PredictionPurgeError([kept]));
+      expect(words(await getPrediction(store, GRANT, kept))).toMatch(/vitamin/);
+
+      const left = await store.get(GRANT, precedents[0]!.id);
+      expect(left?.judgment?.withdrawn).toBeDefined();
+      await end(failing, left!);
+      expect(words(await getPrediction(store, GRANT, kept))).not.toMatch(/vitamin/);
+      await expect(
+        resolvePrediction(kept, { verdict: 'approved', by: 'ada' }, resolveDeps(store)),
+      ).rejects.toMatchObject({ kind: 'purged' });
+    },
+  );
+
+  describe('a judgment the caller reads but may not change', () => {
+    const other: Scope = { orgId: 'local', customerId: 'other', agentId: 'cursor' };
+    const otherGrant = localGrant({ ...other, projectIds: [null] });
+    /** An agent that keeps its memories in its own Star: it reads the person's Planet. */
+    const reader = localGrant(
+      { ...SCOPE, agentId: 'cursor', projectIds: [null] },
+      { home: 'star' },
+    );
+    /** The three calls, as `grant`. A forget refuses by forgetting nothing. */
+    const calls = {
+      withdraw: (store: MemoryStore, m: Memory, grant = reader) =>
+        withdrawJudgment(store, grant, m, 'mallory', NOW),
+      purge: (store: MemoryStore, m: Memory, grant = reader) =>
+        purgeJudgment(store, grant, m, 'mallory', NOW),
+      forget: (store: MemoryStore, m: Memory, grant = reader) =>
+        forgetMemory({ store, now: NOW }, grant, m.id),
+    };
+    /** A judgment as `state`, with a prediction of the person's and one of a stranger's citing it. */
+    async function cited(state: 'current' | 'withdrawn' | 'purged') {
+      const { store, precedents } = await setup();
+      const { id } = precedents[0]!;
+      if (state === 'withdrawn') await withdrawJudgment(store, GRANT, precedents[0]!, 'grace', NOW);
+      if (state === 'purged') await purgeJudgment(store, GRANT, precedents[0]!, 'grace', NOW);
+      const keep = { item: { summary: 'their zanzibar item' }, domain: 'content' };
+      await store.putPrediction!(
+        GRANT,
+        makePrediction({ id: 'mine', scope: SCOPE, precedentIds: [id], ...keep }),
+      );
+      await store.putPrediction!(
+        otherGrant,
+        makePrediction({ id: 'theirs', scope: other, precedentIds: [id], ...keep }),
+      );
+      return { store, m: (await store.get(GRANT, id))! };
+    }
+    async function untouched(store: MemoryStore) {
+      const input = { verdict: 'approved', by: 'ada' };
+      for (const [id, grant, scope] of [
+        ['mine', GRANT, SCOPE],
+        ['theirs', otherGrant, other],
+      ] as const) {
+        expect(words(await store.getPrediction!(grant, id)), id).toMatch(/zanzibar/);
+        const r = await resolvePrediction(id, input, { ...resolveDeps(store), grant, scope });
+        expect(r.changed, id).toBe(true);
+      }
+    }
+
+    for (const state of ['current', 'withdrawn', 'purged'] as const) {
+      it.each(Object.keys(calls) as (keyof typeof calls)[])(
+        `prediction.a-refused-%s-of-a-${state}-judgment-purges-nothing`,
+        async (how) => {
+          const { store, m } = await cited(state);
+          const before = JSON.stringify(m);
+          expect(await store.get(reader, m.id)).not.toBeNull();
+          if (how === 'forget') {
+            expect(await calls.forget(store, m)).toMatchObject({ forgotten: null });
+          } else {
+            await expect(calls[how](store, m)).rejects.toBeInstanceOf(GrantError);
+          }
+          expect(JSON.stringify(await store.get(GRANT, m.id))).toBe(before);
+          await untouched(store);
+        },
+      );
+    }
+
+    it('prediction.a-refused-confirm-leaves-an-agent-judgment-unconfirmed', async () => {
+      const { store } = await setup();
+      const input = { subject: 'Post', verdict: 'rejected', reason: 'No source.', by: 'ada' };
+      const { memory } = await recordJudgment(
+        { ...input, domain: 'content' },
+        { store, grant: GRANT, scope: SCOPE, now: NOW, via: 'mcp' },
+      );
+      await expect(confirmJudgment(store, reader, memory, 'mallory', NOW)).rejects.toBeInstanceOf(
+        GrantError,
+      );
+      expect((await store.get(GRANT, memory.id))?.judgment?.confirmed).toBeUndefined();
+    });
+
+    it.each(['withdraw', 'purge'] as const)(
+      'prediction.a-%s-goes-by-the-stored-judgment-not-the-copy-passed-in',
+      async (how) => {
+        const { store, m } = await cited('current');
+        // Each copy names its caller's own node. One of them reads the row, one does not see it.
+        const star = { level: 'agent', orgId: 'local', agentId: 'cursor' } as const;
+        await expect(
+          calls[how](store, { ...m, ...addressed(star, { agentId: 'cursor' }) }),
+        ).rejects.toBeInstanceOf(GrantError);
+        const theirs = { ...m, ...addressed(planetOf(other), { agentId: 'cursor' }) };
+        expect(await calls[how](store, theirs, otherGrant)).toBe(false);
+        await untouched(store);
+      },
+    );
   });
 
   it('prediction.forgetting-a-precedent-or-the-item-leaves-no-text', async () => {
