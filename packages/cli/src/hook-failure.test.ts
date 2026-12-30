@@ -39,7 +39,7 @@ interface Sandbox {
 
 /** A throwaway home whose store holds one memory (pinned: SessionStart injects it). */
 async function sandbox(pinned = true): Promise<Sandbox> {
-  const root = tmpdir('oort-hook-failure-');
+  const root = tmpdir('oort-hookerr-');
   const home = path.join(root, 'home');
   const oortHome = path.join(home, '.oort');
   const cwd = path.join(root, 'work');

@@ -278,7 +278,7 @@ function team(e: ReturnType<typeof cloudEnv>) {
 /** The built bin in a throwaway HOME: install and connect need it to be the real bin. */
 const BIN = path.join(import.meta.dirname, '..', 'dist', 'main.js');
 function binEnv() {
-  const root = tmpdir('oort-contract-');
+  const root = tmpdir('oort-json-');
   const home = path.join(root, 'home');
   const cwd = path.join(root, 'work');
   fs.mkdirSync(home);
@@ -313,7 +313,7 @@ function binEnv() {
 
 /** Local models from the tiny fixtures, downloaded through an injected fetch. */
 function modelsEnv() {
-  const home = tmpdir('oort-contract-models-');
+  const home = tmpdir('oort-models-');
   const oortHome = path.join(home, '.oort');
   const cwd = path.join(home, 'work');
   fs.mkdirSync(cwd);
