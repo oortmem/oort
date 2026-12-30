@@ -362,7 +362,7 @@ to stdout (see `docs/export-format.md`).
 | `0` | Success, including a declined confirmation. |
 | `1` | Unexpected error. Only the message is printed; add `--debug` for the stack. |
 | `2` | Refusal or usage problem, such as a bad flag, missing keys, a file Oort will not edit, or a confirmation that cannot be asked (see below). |
-| `3` | Partial success: `oort import claude-code` imported what it could, but some sessions stopped at a failed observation, or `oort forget --everywhere` forgot the memory but did not reach every Constellation holding a copy. Run it again to retry them. `oort forget` exits 3 when a later memory still holds a value of the forgotten one and was not rewritten: it names each one (see [Memories that restated it](#memories-that-restated-it)). |
+| `3` | Partial success: `oort import claude-code` imported what it could, but some sessions stopped at a failed observation, or `oort forget --everywhere` forgot the memory but did not reach every Constellation holding a copy. Run it again to retry them. `oort forget` exits 3 when a later memory still holds a value of the forgotten one and was not rewritten, or a memory next to it keeps a date only its text stated: it names each one (see [Memories that restated it](#memories-that-restated-it)). |
 | `130` | `oort import claude-code` stopped by Ctrl-C (128 + SIGINT, as a shell reports it). What was imported stays; run it again to import the rest. |
 
 `oort doctor` exits 1 when one of its checks fails; warnings alone exit 0 (a
@@ -2999,13 +2999,36 @@ and the SDK's `forget`) also checks the later memories of the forgotten one's su
    A name that both memories list as an entity is the thing they are about, not a value, and may
    stay, unless the later memory lists a name of its own beside it ("changed from db-primary to
    db-replica": then `db-primary` is the old value). A kept rewrite gets a new vector, and loses
-   the earlier wordings a refine kept and the dates the writer read from the old text. It keeps
-   its validity dates: they say when it became true, not what the forgotten memory said.
+   the earlier wordings a refine kept and the dates the writer read from the old text. Its event
+   dates (the dates its text says things happened, which recall uses for time questions) are read
+   again from the new text, against the turn it was first written in, so a date only the old text
+   stated is removed; the day it was said stays. Its validity dates are kept when they did not
+   come from its text (such as the end a later fact gave it). A start or end its text set ("since
+   2026-10-01", "until 2026-12-01") is read again from the new text in the same way; when the new
+   text sets none, the start is the time it was said and there is no end, or, when another memory
+   has replaced it, the start of that one. A plan that the new text still states stays current.
+
+   A forget never makes a memory current that was neither current nor planned. When the end that
+   goes is already past, the memory stays ended: from the time it was said if it had ended by then
+   ("the freeze ran from 2026-10-01 to 2026-10-08", said in November), else from the time of the
+   forget. A memory whose start goes while it is still ahead ends too, because nothing says any more
+   when it begins.
+
    A rewrite only reuses the memory's own words, but it can still change what they say (drop a
    "not", or join two parts the wrong way), so read the line `oort forget` prints for it.
 4. The chain is re-linked over the gap, and the rewrites land only if no other write changed those
    memories meanwhile. One command rewrites at most 64 later memories; any later still that holds
    a value is named.
+5. The memories next to a rewritten one, and next to the forgotten one, lose the dates they took
+   from it, and keep their text. A start or end that their own text states stays, unless the memory
+   would then become current, or what replaced it now starts before that end. One that corrected it
+   and took its start or end gets the new one, but no end from before a start of its own. One that
+   ended where it started now ends where it was said, or at the end its own text states when that is
+   earlier, so a recall as of a day in between finds the earlier memory. One that was to end at a
+   start still ahead now ends where the next memory in the chain starts, whether that has passed or
+   is still ahead. With no next one, a current memory stays current, and one that was itself still
+   to begin does so on its own day. One that kept changing meanwhile, or that this agent may not
+   change, keeps its date and is named like a memory that was not rewritten.
 
 A later memory is one written after the forgotten one. A turn saved late can have put it in front
 in the chain, as history; it is checked in the same way.
@@ -3047,7 +3070,8 @@ A later memory that holds a forgotten value and was not rewritten is left as it 
 reason, and the command exits 3. The reasons: no memory writer is set up; the writer failed; the
 rewrite added words or kept a value, so it was not used; the writer left it as it was; it changed
 while the command ran; it belongs to another agent; or it lies past the first 64 later memories of
-the chain.
+the chain. A memory that restates nothing but keeps a date that came from the forgotten one is
+named in the same way, when it changed meanwhile or belongs to another agent.
 
 ```
 $ oort forget 1b2c3d4e --yes

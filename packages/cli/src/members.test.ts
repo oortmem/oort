@@ -553,7 +553,7 @@ describe('oort mcp in cloud mode: forget and shared copies (CON-67)', () => {
       stillShared: ['oort-core', 'design'],
       rewritten: [later],
       notRewritten: [next],
-      note: `Still shared to oort-core, design. To withdraw those copies, the person runs: oort forget ${ID} --everywhere Later memories that restate it were left as they were (${next}). Tell the person; they can check each with \`oort inspect <id>\` or forget it too.`,
+      note: `Still shared to oort-core, design. To withdraw those copies, the person runs: oort forget ${ID} --everywhere Memories that restate it, or keep a date that came from it, were left as they were (${next}). Tell the person; they can check each with \`oort inspect <id>\` or forget it too.`,
     });
     await w.close();
   });
@@ -567,14 +567,14 @@ describe('oort mcp in cloud mode: forget and shared copies (CON-67)', () => {
     expect(await backend.forget({ id: other })).toEqual({
       forgotten: other,
       notRewritten: [next],
-      note: `Later memories that restate it were left as they were (${next}, and 1 more). Tell the person; they can check each with \`oort inspect <id>\` or forget it too.`,
+      note: `Memories that restate it, or keep a date that came from it, were left as they were (${next}, and 1 more). Tell the person; they can check each with \`oort inspect <id>\` or forget it too.`,
     });
     e.cloud.memories.set(other, fakeMemory({ id: other, text: 'Private.' }));
     e.cloud.forgetAnswer = { notRewritten: ['\u0007'] };
     expect(await backend.forget({ id: other })).toEqual({
       forgotten: other,
       // No usable id: no command to suggest.
-      note: 'Later memories that restate it were left as they were (1 without a usable id). Tell the person.',
+      note: 'Memories that restate it, or keep a date that came from it, were left as they were (1 without a usable id). Tell the person.',
     });
     await w.close();
   });

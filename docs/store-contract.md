@@ -348,7 +348,15 @@ most nine entries. Core's `checkOccurrences` checks a value as a store must on w
 refuses a write whose `occurred` fails it. The write path never sends one that would: what Oort
 reads from text keeps only times a store accepts (a year from 0 to 9999, so "5012 BC" adds
 nothing), and `observe` and `oort import` store a memory without event time rather than fail when
-the reading does not hold. An `occurred` a caller sets itself is checked strictly.
+the reading does not hold. An `occurred` a caller sets itself is checked strictly. When
+`forgetMemory` rewrites a later memory that restated a forgotten one, it reads the new text's dates
+again (`rewrittenOccurred`, against the turn the memory was written in, recovered from its
+recorded `said-at` and its `mention`) and sends the new `occurred`, and the validity bounds the new
+text sets in place of those the old text set (`rewrittenValidity`), in the same guarded write as
+the text, so a store that replaces a memory's occurrences on every write keeps no date that only
+the forgotten text stated. The memories next to it that took such a date (a correction's copied
+start or end, the end of the memory before) are then written with a new one, one guarded write
+each.
 
 A store that sets `occurrences: true` keeps `occurred` as written and has
 `occurredIn(grant, { from, to }, k, opts?)`: the memories in the grant with an occurrence that
@@ -362,7 +370,8 @@ A store without it still works: recall ranks the memories the lexical and dense 
 the `occurred` they come back with, or, without one, by their `validFrom` as the day they were said.
 `occurrenceConformance(name, make)` in `@oortmem/core/store-conformance` proves a store: the
 round trip and rewrite, the check on write, overlap with its bounds, a long occurrence found from
-its far end, the order and `k`, the grant and a spatial filter, and forget and cold memories.
+its far end, the order and `k`, the grant and a spatial filter, forget and cold memories, and the
+event dates of a memory a forget rewrites.
 
 ## Judging predictions
 
@@ -729,6 +738,12 @@ superseded and expired memories leaving the entity index, the same-node and no-`
 grant filtering of `linksOf`, and `neighbours`: its kinds and weights, hubs, the grant, node and
 `hive` rules, blocks, ended memories, the place filter, the budget, the caps, and that rows outside
 a reader's grant change nothing for that reader.
+
+A store with `upsertManyIfUnchanged` can also run `forgetDatesConformance(name, make, options)`: a
+whole forget over fixed cases and random chains of dated memories, after which no day that only the
+forgotten text stated may be left. `options.chains` is the number of chains (600 when not set).
+`options.raw(store)` returns all your store keeps as text, with its times as ISO dates, so that a
+date in a table of its own is found too.
 
 `@oortmem/core/store-conformance` exports `storeConformance(name, make)`. It runs the contract
 tests and the isolation suite:

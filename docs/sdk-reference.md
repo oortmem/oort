@@ -747,9 +747,10 @@ export interface ForgetResult {
    */
   rewritten?: string[];
   /**
-   * Later memories that restate it and were left as they were (see `ForgetOutcome` for why, such
-   * as no memory writer or a rewrite that added words; Oort Cloud adds a usage cap, an unpaid plan
-   * and a Constellation's time budget). Absent as `rewritten`.
+   * Memories left as they were: later ones that restate it, and any next to one of those or to it
+   * that keep a date that came from it (see `ForgetOutcome` for why, such as no memory writer or a
+   * rewrite that added words; Oort Cloud adds a usage cap, an unpaid plan and a Constellation's
+   * time budget). Absent as `rewritten`.
    */
   notRewritten?: string[];
   /**
