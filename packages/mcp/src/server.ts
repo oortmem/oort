@@ -97,7 +97,7 @@ export interface MemoryBackend {
     stillShared?: string[];
     /** Later memories that restated it, rewritten to their current fact (CON-144). */
     rewritten?: string[];
-    /** Later memories that restate it, left as they were; `note` says what to do. */
+    /** Those that restate it or keep a date from it, left as they were; `note` says what to do. */
     notRewritten?: string[];
     note?: string;
   }>;

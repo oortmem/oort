@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { checkWriterDate, factInterval, rangeWordsOut, temporalIntent } from './temporal.js';
+import {
+  carriedEnd,
+  carriedInterval,
+  checkWriterDate,
+  factInterval,
+  intervalDecision,
+  rangeWordsOut,
+  temporalIntent,
+} from './temporal.js';
 
 // A Wednesday.
 const AT = new Date('2026-11-04T10:00:00.000Z');
@@ -72,11 +80,32 @@ describe('factInterval', () => {
     ).toEqual({ text: 'On 2026-11-03 we moved to pnpm.' });
   });
 
-  it('temporal.an-end-before-the-start-is-ignored', () => {
-    expect(
-      factInterval('Since 2026-12-01 we use bun until 2026-11-20.', AT).validTo,
-    ).toBeUndefined();
+  it('temporal.an-end-before-the-start-sets-neither', () => {
+    expect(factInterval('Since 2026-12-01 we use bun until 2026-11-20.', AT)).toEqual({});
   });
+});
+
+describe('an end carried over to a later text', () => {
+  const END = '2026-11-21T00:00:00.000Z';
+  const LATER = '2026-12-01T00:00:00.000Z';
+
+  it.each([
+    ['states nothing', {}, END],
+    ['starts before it', { validFrom: '2026-11-20T00:00:00.000Z' }, END],
+    ['starts then', { validFrom: END }, null],
+    ['starts later', { validFrom: LATER }, null],
+    ['has an end of its own', { validFrom: LATER, validTo: '2026-12-11T00:00:00.000Z' }, 'own'],
+  ])(
+    'temporal.an-end-is-kept-unless-the-new-text-starts-then-or-later: %s',
+    (_how, stated, end) => {
+      const kept = end === 'own' ? '2026-12-11T00:00:00.000Z' : end;
+      expect(carriedEnd(stated, END)).toBe(kept);
+      // What the writes recorded says the same as what they stored.
+      const decisions = [{ validTo: END }, stated].flatMap(intervalDecision);
+      expect(carriedInterval(decisions).validTo ?? null).toBe(kept);
+      expect(carriedEnd(stated, null)).toBe(end === 'own' ? kept : null);
+    },
+  );
 });
 
 describe('checkWriterDate', () => {

@@ -1,4 +1,4 @@
-import { factInterval, type MemoryType } from '@oortmem/core';
+import { answerToApply, factInterval, type MemoryType } from '@oortmem/core';
 import {
   ACTIONS,
   AT,
@@ -24,20 +24,19 @@ export interface Applied {
 }
 
 /**
- * The answer that takes effect: the most probable one that is not NOOP, else the fact is new
- * (`bestOf` and `noopMeansNew` in core's observe.ts). A rewrite takes on the end date the fact
- * states, so "ran on Node 20 until April" ends the memory. Tests run `observe` against this.
+ * The answer that takes effect: the one core applies (`answerToApply`), else the fact is new
+ * (`noopMeansNew` in core's observe.ts). A rewrite takes on the end date the fact states, so "ran
+ * on Node 20 until April" ends the memory. Tests run `observe` against this.
  */
 export function applied(answers: readonly (readonly [Action, number])[], fact: string): Applied {
-  let best = -1;
-  answers.forEach(([action, p], i) => {
-    if (action !== 'NOOP' && (best === -1 || p > (answers[best] as [Action, number])[1])) best = i;
-  });
-  const action = best === -1 ? 'ADD' : (answers[best] as [Action, number])[0];
+  const best = answerToApply(
+    answers.map(([action, probability], memory) => ({ action, probability, memory })),
+  );
+  const action = best?.action ?? 'ADD';
   const effect = EFFECT[action];
   if (effect === 'add') return { action: 'ADD', memory: -1, effect };
   const ends = effect === 'rewrite' && endsBefore(fact, AT);
-  return { action, memory: best, effect: ends ? 'end' : effect };
+  return { action, memory: best?.memory ?? -1, effect: ends ? 'end' : effect };
 }
 
 function endsBefore(fact: string, at: string): boolean {
