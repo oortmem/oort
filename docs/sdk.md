@@ -157,9 +157,13 @@ question about a state then, "which port did we use on 2 April", picks as-of),
 **`forget` locally** also rewrites the later memories of the forgotten one's supersede chain that
 restate one of its values ("changed from 3000 to 8080"), before it returns: the memory writer gets
 each such memory alone, never the forgotten one, and states its current fact; a rewrite that adds
-a word or keeps a value is not used. `rewritten` lists the ones rewritten. Any left as they were
-(no writer, a failed or rejected rewrite, a concurrent change) are listed in `notRewritten`; check
-or forget them too. See [Memories that restated it](cli.md#memories-that-restated-it). In Oort
+a word or keeps a value is not used. A rewritten memory's event dates (`occurred`), and any validity
+bound its text set, are read again from its new text, so a date only the forgotten text stated is
+removed, also from the memories next to it that took it. A memory that was not current does not
+become current. `rewritten` lists the ones rewritten. Any left as they were (no writer, a failed or
+rejected rewrite, a concurrent change) are listed in `notRewritten`, and so is a memory that keeps
+such a date because it changed meanwhile or the handle may not change it; check or forget them
+too. See [Memories that restated it](cli.md#memories-that-restated-it). In Oort
 Cloud the cloud rewrites them, and the result carries the same `rewritten` and `notRewritten`
 (with `everywhere` too); Oort Cloud can also leave one as it was because the account is at a usage
 cap, the plan does not allow model calls now, or a Constellation's rewrite did not finish in time.
@@ -197,7 +201,11 @@ unknown one.
 reconcile) and can take seconds: call it after answering, or await it before a serverless
 function returns. `remember` frames each fact as the user's statement, as the MCP tool does.
 `turnRef` is deduplicated by Oort Cloud only (it answers `duplicate: true`); locally a retry may
-write twice.
+write twice. With Drex, `warnings` holds `decide-model-changed` while Nace.AI answers with another
+model than the one Oort measured its cut-off on. The turn is saved all the same
+([Who decides](cli.md#who-decides-jev-or-drex)). `oort doctor` shows it only when the home config
+chooses Drex, so a program that chooses it with `keys.nace` should log this warning. It comes with
+every save while that lasts: log each `code` once, not on every save.
 
 **Abort.** An aborted `signal` stops the SDK waiting and rejects with the signal's reason. Work
 already sent (cloud) or started (local) may still land; in cloud mode, retry with the same
@@ -1209,9 +1217,10 @@ const history = await oort.recall(question, { mode: 'history' });
 for (const m of history.memories) console.log(m.validFrom, m.validTo, m.text);
 ```
 
-- **Two times.** Each memory has a valid time, `validFrom` to `validTo`: when the fact held in the
-  world. It also has a transaction time, from `recordedAt`: when Oort believed it. A recall reads
-  one slice of them.
+- **Two times.** Each memory has a valid time, `validFrom` to `validTo`: when the fact holds in the
+  world, or, for a plan with a start and an end that lie ahead ("on vacation from December 20 until
+  January 5"), from when it was said until it is over. It also has a transaction time, from
+  `recordedAt`: when Oort believed it. A recall reads one slice of them.
 - **Two ways a fact ends.** When the situation changes, the old fact is **superseded**: it gets
   `validTo`, its `status` becomes `superseded`, and it still answers questions about the past.
   When a fact was wrong from the start, it is **corrected**: its `status` becomes `corrected`, and

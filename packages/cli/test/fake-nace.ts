@@ -19,14 +19,18 @@ export type Reply = (
 ) => Response | Promise<Response>;
 
 /**
- * Answers as Nace.AI documents them. `choose` picks a choice's label, and `shouldStore` is how sure
- * it is that a turn is worth keeping.
+ * Answers as Nace.AI documents them. `choose` picks a choice's label, `shouldStore` is how sure it
+ * is that a turn is worth keeping, and `model` is the one it says answered (null: it says none).
  */
 export const answering =
-  (choose: (id: string, labels: string[]) => string, shouldStore = 0.95): Reply =>
+  (
+    choose: (id: string, labels: string[]) => string,
+    shouldStore = 0.95,
+    model: string | null = 'drex-max-v2.5',
+  ): Reply =>
   (questions) =>
     Response.json({
-      model: 'drex-max-v2.5',
+      ...(model !== null && { model }),
       answers: Object.fromEntries(
         Object.entries(questions).map(([id, q]) => {
           if (q.type === 'noul') {
@@ -60,7 +64,7 @@ export const embedder: Embedder = {
 };
 
 /** Writes the fact it was told, so what is stored can be read back. */
-const writer: MemoryWriter = {
+export const writer: MemoryWriter = {
   async write(obs) {
     const text = obs.assistantText.replace(/^Noted: /, '');
     return { text, stub: text.slice(0, 20), entities: [], type: 'semantic' };
@@ -94,10 +98,10 @@ export function machine() {
     const w = await wire(dir, { ...opts, keychain: async () => undefined, fetch: naceOnly });
     return Object.assign(w, { embed: embedder, write: writer });
   };
-  const run = async (args: string[]) => {
+  const run = async (args: string[], env: Record<string, string> = { NACE_API_KEY: KEY }) => {
     const io = fakeIo({
       cwd,
-      env: { HOME: root, OORT_HOME: oortHome, OORT_NO_KEYCHAIN: '1', NACE_API_KEY: KEY },
+      env: { HOME: root, OORT_HOME: oortHome, OORT_NO_KEYCHAIN: '1', ...env },
     });
     const code = await runCli(args, io, wired);
     return { code, stdout: io.stdout, stderr: io.stderr, io };

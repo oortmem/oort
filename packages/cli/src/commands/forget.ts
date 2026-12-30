@@ -50,7 +50,10 @@ interface ForgetData {
    * CON-161). Absent from an Oort Cloud from before CON-156.
    */
   rewritten?: string[];
-  /** Later memories that restate it and were left as they were. Absent as `rewritten`. */
+  /**
+   * Memories that restate it, or keep a date that came from it, left as they were. Absent as
+   * `rewritten`.
+   */
   notRewritten?: string[];
   /**
    * Oort Cloud: how many more it left as they were, named with something that is not a memory id
@@ -81,6 +84,17 @@ function why(reason: string | undefined): string {
   return reason === undefined
     ? 'Oort Cloud left it as it was'
     : `Oort Cloud left it as it was (reason: ${shown(clip(reason, 40))})`;
+}
+
+/**
+ * What a memory left as it was may still hold. Core gives these two reasons also for one that
+ * restates nothing, but keeps a date it took from the forgotten one.
+ */
+function mayHold(reason: string | undefined): string {
+  if (reason === 'chain-too-long') return 'is a later memory of its chain and may restate it';
+  return reason === 'changed' || reason === 'not-writable'
+    ? 'may still restate it, or keep a date that came from it'
+    : 'may still restate it';
 }
 
 /** What a forget did to the later memories that restated it: local (CON-144) or Oort Cloud's. */
@@ -117,11 +131,7 @@ function reportLeft(
 ): boolean {
   const flag = opts.everywhere === true ? ' --everywhere' : '';
   for (const m of r.notRewritten) {
-    const what =
-      m.reason === 'chain-too-long'
-        ? 'is a later memory of its chain and may restate it'
-        : 'may still restate it';
-    const msg = `${short(m.id)} ${what}, because ${why(m.reason)}. Check it with \`oort inspect ${m.id}\`, or forget it too: \`oort forget ${m.id}${flag}\`.`;
+    const msg = `${short(m.id)} ${mayHold(m.reason)}, because ${why(m.reason)}. Check it with \`oort inspect ${m.id}\`, or forget it too: \`oort forget ${m.id}${flag}\`.`;
     ctx.io.out(`${msg}\n`);
     noteWarning(ctx, 'not-rewritten', msg);
   }

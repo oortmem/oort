@@ -416,7 +416,7 @@ fact was never right) and add. The call count does not change: one reconcile cal
 | The model's choice | What happens to the old memory | Outcome |
 | --- | --- | --- |
 | refine | Rewritten in place; its earlier text is kept in its decisions (`refine` / `previous-text`). | `updated` |
-| supersede | Closed at the new fact's start: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then. | `superseded` |
+| supersede | Closed at the new fact's start, or at its own end when that comes first: `validTo` and `endReason: superseded`. A fact that starts later ("starting next week") leaves the old one current until then; a plan that is moved before it has begun is replaced at once. | `superseded` |
 | correct | Retracted: `expiredAt` (now) and `endReason: corrected`. The correction takes its valid interval. | `corrected` |
 
 A turn can still arrive late (an import, a save tried again, a queued drain). A memory keeps the
@@ -460,6 +460,13 @@ Dates are resolved in code, never by the writer model. "Until Friday", "starting
 own time (see [Time](cli.md#time-recall-modes) for each cue). When the turn says "yesterday" and
 the writer's day is one or two off, it is fixed; a date the user stated is never rewritten. Both
 are logged as `temporal` / `writer-date`.
+
+A new fact that states both a start that lies ahead and an end ("I am on vacation from December 20
+until January 5") is current from when it is said, so a question about it is answered before then.
+Its `validFrom` is the turn's time, its end stays, and the start it states is kept in its text and
+in its decisions (`temporal` / `interval`). A fact that states only a start ("starting 1 April")
+waits for it, and so does one that supersedes another. A refine never moves the start of a current
+memory to a later day, and a correction only to one that has passed.
 
 A refine rewrites the memory in place, records the refining turn, and appends only that turn's own
 decisions. A cold memory that is refined moves back to warm.

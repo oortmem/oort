@@ -803,10 +803,10 @@ function refuseJudgment(m: Memory): void {
 const leftAsTheyWere = (ids: readonly string[], unnamed = 0): string => {
   // With no usable id there is no command to give.
   if (ids.length === 0) {
-    return `Later memories that restate it were left as they were (${unnamed} without a usable id). Tell the person.`;
+    return `Memories that restate it, or keep a date that came from it, were left as they were (${unnamed} without a usable id). Tell the person.`;
   }
   const which = unnamed === 0 ? ids.join(', ') : `${ids.join(', ')}, and ${unnamed} more`;
-  return `Later memories that restate it were left as they were (${which}). Tell the person; they can check each with \`oort inspect <id>\` or forget it too.`;
+  return `Memories that restate it, or keep a date that came from it, were left as they were (${which}). Tell the person; they can check each with \`oort inspect <id>\` or forget it too.`;
 };
 
 /**

@@ -47,6 +47,7 @@ import {
   type RoleRoute,
   type RouteSummary,
 } from './credentials.js';
+import { noteModel, type OtherModel } from './decide-model.js';
 import { diskEmbeddingCache } from './embed-cache-disk.js';
 import {
   EmbedderMismatchError,
@@ -438,6 +439,8 @@ export interface Engine {
   keyStore: boolean;
   routes: Record<AdapterRole, RouteSummary>;
   relayErrors: OortRelayError[];
+  /** Set while another model than the one asked for says whether a turn is worth keeping. */
+  otherModel?: OtherModel | undefined;
   warnings: WireWarning[];
   /** The cwd's project, resolved once (`resolveProject`). */
   project: ProjectResolution;
@@ -647,7 +650,11 @@ async function open(p: Prepared, opts: EngineOptions, env: Env): Promise<Engine>
       const { drexDecider, jevDecider } = await import('@oortmem/decide-jev');
       // By the route, never the config: it holds the key and the vendor that key belongs to.
       return route.decider === 'drex'
-        ? drexDecider({ apiKey: r.key, ...fetchOpt })
+        ? drexDecider({
+            apiKey: r.key,
+            onModel: (model) => void (out.otherModel = noteModel(config.home, model)),
+            ...fetchOpt,
+          })
         : jevDecider({
             apiKey: r.key,
             ...(r.relay !== undefined && {

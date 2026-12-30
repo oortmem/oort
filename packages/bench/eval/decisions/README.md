@@ -66,9 +66,10 @@ number of cores are dropped, and the report says so.
 ## What is scored
 
 The unit is one fact with the memories beside it, and the score is on what `observe` would do with
-the answers, not on each answer: of the answers that are not `NOOP`, the most probable one is
-applied. A rewrite also takes on an end date the fact states, so "CI ran on Node 20 until April
-2026" ends the memory it overwrites. Tests run `observe` itself against the scoring.
+the answers, not on each answer. One answer is applied: the most probable one that confirms,
+rewrites or ends a memory, when its probability is 0.8 or more, and otherwise the most probable one
+that is not `NOOP`. A rewrite also takes on an end date the fact states, so "CI ran on Node 20
+until April 2026" ends the memory it overwrites. Tests run `observe` itself against the scoring.
 
 | Check           | A row counts as wrong when                                                              | Rows |
 | --------------- | --------------------------------------------------------------------------------------- | ---- |
