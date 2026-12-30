@@ -527,6 +527,64 @@ describe('observe: another write right before each store call of a save (CON-231
   );
 });
 
+describe('observe: an older turn whose memory ends while it waits', () => {
+  it.each(cases(PATHS, STORES, [0]))(
+    'meanwhile.an-older-turn-goes-behind-a-memory-that-has-ended (%s, %s)',
+    async (path, kind) => {
+      const w = world(kind);
+      const { memoryId } = await w.save({ facts: 'auth on port 3000', at: day(5) });
+      // As a person does who says it is no longer true.
+      const end = async () => {
+        const m = (await w.get(memoryId!))!;
+        const at = new Date(Date.parse(m.updatedAt) + 500).toISOString();
+        const ended = { validTo: at, expiredAt: at, endReason: 'expired', updatedAt: at } as const;
+        await w.full.upsert(TG, { ...m, ...ended });
+      };
+      const older = { facts: 'auth on port 2000', at: day(0), action: 'SUPERSEDE' } as const;
+      const r = await w.save({ ...older, path, meanwhile: end });
+      // It was the value before that one. Decided about again, it would be about nothing any more,
+      // and be stored as current.
+      expect(await w.live()).toEqual([]);
+      expect(await w.get(r.memoryId!)).toMatchObject({
+        text: 'auth on port 2000',
+        validTo: day(5),
+        endReason: 'superseded',
+        supersededBy: memoryId,
+      });
+      await expectWhole(w, [path, kind]);
+    },
+  );
+});
+
+describe('observe: a fact that still waits, changed while a plan takes its place', () => {
+  it.each(cases(PATHS, STORES, [0]))(
+    'meanwhile.a-waiting-fact-that-changed-is-decided-about-again (%s, %s)',
+    async (path, kind) => {
+      const w = world(kind);
+      const waits = 'deploys starting 2026-12-01 need approval';
+      const { memoryId } = await w.save({ facts: waits, at: day(0) });
+      const ana = { facts: `${waits} from Ana`, at: day(3), action: 'REFINE' } as const;
+      const plan = 'deploys from 2026-12-10 until 2026-12-20 need approval';
+      const r = await w.save({
+        facts: plan,
+        at: day(5),
+        action: 'SUPERSEDE',
+        path,
+        each: [() => w.save(ana)],
+      });
+      expect(r.decisions).toContainEqual(
+        expect.objectContaining({ question: 'changed-meanwhile', answer: 'decided-again' }),
+      );
+      expect((await w.live()).map((t) => t.split(', not ')[0])).toEqual([plan]);
+      expect(await w.get(memoryId!)).toMatchObject({
+        endReason: 'superseded',
+        text: expect.stringContaining('from Ana'),
+      });
+      await expectWhole(w, [path, kind]);
+    },
+  );
+});
+
 describe('observe: what happens to the turn itself (CON-231)', () => {
   it.each(cases(ACTIONS, PATHS, STORES))(
     'meanwhile.the-turn-s-own-words-are-kept-even-when-they-repeat-it (%s, %s, %s)',

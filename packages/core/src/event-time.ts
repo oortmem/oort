@@ -49,22 +49,95 @@ const SCHEDULE_WEEKDAYS = 3;
 const cache: { key: string; out: chrono.ParsedResult[] }[] = [];
 const CACHE_SIZE = 4;
 
+/** chrono's tags on a time of day ("9:00 to 17:00"), and on a length of time ("5 minutes"). */
+const TIME_TAG = 'parser/ENTimeExpressionParser';
+const LENGTH_TAG = 'result/relativeDate';
+/** What joins the two halves of a range that one of chrono's parsers reads at once. */
+const JOINER = '\\s*(?:[-–~〜?]|\\b(?:to|until|through|till)\\b)\\s*';
+const FIRST_HALF = new RegExp(`^\\w+${JOINER}`, 'i');
+const JOINER_LEFT = new RegExp(`${JOINER}$`, 'i');
+/** A length of time that counts from now: "in 5 minutes", "2 weeks ago", "last month". */
+const FROM_NOW =
+  /^(?:in|within|for|last|past|this|next|\+|-)(?![a-z])|\b(?:ago|earlier|later|now|henceforth|forward|out)$/i;
+
+/**
+ * A refiner that runs before chrono's own, on what each of its parsers read. Where two readings
+ * share words chrono keeps the longer one, which can be made of the end of one date and the start
+ * of the next: in "2026-10-01 until 2026-12-01" it is "01 until 2026-12", one o'clock until 20:26,
+ * twelve hours west of UTC. So here a range of hours, or of days in a month ("5 to 20 December"),
+ * ends where another date begins, and one that begins inside another date keeps only its second
+ * half. So does one that runs backwards: "the price is 20 until 1 December".
+ *
+ * A length of time that does not count from now ("expires after 30 minutes", "7 days after it is
+ * sent") names no day, unless a date follows it ("two weeks after 2026-11-10"). "Lasts" is one
+ * too: chrono reads "last s", the last second.
+ */
+const writtenDatesFirst: chrono.Refiner = {
+  refine(context, results) {
+    // `tags()` builds a set on each call, so once per result.
+    const tagged = (tag: string) => new Set(results.filter((r) => r.tags().has(tag)));
+    const [times, lengths] = [tagged(TIME_TAG), tagged(LENGTH_TAG)];
+    const endOf = (r: chrono.ParsedResult) => r.index + r.text.length;
+    const dates = results.filter((r) => namesDay(r.start));
+    for (const r of dates) {
+      const half = FIRST_HALF.exec(r.text)?.[0].length;
+      if (half === undefined || r.end === undefined || r.end === null) continue;
+      const inside = dates.some((d) => d.index < r.index && r.index < endOf(d));
+      if (!inside && r.start.date() <= r.end.date()) continue;
+      r.index += half;
+      r.text = r.text.slice(half);
+      r.start = r.end;
+      delete r.end;
+    }
+    return results.filter((r) => {
+      if (lengths.has(r)) {
+        const isNext = (d: chrono.ParsedResult) =>
+          d.index > endOf(r) && context.text.slice(endOf(r), d.index).trim() === '';
+        return FROM_NOW.test(r.text) || dates.some(isNext);
+      }
+      const isRange = r.end !== undefined && r.end !== null;
+      const cut = dates.find((d) =>
+        times.has(r)
+          ? r.index < endOf(d) && d.index < endOf(r)
+          : isRange && r.index < d.index && d.index < endOf(r) && endOf(r) < endOf(d),
+      );
+      if (cut === undefined) return true;
+      r.text = r.text.slice(0, Math.max(0, cut.index - r.index)).replace(JOINER_LEFT, '');
+      delete r.end;
+      return /\d/.test(r.text);
+    });
+  },
+};
+let datesFirst: chrono.Chrono | undefined;
+
+/** Whether `c` says which day (or week, month, year) it is, not only a time of day. */
+export const namesDay = (c: chrono.ParsedComponents): boolean =>
+  c.isCertain('day') || c.isCertain('weekday') || c.isCertain('month') || c.isCertain('year');
+
 /**
  * chrono's parse, loading chrono only for a text with a date cue. The last few results
- * are kept, so the write path's two readers of one turn (validity bounds and event time) parse it
- * once.
+ * are kept, so a text read twice the same way is parsed once. `asBounds` reads it with
+ * `writtenDatesFirst`.
  */
 export function chronoParse(
   text: string,
   reference: chrono.ParsingReference,
-  option: chrono.ParsingOption,
+  asBounds = false,
 ): chrono.ParsedResult[] {
   if (!mayHaveDateCue(text)) return [];
   const instant = reference.instant instanceof Date ? reference.instant.getTime() : '';
-  const key = `${instant}|${String(reference.timezone)}|${option.forwardDate === true}|${text}`;
+  const key = `${instant}|${String(reference.timezone)}|${asBounds}|${text}`;
   const hit = cache.find((c) => c.key === key);
   if (hit !== undefined) return hit.out;
-  const out = loadChrono().parse(text, reference, option);
+  let reader: Pick<chrono.Chrono, 'parse'> = loadChrono();
+  if (asBounds) {
+    if (datesFirst === undefined) {
+      datesFirst = loadChrono().casual.clone();
+      datesFirst.refiners.unshift(writtenDatesFirst);
+    }
+    reader = datesFirst;
+  }
+  const out = reader.parse(text, reference);
   cache.unshift({ key, out });
   cache.length = Math.min(cache.length, CACHE_SIZE);
   return out;
@@ -396,7 +469,7 @@ function fromChrono(
   // "The day before I had an appointment" is relative to that event, not to today.
   if (/^(?:on\s+)?the\s+(?:day|night|week|month)\s+(?:before|after)$/i.test(t)) return undefined;
   const known = (k: chrono.Component) => c.isCertain(k);
-  const dated = known('day') || known('weekday') || known('month') || known('year');
+  const dated = namesDay(c);
   // "yesterday" and "3 days ago" carry their day as known; a bare time ("at 5") carries none.
   // chrono marks the day known for "for 10 minutes" too: a time of day counts only beside a date.
   if (!dated || (SUB_DAY.test(t) && !DATE_WORDS.test(t))) return undefined;
@@ -483,11 +556,10 @@ function findTimes(text: string, ref: number, offset: number, forQuery: boolean)
     }
   }
   const chronoFound: Found[] = [];
-  for (const r of chronoParse(
-    text,
-    { instant: new Date(ref), timezone: offset },
-    { forwardDate: false },
-  ).slice(0, MAX_MATCHES)) {
+  for (const r of chronoParse(text, { instant: new Date(ref), timezone: offset }).slice(
+    0,
+    MAX_MATCHES,
+  )) {
     if (overlaps(out, r.index, r.text.length)) continue;
     const f = fromChrono(r, text, ref, offset, forQuery);
     if (f === undefined) continue;

@@ -1723,13 +1723,15 @@ oort recall "which plan is Acme on" --known-at 2026-03-15   # what Oort believed
 
 Every memory carries two times:
 
-- **Valid time** (`validFrom` to `validTo`) is when the fact held in the world.
+- **Valid time** (`validFrom` to `validTo`) is when the fact holds in the world. A plan with a start
+  and an end that lie ahead holds from when it was said (see below).
 - **Transaction time** (`createdAt` to `expiredAt`) is when Oort believed it.
 
 A fact can end in two ways, and Oort records which:
 
-- **Superseded.** The situation changed. The old fact gets `validTo` (the new fact's start) and
-  `endReason: superseded`. It stays true for questions about the past.
+- **Superseded.** The situation changed. The old fact gets `validTo` (the new fact's start, or its
+  own end when that comes first) and `endReason: superseded`. It stays true for questions about the
+  past.
 - **Corrected.** The old fact was wrong from the start. It gets `expiredAt` (when Oort learned)
   and `endReason: corrected`, and the correction takes its valid interval. It never shows as
   having been true.
@@ -1754,11 +1756,34 @@ ranking.
 **Dates in a fact set when it holds.** They are resolved in code against the turn's time, in the
 turn's UTC offset when its timestamp has one:
 
-- "until Friday" ends it after that Friday. An end already past ("the freeze ran until
-  yesterday") is kept: the fact is stored already ended.
-- "starting next week" or "starting Monday" starts it at the coming one, "since last Monday" at
-  the past one, and "as of", "effective" or "from" at whichever is closer within a week, else the
-  past one. "From Monday to Friday" is a schedule and sets nothing.
+- "until Friday" ends it after that Friday, "until December" after that month and "until next week"
+  after its Sunday. "Ends on" does the same. An end already past ("the freeze ran until yesterday")
+  is kept: the fact is stored already ended.
+- "starting next week" or "starting Monday" starts it at the coming one, "since Monday" or "since
+  March" at the past one, and "as of", "effective" or "from" at the closest.
+- "from October 1 until December 1" sets both, and so do "since" and "starting" with "till",
+  "through" or "to". Without a year it is the range that holds at the turn's time, else the closest
+  one. When that one is already over, it sets no end.
+- These set nothing: a time of day ("open from 9:00 to 17:00", "until 6pm"), a range of weekdays
+  ("Monday through Friday"), and a length of time that does not count from now ("expires after 30
+  minutes"). A time with its day counts as that day ("until 3pm today"), but hours after a start
+  ("since October 1, 9am to 5pm") are no end.
+- A doubtful date sets nothing, for a wrong end hides a fact that is true: a day and month that can
+  be swapped ("until 1/12/2026"), an end before the start ("$20 until December 1 and $25 from
+  December 2"), a date after "except" or "does not end on", and "moved from November 10 to
+  November 17".
+- A start and an end are joined only when they are about one fact. "We have used pnpm since April. The
+  registry was down from June 1 to June 7." keeps the start and sets no end.
+- Only the first 8,000 characters of a fact are read for dates.
+- A new fact with both a start that lies ahead and an end is current from when it is said until its
+  end: "on vacation from December 20 until January 5" is found in November. One with only a start
+  ("starting 1 April") is not found until then.
+- A fact that supersedes another waits for its start, and the old one holds until then, or until its
+  own end when that comes first. One with a start and an end replaces a plan that has not begun right
+  away: "my vacation moved: it is now from January 10 until January 20".
+- A fact that is refined or corrected keeps its end when the new text states none, unless that text
+  starts then or later: "in Lund until November 20", corrected by "from December 1 in Malmö", has no
+  end.
 - A start earlier than the fact it replaces ("since October" for a fact stored in November) still
   makes the new fact current; the old one is closed at its own start.
 
