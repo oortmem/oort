@@ -67,6 +67,7 @@ import { VERSION } from '@oortmem/core';
 import { hookBinaryOf, hookCommandPath, settingsFile, unstableCopy } from './install.js';
 
 export { unstableCopy };
+import { otherModel, otherModelText } from '../decide-model.js';
 import { heldQueue, hookTrouble } from '../hook-notice.js';
 import { binPath } from '../io.js';
 import { compareVersions } from '../serve-protocol.js';
@@ -287,6 +288,19 @@ async function keyChecks(ctx: Ctx): Promise<{ checks: Check[]; relayed: boolean 
       name: role,
       status: 'ok',
       detail: `Oort Pro (${where(r.source, 'oort')}), through the relay`,
+    });
+  }
+  const home = resolveHome(env);
+  // In cloud mode Oort Cloud decides, with its own model.
+  const drexHere = deciding.decider === 'drex' && readCloudSettings(home).store === 'local';
+  const other = drexHere ? otherModel(home) : undefined;
+  if (other !== undefined) {
+    checks.push({
+      group: 'keys',
+      name: 'decide model',
+      status: 'warn',
+      detail: otherModelText(other, deciding.via !== 'none'),
+      fix: `run oort update: a newer Oort may have a cut-off for ${other.answered}. If it has none, let Jev decide, with a TypeSafe key or Oort Pro: set decide.provider to "jev" in ${configFile(env)}`,
     });
   }
   const unused = isDecideProvider(named)

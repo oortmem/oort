@@ -65,6 +65,9 @@ usage error.
 Drex: pass `keys.nace` without `keys.typesafe`, or set `decide.provider: 'drex'` in `config` or in
 the home config. A provider named in `config` outranks `keys.nace`, which outranks the home config. A
 Nace.AI key in the environment or the Keychain is used once Drex is chosen, and never chooses it.
+While Nace.AI answers with another Drex model than the one Oort measured its cut-off on, `observe` and
+`remember` still save, and their `warnings` holds `decide-model-changed`. Log each `code` once, not on
+every save.
 
 The choice is also which company receives the text. Nace.AI says, in its
 [privacy policy](https://www.nace.ai/policies/privacy-policy) and

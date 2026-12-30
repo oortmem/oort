@@ -201,7 +201,11 @@ unknown one.
 reconcile) and can take seconds: call it after answering, or await it before a serverless
 function returns. `remember` frames each fact as the user's statement, as the MCP tool does.
 `turnRef` is deduplicated by Oort Cloud only (it answers `duplicate: true`); locally a retry may
-write twice.
+write twice. With Drex, `warnings` holds `decide-model-changed` while Nace.AI answers with another
+model than the one Oort measured its cut-off on. The turn is saved all the same
+([Who decides](cli.md#who-decides-jev-or-drex)). `oort doctor` shows it only when the home config
+chooses Drex, so a program that chooses it with `keys.nace` should log this warning. It comes with
+every save while that lasts: log each `code` once, not on every save.
 
 **Abort.** An aborted `signal` stops the SDK waiting and rejects with the signal's reason. Work
 already sent (cloud) or started (local) may still land; in cloud mode, retry with the same

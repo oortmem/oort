@@ -13,6 +13,8 @@ import {
 } from './controller.js';
 
 const DREX = DECIDE_VENDORS.drex;
+/** The names Nace.AI gives its models. What a reply says is shown to people, so nothing else is. */
+const MODEL_NAME = /^drex-[A-Za-z0-9.-]{1,64}$/;
 const DEFAULT_RETRY_MS = 500;
 /** A vendor that asks for a longer wait than this is not worth waiting for inside one call. */
 const MAX_RETRY_MS = 5_000;
@@ -38,6 +40,13 @@ export interface DrexDeciderOptions {
    * most 1. Oort knows it for its default model only, and refuses another without it.
    */
   storeAt?: number;
+  /**
+   * Called with the model that says how sure it is that a turn is worth keeping, the answer that
+   * `storeAt` is applied to; no other question's reply is reported. Nace.AI answers for a retired
+   * model with a newer one, which `storeAt` was not measured on. It does not say when a model changes
+   * under the same name. A reply that names no model is not reported. What this throws is ignored.
+   */
+  onModel?: (model: string) => void;
   /** https, or http on this machine. */
   baseURL?: string;
   fetch?: typeof fetch;
@@ -82,6 +91,12 @@ function refusal(status: number): Failure {
         ? { kind: 'server', status, retry: true, hold: false, fix: BUSY }
         : { kind: 'bad-response', status, retry: false, hold: false };
   }
+}
+
+/** A readable reply; `model` is whatever the vendor sent. */
+interface Reply {
+  answers: Record<string, unknown>;
+  model: unknown;
 }
 
 const UNREADABLE: Failure = { kind: 'bad-response', status: 200, retry: false, hold: false };
@@ -139,7 +154,7 @@ export function drexDecider(opts: DrexDeciderOptions = {}): DecisionController {
   async function attempt(
     body: string,
     signal: AbortSignal,
-  ): Promise<{ answers: Record<string, unknown> } | { failure: Failure; waitMs: number }> {
+  ): Promise<Reply | { failure: Failure; waitMs: number }> {
     let text: string;
     try {
       const res = await doFetch(url, {
@@ -164,28 +179,42 @@ export function drexDecider(opts: DrexDeciderOptions = {}): DecisionController {
     }
     try {
       const parsed: unknown = JSON.parse(text);
-      if (isObj(parsed) && isObj(parsed['answers'])) return { answers: parsed['answers'] };
+      if (isObj(parsed) && isObj(parsed['answers']))
+        return { answers: parsed['answers'], model: parsed['model'] };
     } catch {
       // Not JSON: unreadable, as a body without answers is.
     }
     return { failure: UNREADABLE, waitMs: 0 };
   }
 
+  const report = (model: unknown): void => {
+    if (typeof model !== 'string' || !MODEL_NAME.test(model)) return;
+    try {
+      opts.onModel?.(model);
+    } catch {
+      // The reply is good, whatever the listener made of it.
+    }
+  };
+
   const ask: Ask = async (state, questions) => {
     const body = JSON.stringify({ state, questions, model });
+    const read = (reply: Reply): Record<string, unknown> => {
+      if ('should_store' in questions) report(reply.model);
+      return reply.answers;
+    };
     const deadline = new AbortController();
     const endsAt = Date.now() + timeoutMs;
     const timer = setTimeout(() => deadline.abort(), timeoutMs);
     try {
       const first = await attempt(body, deadline.signal);
-      if ('answers' in first) return first.answers;
+      if ('answers' in first) return read(first);
       const { failure, waitMs } = first;
       if (!failure.retry || waitMs > MAX_RETRY_MS || Date.now() + waitMs >= endsAt) {
         throw errorFor(failure);
       }
       await new Promise((r) => setTimeout(r, waitMs));
       const second = await attempt(body, deadline.signal);
-      if ('answers' in second) return second.answers;
+      if ('answers' in second) return read(second);
       throw errorFor(second.failure);
     } finally {
       clearTimeout(timer);
